@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-08, 상태: Step 1 완료, Step 2~35 미착수
+수정일: 2026-11-08, 상태: Step 1~2 완료, Step 3~35 미착수
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -108,3 +108,57 @@ node /tmp/mvp3-step1-recovery.cjs
 핵심 코드 읽는 순서: `policy-field-diff.ts` → `policy-review.repository.ts`와 `policy-reviews-read.service.ts` → 개별 승인과 거절 서비스 → `policy-collection-write.service.ts` → `ingestion.service.ts`와 잠금 서비스 → `admin-session.tsx`.
 
 추천 커밋: `docs: MVP3 Step 1 기존 구현 대조와 시작 검증 기록`.
+
+## 7. Step 2 변경 중요도 계산 함수 (2026-11-08)
+
+사용자 요청으로 Step 1의 문서 두 파일을 `42d58c5`(`docs: MVP3 Step 1 기존 구현 대조와 시작 검증 기록`)로 커밋한 뒤 Step 2를 진행했다. AGENT_RULES, PLAN Step 2, SPEC 2장과 7.2절, Step 1 기록 및 기존 비교 함수와 테스트를 대조했다. 설계를 바꿔야 하는 충돌은 없었다.
+
+### 구현과 파일 배치
+
+- `packages/shared/src/admin.ts`에 `ReviewImportance`와 `ReviewClassification`을 추가하고 `index.ts`에서 타입을 내보냈다. 기존 목록과 상세 응답 타입의 연결은 Step 4에서 수행한다.
+- `apps/api/src/modules/policies/rules/reviews/policy-review-importance.ts`에 `POLICY_REVIEW_FIELD_IMPORTANCE`와 `calculatePolicyReviewImportance`를 추가했다. Policies 소유의 검수 순수 판정이므로 기존 `policy-field-diff.ts`와 같은 폴더에 배치했다.
+- 매핑은 SPEC 2.2절의 60개 필드를 각각 정의하고, 비교 제외 필드 `inqCnt`는 NULL로 표시했다. `Object.freeze`로 매핑 변경을 막고 `Object.hasOwn`으로 프로토타입 키를 일반 미분류 필드로 취급한다.
+- 함수는 후보 유형, 기준본과 변경본을 받아 `ReviewClassification`을 반환한다. NEW는 분류와 경고 없이 반환하고, CHANGED는 두 값이 JSON 객체인지 확인한 뒤 기존 `calculatePolicyFieldDiff`를 호출한다. 차이가 없거나 객체가 아니면 HIGH와 `INVALID_REVIEW_SNAPSHOT` 경고를 반환한다.
+- 변경 필드의 최고 등급을 선택하며, 미분류는 HIGH와 문자열 오름차순 키 목록으로 반환한다. 이미 HIGH인 필드가 있어도 나머지 미분류 키를 끝까지 수집한다. 원문과 입력 순서, 기존 내용 해시, 후보 생성 및 승인 판단은 보존한다.
+
+### 테스트와 실제 검증
+
+새 `apps/api/test/policy-review-importance.spec.ts`의 **104개 테스트**가 통과했다. 저장소에 있는 SPEC 표를 읽어 전체 매핑과 등급 및 제외 기준을 대조하므로 Git 제외 조사 자료 없이도 반복 실행할 수 있다. 실제 조사 및 수집 보관본과 SPEC의 60개 키 대조 근거는 Step 1의 4절을 따른다.
+
+| SPEC 검증 | 이번 단위 검증의 범위 |
+| --- | --- |
+| T3-01 | SPEC의 60개 키 중복과 누락, 매핑 등급 및 조회수 제외 일치 |
+| T3-02 | 전체 필드의 단독 변경, 여러 등급과 필드 순서가 섞인 변경, 지원 내용의 오탈자, NEW의 분류 없음 |
+| T3-03 | 미분류의 추가, 삭제와 값 변경, 정렬 및 특수 키, 동일한 미분류 값 제외 |
+| T3-04 | NULL과 필드 누락, 공백, 자료형, 배열 순서와 중첩 값, 객체 키 순서, 동결된 입력 보존 |
+| T3-05 | 조회수만 바뀌면 내용 해시 동일, 수정 시각은 해시 변경과 LOW. 기존 후보 생성 규칙과 해시 테스트도 함께 통과 |
+| T3-06 | CHANGED의 손상 또는 누락 스냅샷과 차이 없음에 HIGH와 경고. 기존 검수 조건 테스트 통과 |
+
+위 표는 순수 계산과 관련 기존 규칙의 검증 범위다. API, 상세 안내와 승인 저장을 연결한 T3 시나리오의 최종 인수를 뜻하지 않는다. 기존 승인 저장 코드와 스냅샷 검증은 수정하지 않았다.
+
+실행 명령:
+
+```bash
+npm run test --workspace apps/api -- --runTestsByPath \
+  test/policy-review-importance.spec.ts test/policy-field-diff.spec.ts \
+  test/policy-review-decision.spec.ts test/policy-review-eligibility.spec.ts \
+  test/youth-center-policy-hash.spec.ts test/admin-validation.spec.ts \
+  --json --outputFile=/tmp/mvp3-step2-tests.json
+npm run typecheck
+npm run build --workspace apps/api
+git diff --check
+```
+
+- 관련 **6개 스위트, 466개 테스트 전부 통과**, 실패, 건너뜀과 todo 0건. 신규 중요도 104개, 기존 필드 비교 23개, 후보 생성 43개, 검수 조건 24개, 해시 40개와 관리자 입력 검증 232개다.
+- shared, API와 웹의 전체 타입 검사 및 shared를 포함한 API 빌드 통과. 새 타입은 기존 API 응답에 필수 필드를 추가하지 않아 현재 HTTP와 웹 계약을 유지한다.
+- 실행 결과는 `/tmp/mvp3-step2-tests.json`, `mvp3-step2-tests.log`, `mvp3-step2-typecheck.log`, `mvp3-step2-api-build.log`에 보관했다. 네 파일 모두 `/tmp/` 아래에 있다.
+
+### 최종 상태와 다음 작업
+
+API, DB 스키마와 Migration, 패키지 의존성, 환경설정 및 SPEC의 의미 변경은 없다. 순수 함수와 타입 추가 범위이므로 DB와 브라우저 회귀는 이번 Step에서 재실행하지 않았으며, Step 1의 전체 API와 핵심 웹 회귀 근거를 유지한다. 기존 컨테이너도 정지 상태를 유지했다.
+
+Step 2의 새 변경은 미커밋 상태다. 다음 요청 대상은 **Step 3: 전체 대기 후보 조회와 정렬**이며, 이번 작업은 Step 2에서 중단한다.
+
+핵심 코드 읽는 순서: shared `admin.ts`의 분류 타입 → `policy-review-importance.ts`의 필드 매핑과 함수 → `policy-review-importance.spec.ts`의 SPEC 대조와 예외 검증.
+
+추천 커밋: `feat: 검수 변경 중요도 계산과 분류 테스트 추가`.

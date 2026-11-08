@@ -7,6 +7,16 @@ export type ReviewStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUPERSEDED';
 /** 후보 생성 당시 공개본이 없으면 "신규", 있으면 "변경" */
 export type ReviewKind = 'NEW' | 'CHANGED';
 
+/** 변경된 원본 필드가 신청 판단에 주는 영향의 등급 */
+export type ReviewImportance = 'HIGH' | 'NORMAL' | 'LOW';
+
+/** 검수 당시 두 스냅샷으로 계산한 중요도와 분류 안내 */
+export interface ReviewClassification {
+  importance: ReviewImportance | null;
+  unclassifiedFields: string[];
+  classificationWarning: 'INVALID_REVIEW_SNAPSHOT' | null;
+}
+
 /** 시스템이 이전 대기 후보를 종료한 이유 */
 export type SupersededReason =
   | 'SOURCE_CHANGED' | 'PUBLIC_BASE_CHANGED'

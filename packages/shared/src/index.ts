@@ -3,7 +3,7 @@ export type {
   AdminIdentity, AdminLoginRequest, AdminReviewDetail, AdminReviewQuery,
   CollectionResult, JsonValue, MissingPolicyItem, MissingPolicyQuery, MissingPolicyResponse,
   Pagination, PolicyFieldDiff, PolicySnapshot, RejectReviewRequest,
-  ReviewActionRequest, ReviewActionResponse, ReviewKind, ReviewListItem,
+  ReviewActionRequest, ReviewActionResponse, ReviewClassification, ReviewImportance, ReviewKind, ReviewListItem,
   ReviewListResponse, ReviewStatus, SupersededReason,
 } from './admin.js';
 export {
