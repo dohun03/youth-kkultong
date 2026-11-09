@@ -10,6 +10,9 @@ export type ReviewKind = 'NEW' | 'CHANGED';
 /** 변경된 원본 필드가 신청 판단에 주는 영향의 등급 */
 export type ReviewImportance = 'HIGH' | 'NORMAL' | 'LOW';
 
+/** 전체 검수 대기를 나열하는 기준 */
+export type ReviewSort = 'IMPORTANCE' | 'OLDEST' | 'NEWEST';
+
 /** 검수 당시 두 스냅샷으로 계산한 중요도와 분류 안내 */
 export interface ReviewClassification {
   importance: ReviewImportance | null;
@@ -46,6 +49,8 @@ export interface AdminReviewQuery {
   kind?: ReviewKind;
   keyword?: string;
   sourcePolicyId?: string;
+  importance?: ReviewImportance;
+  sort?: ReviewSort;
 }
 
 /** 전체 조건 적용 후의 페이지 위치와 결과 건수다. */
@@ -54,7 +59,7 @@ export interface Pagination {
 }
 
 /** 스냅샷 원문을 제외한 검수 목록 한 행이다. 제목은 해당 후보 생성 당시 값이다. */
-export interface ReviewListItem {
+export interface ReviewListItem extends ReviewClassification {
   id: string; sourcePolicyId: string; source: string; externalId: string;
   title: string; kind: ReviewKind; status: ReviewStatus;
   contentHash: string; baseContentHash: string | null;

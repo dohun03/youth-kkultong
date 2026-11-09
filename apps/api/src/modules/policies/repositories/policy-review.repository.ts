@@ -3,19 +3,19 @@ import { In } from 'typeorm';
 import type { EntityManager } from 'typeorm';
 import { ENVIRONMENT } from '../../../common/environment';
 import type { Environment } from '../../../common/environment';
-import type { AdminReviewQuery, ReviewListItem, SupersededReason } from '@youth-kkultong/shared';
+import type { AdminReviewQuery, ReviewClassification, ReviewListItem, SupersededReason } from '@youth-kkultong/shared';
 import { PolicyReview } from '../entities/policy-review.entity';
 import { SourcePolicy } from '../entities/source-policy.entity';
 import { Policy } from '../entities/policy.entity';
 
 /** 목록의 시각은 DB의 Date로 받고 서비스에서 ISO 문자열로 변환 */
-export type PolicyReviewListRow = Omit<ReviewListItem, 'createdAt' | 'closedAt'> & {
+export type PolicyReviewListRow = Omit<ReviewListItem, 'createdAt' | 'closedAt' | keyof ReviewClassification> & {
   createdAt: Date;
   closedAt: Date | null;
 };
 
-/** 전체 대기의 중요도를 계산하는 데 필요한 당시 기준본과 변경본 */
-export type PendingReviewListRow = PolicyReviewListRow & Pick<PolicyReview, 'rawSnapshot' | 'baseRawSnapshot'>;
+/** 대기와 이력의 중요도를 계산하는 데 필요한 당시 기준본과 변경본 */
+export type PolicyReviewSnapshotListRow = PolicyReviewListRow & Pick<PolicyReview, 'rawSnapshot' | 'baseRawSnapshot'>;
 
 /** 새 대기 후보에 저장할 원본과 공개 기준본 스냅샷 */
 export type PendingReviewInsert = Pick<PolicyReview,
@@ -35,16 +35,18 @@ export class PolicyReviewRepository {
 
   /** 필터에 맞는 건수 및 목록 조회 */
   async findReviewList(manager: EntityManager, input: AdminReviewQuery): Promise<{
-    rows: PolicyReviewListRow[]; total: number;
+    rows: PolicyReviewSnapshotListRow[]; total: number;
   }> {
     const { page = 1, limit = 20, status = 'PENDING' } = input;
     const query = this.createReviewListQuery(manager, input);
 
     // 기존 HTTP 목록과 처리 이력의 건수 조회 및 페이지 계약을 유지
     const total = await query.getCount();
-    const rows = await query.orderBy(status === 'PROCESSED' ? 'review.closedAt' : 'review.createdAt', 'DESC')
+    const rows = await query.addSelect('review.rawSnapshot', 'rawSnapshot')
+      .addSelect('review.baseRawSnapshot', 'baseRawSnapshot')
+      .orderBy(status === 'PROCESSED' ? 'review.closedAt' : 'review.createdAt', 'DESC')
       .addOrderBy('review.id', 'ASC').offset((page - 1) * limit).limit(limit)
-      .getRawMany<PolicyReviewListRow>();
+      .getRawMany<PolicyReviewSnapshotListRow>();
     return { rows, total };
   }
 
@@ -52,11 +54,11 @@ export class PolicyReviewRepository {
   async findPendingReviewList(
     manager: EntityManager,
     input: Pick<AdminReviewQuery, 'kind' | 'sourcePolicyId' | 'keyword'>,
-  ): Promise<PendingReviewListRow[]> {
+  ): Promise<PolicyReviewSnapshotListRow[]> {
     return this.createReviewListQuery(manager, { ...input, status: 'PENDING' })
       .addSelect('review.rawSnapshot', 'rawSnapshot')
       .addSelect('review.baseRawSnapshot', 'baseRawSnapshot')
-      .getRawMany<PendingReviewListRow>();
+      .getRawMany<PolicyReviewSnapshotListRow>();
   }
 
   /** 기존 목록과 전체 대기 조회가 공유하는 제목 검색 및 경량 메타정보 쿼리 생성 */
@@ -79,7 +81,7 @@ export class PolicyReviewRepository {
       query.andWhere(`review.rawSnapshot ->> 'plcyNm' ILIKE :keyword ESCAPE '\\'`, { keyword: `%${escaped}%` });
     }
 
-    // 원문은 전체 대기 경로에서만 추가로 선택하고 기본 쿼리는 목록 메타정보만 조회
+    // 분류용 스냅샷은 각 조회 경로에서 추가하고 여기서는 공통 목록 메타정보를 선택
     return query.select('review.id', 'id')
       .addSelect('review.sourcePolicyId', 'sourcePolicyId')
       .addSelect('source.source', 'source').addSelect('source.externalId', 'externalId')

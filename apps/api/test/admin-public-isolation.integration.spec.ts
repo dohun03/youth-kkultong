@@ -275,7 +275,7 @@ describe('공개 데이터 분리와 관리자 API 전체 경로 계약', () => 
       const error = Object.assign(new Error(JSON.stringify({ cookie, privateReason, raw: review.rawSnapshot,
         password: loginBody.password, secret: testAdminValues.ADMIN_AUTH_SECRET })), status === 503 ? { code: 'ECONNRESET' } : {});
       const reviews = app.get(PolicyReviewRepository);
-      if (route === 'reviews') jest.spyOn(reviews, 'findReviewList').mockRejectedValueOnce(error);
+      if (route === 'reviews') jest.spyOn(reviews, 'findPendingReviewList').mockRejectedValueOnce(error);
       else if (route === 'detail') jest.spyOn(reviews, 'findReviewDetail').mockRejectedValueOnce(error);
       else if (route === 'missing') jest.spyOn(app.get(SourcePolicyRepository), 'findMissingPolicies').mockRejectedValueOnce(error);
       else jest.spyOn(reviews, 'findReviewForUpdate').mockRejectedValueOnce(error);

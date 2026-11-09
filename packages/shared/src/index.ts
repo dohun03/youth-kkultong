@@ -4,7 +4,7 @@ export type {
   CollectionResult, JsonValue, MissingPolicyItem, MissingPolicyQuery, MissingPolicyResponse,
   Pagination, PolicyFieldDiff, PolicySnapshot, RejectReviewRequest,
   ReviewActionRequest, ReviewActionResponse, ReviewClassification, ReviewImportance, ReviewKind, ReviewListItem,
-  ReviewListResponse, ReviewStatus, SupersededReason,
+  ReviewListResponse, ReviewSort, ReviewStatus, SupersededReason,
 } from './admin.js';
 export {
   adminLoginSchema, adminLogoutSchema, adminReviewIdSchema, adminReviewQuerySchema,

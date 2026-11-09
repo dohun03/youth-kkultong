@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
-import type { AdminReviewDetail, ReviewKind, ReviewStatus } from '@youth-kkultong/shared';
+import type { AdminReviewDetail, ReviewImportance, ReviewKind, ReviewStatus } from '@youth-kkultong/shared';
 import type { DataSource } from 'typeorm';
 import request from 'supertest';
 import { loadEnvironment } from '../src/common/environment';
@@ -70,10 +70,12 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
 
   /** 테스트 스키마에 정상 제약을 만족하는 후보와 원본 및 선택적인 공개 기준본 저장 */
   async function seed(options: {
-    title?: string; kind?: ReviewKind; status?: ReviewStatus; createdAt?: Date; closedAt?: Date; id?: string;
+    title?: string; kind?: ReviewKind; status?: ReviewStatus; createdAt?: Date; closedAt?: Date; id?: string; importance?: ReviewImportance;
   } = {}): Promise<PolicyReview> {
     const externalId = randomUUID();
-    const target = raw(externalId, options.title ?? '검수 제목');
+    const target = { ...raw(externalId, options.title ?? '검수 제목'), ...(options.importance ? {
+      [{ HIGH: 'plcySprtCn', NORMAL: 'plcyExplnCn', LOW: 'plcyKywdNm' }[options.importance]]: '등급 검증 변경',
+    } : {}) };
     const source = await connection.getRepository(SourcePolicy).save({
       source: 'youthcenter', externalId, title: target.plcyNm, rawJson: target,
       contentHash: createYouthCenterPolicyContentHash(target), viewCount: 10,
@@ -81,7 +83,7 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     });
     let published: Policy | null = null;
     if (options.kind === 'CHANGED') {
-      const base = raw(externalId, '공개 기준 제목');
+      const base = raw(externalId, options.importance ? target.plcyNm : '공개 기준 제목');
       await new PolicyRepository().upsertPolicies(connection.manager, [{
         ...transformYouthCenterPolicy(base), contentHash: createYouthCenterPolicyContentHash(base),
       }]);
@@ -92,7 +94,7 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
       id: options.id, sourcePolicyId: source.id, kind: options.kind ?? 'NEW', status,
       rawSnapshot: target, contentHash: source.contentHash,
       basePolicyId: published?.id ?? null, baseContentHash: published?.contentHash ?? null,
-      baseRawSnapshot: published ? raw(externalId, '공개 기준 제목') : null,
+      baseRawSnapshot: published ? raw(externalId, options.importance ? target.plcyNm : '공개 기준 제목') : null,
       createdAt: options.createdAt ?? createdAt, closedAt: status === 'PENDING' ? null : options.closedAt ?? closedAt,
       reviewedBy: ['APPROVED', 'REJECTED'].includes(status) ? 'test-reviewer' : null,
       rejectionReason: status === 'REJECTED' ? '거절 사유\n 원문 ' : null,
@@ -119,11 +121,12 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
       id: row.id, sourcePolicyId: row.sourcePolicyId, source: 'youthcenter', externalId: row.rawSnapshot.plcyNo,
       title: '검수 제목', kind: 'NEW', status: 'PENDING', contentHash: row.contentHash, baseContentHash: null,
       createdAt: createdAt.toISOString(), closedAt: null, reviewedBy: null, rejectionReason: null, supersededReason: null,
+      importance: null, unclassifiedFields: [], classificationWarning: null,
     }], pagination: { page: 1, limit: 20, total: 1, totalPages: 1 } });
     expect(response.headers['cache-control']).toBe('no-store');
   });
 
-  it('기본 페이지는 20건이고 최대 50건 및 동률 UUID 오름차순으로 경계를 유지한다', async () => {
+  it('기본 페이지는 20건이고 50/100건 및 동률 UUID 오름차순으로 경계를 유지한다', async () => {
     const rows = await Promise.all(Array.from({ length: 23 }, () => seed()));
     const expected = rows.map(({ id }) => id).sort();
     const first = await list().expect(200);
@@ -131,14 +134,15 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     expect(first.body.pagination).toEqual({ page: 1, limit: 20, total: 23, totalPages: 2 });
     expect([...first.body.items, ...second.body.items].map(({ id }: { id: string }) => id)).toEqual(expected);
     expect((await list({ limit: 50 }).expect(200)).body.items).toHaveLength(23);
+    expect((await list({ limit: 100 }).expect(200)).body.items).toHaveLength(23);
   });
 
   it('빈 조건 결과와 범위 밖 페이지는 200 빈 배열 및 정확한 페이지 정보를 반환한다', async () => {
     expect((await list().expect(200)).body).toEqual({ items: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 0 } });
     await seed();
-    expect((await list({ page: 2, limit: 1 }).expect(200)).body)
-      .toEqual({ items: [], pagination: { page: 2, limit: 1, total: 1, totalPages: 1 } });
-    expect((await list({ page: Number.MAX_SAFE_INTEGER, limit: 50 }).expect(200)).body.items).toEqual([]);
+    expect((await list({ page: 2 }).expect(200)).body)
+      .toEqual({ items: [], pagination: { page: 2, limit: 20, total: 1, totalPages: 1 } });
+    expect((await list({ page: Math.floor(Number.MAX_SAFE_INTEGER / 50), limit: 50 }).expect(200)).body.items).toEqual([]);
   });
 
   it('개별 상태는 생성 시각 내림차순이고 PROCESSED는 종료 시각 내림차순이다', async () => {
@@ -192,7 +196,12 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
 
   it.each(['page=0', 'page=-1', 'page=1.5', 'page=', 'page=9007199254740992', 'page=1&page=2',
     'limit=51', 'limit=0', 'status=UNKNOWN', 'kind=UNKNOWN', 'sourcePolicyId=bad', 'keyword=' + '가'.repeat(101),
-    'keyword=a&keyword=b', 'status=PENDING&status=APPROVED', 'extra=value'])
+    'keyword=a&keyword=b', 'status=PENDING&status=APPROVED', 'extra=value', 'limit=10', 'limit=101',
+    'importance=high', 'sort=newest', 'kind=NEW&importance=HIGH', 'importance=HIGH&importance=HIGH',
+    'sort=OLDEST&sort=NEWEST', 'limit=20&limit=100', 'kind=NEW&kind=CHANGED',
+    'status=PROCESSED&importance=HIGH', 'status=APPROVED&sort=NEWEST', 'status=REJECTED&limit=100',
+    'page=450359962737050&limit=20',
+    'sourcePolicyId=00000000-0000-4000-8000-000000000001&sourcePolicyId=00000000-0000-4000-8000-000000000001'])
   ('잘못된 query %s는 DB 조회 전에 400이다', async (query) => {
     const queries = jest.spyOn(connection.logger, 'logQuery');
     await request(app.getHttpServer()).get(`/api/v1/admin/reviews?${encodeURI(query)}`).set('Cookie', cookie)
@@ -388,15 +397,83 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     expect(await state()).toEqual(before);
   });
 
-  it('목록은 N+1이나 트랜잭션 없이 두 SELECT로 조회한다', async () => {
+  it('대기는 한 SELECT, 이력은 두 SELECT로 조회하며 목록에 원문을 포함하지 않는다', async () => {
     await Promise.all(Array.from({ length: 5 }, () => seed()));
     const queries = jest.spyOn(connection.logger, 'logQuery');
     const response = await list().expect(200);
     expect(response.body.items).toHaveLength(5);
-    expect(queries).toHaveBeenCalledTimes(2);
+    expect(queries).toHaveBeenCalledTimes(1);
     expect(queries.mock.calls.every(([sql]) => sql.startsWith('SELECT'))).toBe(true);
     expect(queries.mock.calls.some(([sql]) => /FOR UPDATE|START TRANSACTION/.test(sql))).toBe(false);
     expect(response.body.items.every((item: object) => !Object.hasOwn(item, 'rawSnapshot') && !Object.hasOwn(item, 'raw'))).toBe(true);
+    queries.mockClear();
+    await list({ status: 'PROCESSED' }).expect(200);
+    expect(queries).toHaveBeenCalledTimes(2);
+  });
+
+  it('기본 중요도순과 세 정렬을 실제 HTTP 요청으로 적용하고 목록과 상세 분류가 일치한다', async () => {
+    const low = await seed({ kind: 'CHANGED', importance: 'LOW', createdAt: new Date('2026-10-01T00:00:00Z') });
+    const normal = await seed({ kind: 'CHANGED', importance: 'NORMAL', createdAt: new Date('2026-10-02T00:00:00Z') });
+    const newly = await seed({ createdAt: new Date('2026-10-03T00:00:00Z') });
+    const high = await seed({ title: '청년 ABC 중요 변경', kind: 'CHANGED', importance: 'HIGH', createdAt: new Date('2026-10-04T00:00:00Z') });
+    const expected = [high.id, newly.id, normal.id, low.id];
+    expect((await list().expect(200)).body.items.map((item: { id: string }) => item.id)).toEqual(expected);
+    expect((await list({ sort: 'IMPORTANCE' }).expect(200)).body.items.map((item: { id: string }) => item.id)).toEqual(expected);
+    for (const sort of ['OLDEST', 'NEWEST']) {
+      const ids = [low.id, normal.id, newly.id, high.id];
+      expect((await list({ sort }).expect(200)).body.items.map((item: { id: string }) => item.id))
+        .toEqual(sort === 'OLDEST' ? ids : ids.reverse());
+    }
+    const filtered = await list({ keyword: ' abc ', kind: 'CHANGED', importance: 'HIGH', sourcePolicyId: high.sourcePolicyId }).expect(200);
+    expect(filtered.body.items.map((item: { id: string }) => item.id)).toEqual([high.id]);
+    expect(filtered.body.pagination.total).toBe(1);
+    for (const importance of ['HIGH', 'NORMAL', 'LOW']) {
+      const response = await list({ importance }).expect(200);
+      expect(response.body.items).toHaveLength(1);
+      expect(response.body.items[0].kind).toBe('CHANGED');
+      expect(response.body.items[0]).toEqual((await detail(response.body.items[0].id).expect(200)).body.review);
+    }
+  });
+
+  it.each(['APPROVED', 'REJECTED', 'SUPERSEDED'] as const)('과거 %s의 분류는 보관 스냅샷을 사용하고 이력과 상세가 일치한다', async (status) => {
+    const row = await seed({ kind: 'CHANGED', importance: 'LOW', status });
+    const before = (await detail(row.id).expect(200)).body;
+    await connection.query(`UPDATE "${schema}".source_policies SET raw_json = $1::jsonb, content_hash = $2 WHERE id = $3`,
+      [JSON.stringify({ plcySprtCn: '다른 원본' }), 'c'.repeat(64), row.sourcePolicyId]);
+    await connection.query(`UPDATE "${schema}".policies SET raw_json = $1::jsonb, content_hash = $2 WHERE id = $3`,
+      [JSON.stringify({ plcySprtCn: '다른 공개본' }), 'd'.repeat(64), row.basePolicyId]);
+    const history = await list({ status, sourcePolicyId: row.sourcePolicyId, limit: 10 }).expect(200);
+    const after = (await detail(row.id).expect(200)).body;
+    expect(history.body.items[0]).toEqual(after.review);
+    expect(after.review).toMatchObject({ importance: 'LOW', unclassifiedFields: [], classificationWarning: null });
+    expect(after.base).toEqual(before.base);
+    expect(after.target).toEqual(before.target);
+    expect(after.changedFields).toEqual(before.changedFields);
+    expect(after.canReview).toBe(false);
+  });
+
+  it('CHANGED의 차이가 없으면 목록과 상세에 같은 HIGH 및 스냅샷 경고를 제공한다', async () => {
+    const row = await seed({ kind: 'CHANGED' });
+    await connection.query(`UPDATE "${schema}".policy_reviews SET base_raw_snapshot = raw_snapshot WHERE id = $1`, [row.id]);
+    const fromList = (await list().expect(200)).body.items[0];
+    const fromDetail = (await detail(row.id).expect(200)).body.review;
+    expect(fromList).toEqual(fromDetail);
+    expect(fromDetail).toMatchObject({ importance: 'HIGH', unclassifiedFields: [], classificationWarning: 'INVALID_REVIEW_SNAPSHOT' });
+  });
+
+  it('101건 대기는 20/50/100건으로만 페이지를 나누고 이력의 최대 50건을 유지한다', async () => {
+    for (let index = 0; index < 101; index++) await seed();
+    for (const limit of [20, 50, 100]) {
+      const response = await list({ limit }).expect(200);
+      expect(response.body.items).toHaveLength(limit);
+      expect(response.body.pagination).toEqual({ page: 1, limit, total: 101, totalPages: Math.ceil(101 / limit) });
+    }
+    await list({ limit: 10 }).expect(400);
+    await seed({ status: 'APPROVED' });
+    for (const limit of [1, 10, 50]) {
+      expect((await list({ status: 'PROCESSED', limit }).expect(200)).body.items).toHaveLength(1);
+    }
+    await list({ status: 'PROCESSED', limit: 100 }).expect(400);
   });
 
   it('공개 한도를 120회 소진해도 인증된 검수 목록 GET은 별도 한도로 200이다', async () => {

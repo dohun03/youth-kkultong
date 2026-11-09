@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-08, 상태: Step 1~3 완료, Step 4~35 미착수
+수정일: 2026-11-09, 상태: Step 1~4 완료, Step 5~35 미착수
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -219,3 +219,69 @@ Step 3의 변경은 미커밋 상태다. 다음 요청 대상은 **Step 4: 검�
 핵심 코드 읽는 순서: `policy-review.repository.ts`의 `findPendingReviewList`와 공통 검색 쿼리 → `policy-reviews-read.service.ts`의 `findPendingList` → `policy-review-pending-list.integration.spec.ts`의 순서, 페이지와 조회 일관성 검증.
 
 추천 커밋: `feat: 검수 대기 전체 조회와 중요도 정렬 추가`.
+
+## 9. Step 4 검수 조회 API와 계약 연결 (2026-11-09)
+
+사용자가 확인한 Step 3의 구현, 주석과 테스트 및 문서 5개 파일을 `b4352b9`(`feat: 검수 대기 전체 조회와 중요도 정렬 추가`)로 커밋한 뒤 Step 4를 진행했다. PLAN Step 4, SPEC 2.3절, 3.1절과 7.1~7.2절 및 기존 HTTP 테스트를 대조했다. 아래 변경은 승인된 SPEC의 적용이며 설계 의미 변경은 없다.
+
+### API와 공용 계약
+
+| 대상 | 적용한 동작 |
+| --- | --- |
+| 대기 목록 | status 생략 또는 PENDING이면 전체 대기 조회로 연결. 중요도와 세 정렬을 받고 기본 IMPORTANCE, limit은 20/50/100만 허용 |
+| 대기 입력 검증 | NEW와 특정 중요도 조합, 잘못된 enum, 중복 query 키와 배열, 알 수 없는 키 및 page×limit의 안전한 정수 범위 초과를 400으로 거부 |
+| 처리 이력 | 기존 limit 1~50과 상태별 정렬 유지. 중요도 필터와 sort는 받지 않으며 응답에는 보관 스냅샷의 현행 분류 요약 추가 |
+| 상세 | 기존 응답의 review에 같은 중요도, 미분류 필드와 분류 경고 추가. 기존 changedFields, 스냅샷과 검수 가능 여부는 유지 |
+| 누락과 공개 조회 | 기존 query와 응답, 개수 제한을 유지 |
+
+- shared `admin.ts`에 `ReviewSort`, `AdminReviewQuery`의 importance와 sort를 추가하고 `ReviewListItem`이 `ReviewClassification`을 포함하도록 연결했다. `index.ts`에서 정렬 타입을 내보낸다.
+- `admin.schema.ts`는 PENDING과 이력의 limit 및 허용 조건을 구분한다. 대기에만 IMPORTANCE 기본값과 페이지 곱셈 검증을 적용하며 이력과 누락의 기존 페이지 입력 범위는 유지한다.
+- 기존 컨트롤러와 Zod 파이프를 통해 새 계약이 적용된다. 읽기 서비스의 `findList`에서 대기는 Step 3의 `findPendingList`, 이력은 기존 조회로 분기한다. 임시 내부 조회 조건과 결과 인터페이스는 새 공용 계약으로 통합했다.
+- 이력 Repository는 페이지에 포함된 두 스냅샷을 메타정보와 함께 읽는다. 서비스는 대기, 이력과 상세에 같은 중요도 함수를 적용하고 목록 응답에서 원문을 제외한다. 대기는 SELECT 한 번, 이력은 기존 COUNT와 페이지 SELECT 두 번이며 항목별 추가 조회는 없다.
+
+### 검증 환경과 실행
+
+이번 세션은 WSL의 Docker 연결이 사라졌고 Windows Docker CLI에서도 Linux 엔진의 named pipe가 없어 컨테이너 검증을 시작할 수 없었다. 기존 컨테이너와 볼륨을 조작하지 않았다.
+
+대신 공식 PostgreSQL 17.11 소스와 SHA-256 파일을 받아 일치 여부를 확인하고 `/tmp/mvp3-step4-postgres/`에만 빌드했다. 빌드 도구 bison, flex와 m4도 같은 임시 폴더에 추출했다. 시스템 설치와 프로젝트 패키지 추가는 없다. 임시 설치는 `--without-icu --without-readline`, DB는 C.UTF-8과 UTF8이며 별도 데이터 디렉터리와 임의의 로컬 포트를 사용한다. 실제 서버의 `server_version=17.11`을 확인하고 테스트 DB `mvp3_step4`를 생성했다. 운영 DB와 외부 온통청년 호출은 사용하지 않는다.
+
+실행 명령:
+
+```bash
+npm run test --workspace apps/api -- --runTestsByPath \
+  test/admin-validation.spec.ts test/policy-review-importance.spec.ts \
+  --json --outputFile=/tmp/mvp3-step4-unit.json
+npm run typecheck
+npm run build --workspace apps/api
+# DATABASE_URL은 별도 PostgreSQL 17.11, 스케줄 false와 합성 API 키를 환경변수로 전달
+npm run test --workspace apps/api -- --json --outputFile=/tmp/mvp3-step4-tests.json
+git diff --check
+```
+
+단위 2개 스위트 364개, 전체 타입 검사와 API 빌드가 통과했다. 최종 전체 API와 DB 회귀는 **81개 스위트, 2,540개 테스트 모두 통과**, 실패, 건너뜀과 todo 0건, 약 94초다. 기존 공개, 인증, 개별 검수, 수집과 실제 Next.js 프로덕션 프록시 회귀를 포함한다. Node VM Modules 및 기존 TypeORM 내부 pg 동시 query 경고는 있었으나 테스트 실패는 없다.
+
+직접 관련한 HTTP 검수 조회 61개, 관리자 입력 검증 260개, 관리자와 공개 데이터 격리 47개, 누락 조회 38개와 공개 검색 통합 36개도 최종 전체 결과에서 모두 통과했다. T3-07~08과 T3-12의 이번 API 적용 범위를 충족했으며 화면과 성능의 최종 인수는 후속 Step에서 확인한다.
+
+종료 전 잔여 테스트 스키마, Advisory Lock과 별도 DB가 각각 0개임을 확인했다. 이번 임시 PostgreSQL 서버를 정상 종료하고 해당 데이터 및 소켓 디렉터리를 제거했다. 시스템의 기존 PostgreSQL과 운영 DB는 조작하지 않았다. `git diff --check`도 통과했다.
+
+결과는 `/tmp/mvp3-step4-` 접두사의 `unit.json`, `unit.log`, `tests.json`, `tests.log`, `typecheck.log`, `api-build.log`, `test-cleanup.json`에 보관했다. PostgreSQL 소스, 체크섬과 빌드 및 서버 로그는 `/tmp/mvp3-step4-postgres/`에 남겼으며 실행 중인 테스트 서버는 없다.
+
+검증 대응:
+
+| SPEC 검증 | 위치와 확인 대상 |
+| --- | --- |
+| T3-07 | `admin-reviews.integration.spec.ts`: 목록과 상세 분류 일치, 과거 승인, 거절과 대체 이력에서 현재 원본과 공개본이 변해도 보관 기준과 분류 유지 |
+| T3-08 | 같은 HTTP 테스트와 `admin-validation.spec.ts`: 제목, 유형, 중요도와 원본 ID의 AND, 잘못된 조합 및 중복 키와 범위 오류를 DB 조회 전에 거부 |
+| T3-12 | 같은 HTTP 테스트: 101건의 대기를 20/50/100건으로 조회, 대기의 10건 거부와 이력의 1/10/50건 및 최대 50건 유지. 기존 누락과 공개 회귀 함께 확인 |
+
+### 다음 작업
+
+DB 스키마와 Migration, 외부 패키지, 환경설정 및 인증과 Origin 검사 의미는 바꾸지 않았다. 화면 코드는 이번 범위에 포함하지 않는다. 기존 화면의 중요도 표시와 필터, 정렬 및 20/50/100건 선택은 Step 5에서 연결한다. 대기의 기존 10건 요청은 이번 API부터 400이다.
+
+Docker 엔진이 없어 기존 사이트의 실행 상태와 컨테이너 반영은 확인하지 않았다. 실제 HTTP 검증은 격리 DB와 새 NestJS 앱에서 수행하며 웹 인수와 성능 측정은 각각 담당 후속 Step에 남긴다.
+
+Step 4 변경은 미커밋 상태다. 다음 요청 대상은 **Step 5: 중요도 표시와 목록 조작 화면**이다.
+
+핵심 코드 읽는 순서: shared `admin.ts`와 `admin.schema.ts` → `policy-reviews-read.service.ts`의 대기 및 이력 분기와 상세 분류 → `policy-review.repository.ts`의 이력 스냅샷 조회 → HTTP 통합 테스트.
+
+추천 커밋: `feat: 검수 조회 API에 중요도 필터와 분류 계약 연결`.

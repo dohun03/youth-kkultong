@@ -95,7 +95,9 @@ for (const [name, schema] of [['검수', adminReviewQuerySchema], ['누락', mis
     });
 
     it('페이지 최댓값과 검색어 길이 100자를 허용한다', () => {
-      expect(schema.parse({ page: String(Number.MAX_SAFE_INTEGER), limit: '1', keyword: ` ${'가'.repeat(100)} ` }))
+      // 이력과 누락은 기존 최대 페이지 입력을 유지하고 대기의 곱셈 범위는 별도로 검사
+      expect(schema.parse({ page: String(Number.MAX_SAFE_INTEGER), limit: '1', keyword: ` ${'가'.repeat(100)} `,
+        ...(name === '검수' ? { status: 'PROCESSED' } : {}), }))
         .toMatchObject({ page: Number.MAX_SAFE_INTEGER, limit: 1, keyword: '가'.repeat(100) });
     });
 
@@ -130,7 +132,7 @@ for (const [name, schema] of [['검수', adminReviewQuerySchema], ['누락', mis
 describe('검수·처리 이력 필터', () => {
   it('빈 query는 첫 페이지·20개·PENDING으로 시작한다', () => {
     const request: AdminReviewQuery = adminReviewQuerySchema.parse({});
-    expect(request).toEqual({ page: 1, limit: 20, status: 'PENDING' });
+    expect(request).toEqual({ page: 1, limit: 20, status: 'PENDING', sort: 'IMPORTANCE' });
   });
 
   it.each(['PENDING', 'APPROVED', 'REJECTED', 'SUPERSEDED', 'PROCESSED'])('상태 %s를 허용한다', (status) => {
@@ -147,8 +149,47 @@ describe('검수·처리 이력 필터', () => {
     { kind: 'MISSING' }, { kind: '' }, { kind: null }, { kind: ['NEW', 'NEW'] },
     { sourcePolicyId: '없는 ID' }, { sourcePolicyId: null }, { sourcePolicyId: [reviewId, reviewId] },
     { minMissingCount: '1' },
+    { importance: 'high' }, { importance: null }, { importance: ['HIGH', 'HIGH'] },
+    { sort: 'newest' }, { sort: null }, { sort: ['OLDEST', 'NEWEST'] },
+    { kind: 'NEW', importance: 'HIGH' },
+    { page: String(Math.floor(Number.MAX_SAFE_INTEGER / 20) + 1) },
   ])('잘못된 필터·NULL·중복 필터·다른 목록의 필드를 거부한다: %j', (query) => {
     expect(adminReviewQuerySchema.safeParse(query).success).toBe(false);
+  });
+
+  it.each(['20', '50', '100'])('대기 limit %s를 허용하고 기본 중요도 정렬을 채운다', (limit) => {
+    expect(adminReviewQuerySchema.parse({ limit })).toEqual({ page: 1, limit: Number(limit), status: 'PENDING', sort: 'IMPORTANCE' });
+  });
+
+  it.each(['1', '10', '19', '21', '99', '101'])('대기 limit %s는 허용된 세 값이 아니므로 거부한다', (limit) => {
+    expect(adminReviewQuerySchema.safeParse({ limit }).success).toBe(false);
+  });
+
+  it.each(['IMPORTANCE', 'OLDEST', 'NEWEST'])('대기의 정렬 %s를 보존한다', (sort) => {
+    expect(adminReviewQuerySchema.parse({ sort }).sort).toBe(sort);
+  });
+
+  it.each(['HIGH', 'NORMAL', 'LOW'])('전체 유형과 변경 유형의 중요도 %s를 허용한다', (importance) => {
+    for (const kind of [undefined, 'CHANGED']) {
+      expect(adminReviewQuerySchema.parse({ kind, importance }).importance).toBe(importance);
+    }
+  });
+
+  it('대기는 page와 limit의 곱이 안전한 정수인 마지막 값까지만 허용한다', () => {
+    for (const limit of [20, 50, 100]) {
+      const last = Math.floor(Number.MAX_SAFE_INTEGER / limit);
+      expect(adminReviewQuerySchema.parse({ page: String(last), limit: String(limit) }).page).toBe(last);
+      expect(adminReviewQuerySchema.safeParse({ page: String(last + 1), limit: String(limit) }).success).toBe(false);
+    }
+  });
+
+  it.each(['APPROVED', 'REJECTED', 'SUPERSEDED', 'PROCESSED'])('이력 %s는 기존 limit 범위와 기본 정렬을 유지하며 새 조건을 거부한다', (status) => {
+    for (const limit of ['1', '10', '20', '50']) {
+      expect(adminReviewQuerySchema.parse({ status, limit })).toEqual({ page: 1, limit: Number(limit), status });
+    }
+    for (const extra of [{ limit: '100' }, { importance: 'HIGH' }, { sort: 'NEWEST' }]) {
+      expect(adminReviewQuerySchema.safeParse({ status, ...extra }).success).toBe(false);
+    }
   });
 });
 
