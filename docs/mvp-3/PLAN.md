@@ -2,7 +2,7 @@
 
 > 저장 위치: `docs/mvp-3/PLAN.md`  
 > 기준: PRD v0.14, ARCHITECTURE v0.9, MVP3 SPEC v0.3
-> 작성일: 2026-11-08, 상태: Step 1~2 완료, Step 3~35 미착수
+> 작성일: 2026-11-08, 상태: Step 1~3 완료, Step 4~35 미착수
 
 이 문서는 작업 순서와 Step별 완료 조건을 관리한다. 기능, DB, API와 예외의 세부 기준은 [SPEC](SPEC.md), 공통 작업 규칙은 [AGENT_RULES](../AGENT_RULES.md)를 따른다.
 
@@ -73,8 +73,8 @@
 
 **설명:** 조건에 맞는 후보 전체를 가져와 중요도를 계산하고 마지막에 페이지를 나눈다.
 
-- [ ] Repository에 대기 메타정보와 스냅샷의 일괄 조회를 준비하고 기존 제목 검색 조건을 재사용한다.
-- [ ] 읽기 서비스에서 중요도 필터, 세 정렬, total과 페이지를 계산하고 다음 API 연결에서 사용할 결과를 검증한다.
+- [x] Repository에 대기 메타정보와 스냅샷의 일괄 조회를 준비하고 기존 제목 검색 조건을 재사용한다.
+- [x] 읽기 서비스에서 중요도 필터, 세 정렬, total과 페이지를 계산하고 다음 API 연결에서 사용할 결과를 검증한다.
 
 **주요 위치:** `policies/repositories/policy-review.repository.ts`, `policies/services/reviews/policy-reviews-read.service.ts`.
 **완료 조건:** 뒤쪽 후보까지 포함해 필터와 정렬이 적용되고 건수와 페이지 항목이 같은 조회 결과에서 나온다.

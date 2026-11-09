@@ -14,6 +14,9 @@ export type PolicyReviewListRow = Omit<ReviewListItem, 'createdAt' | 'closedAt'>
   closedAt: Date | null;
 };
 
+/** 전체 대기의 중요도를 계산하는 데 필요한 당시 기준본과 변경본 */
+export type PendingReviewListRow = PolicyReviewListRow & Pick<PolicyReview, 'rawSnapshot' | 'baseRawSnapshot'>;
+
 /** 새 대기 후보에 저장할 원본과 공개 기준본 스냅샷 */
 export type PendingReviewInsert = Pick<PolicyReview,
   'sourcePolicyId' | 'kind' | 'contentHash' | 'rawSnapshot' | 'basePolicyId' | 'baseContentHash' | 'baseRawSnapshot'
@@ -34,7 +37,31 @@ export class PolicyReviewRepository {
   async findReviewList(manager: EntityManager, input: AdminReviewQuery): Promise<{
     rows: PolicyReviewListRow[]; total: number;
   }> {
-    const { page = 1, limit = 20, status = 'PENDING', kind, sourcePolicyId, keyword } = input;
+    const { page = 1, limit = 20, status = 'PENDING' } = input;
+    const query = this.createReviewListQuery(manager, input);
+
+    // 기존 HTTP 목록과 처리 이력의 건수 조회 및 페이지 계약을 유지
+    const total = await query.getCount();
+    const rows = await query.orderBy(status === 'PROCESSED' ? 'review.closedAt' : 'review.createdAt', 'DESC')
+      .addOrderBy('review.id', 'ASC').offset((page - 1) * limit).limit(limit)
+      .getRawMany<PolicyReviewListRow>();
+    return { rows, total };
+  }
+
+  /** 조건에 맞는 대기(Pending)의 메타정보와 두 스냅샷을 한 SELECT로 전체 조회 */
+  async findPendingReviewList(
+    manager: EntityManager,
+    input: Pick<AdminReviewQuery, 'kind' | 'sourcePolicyId' | 'keyword'>,
+  ): Promise<PendingReviewListRow[]> {
+    return this.createReviewListQuery(manager, { ...input, status: 'PENDING' })
+      .addSelect('review.rawSnapshot', 'rawSnapshot')
+      .addSelect('review.baseRawSnapshot', 'baseRawSnapshot')
+      .getRawMany<PendingReviewListRow>();
+  }
+
+  /** 기존 목록과 전체 대기 조회가 공유하는 제목 검색 및 경량 메타정보 쿼리 생성 */
+  private createReviewListQuery(manager: EntityManager, input: AdminReviewQuery) {
+    const { status = 'PENDING', kind, sourcePolicyId, keyword } = input;
     const query = manager.getRepository(PolicyReview).createQueryBuilder('review')
       .innerJoin(SourcePolicy, 'source', 'source.id = review.sourcePolicyId');
 
@@ -52,9 +79,8 @@ export class PolicyReviewRepository {
       query.andWhere(`review.rawSnapshot ->> 'plcyNm' ILIKE :keyword ESCAPE '\\'`, { keyword: `%${escaped}%` });
     }
 
-    // 목록 및 건수 조회 (긴 원문은 응답 자료에 싣지 않음)
-    const total = await query.getCount();
-    const rows = await query.select('review.id', 'id')
+    // 원문은 전체 대기 경로에서만 추가로 선택하고 기본 쿼리는 목록 메타정보만 조회
+    return query.select('review.id', 'id')
       .addSelect('review.sourcePolicyId', 'sourcePolicyId')
       .addSelect('source.source', 'source').addSelect('source.externalId', 'externalId')
       .addSelect(`review.rawSnapshot ->> 'plcyNm'`, 'title')
@@ -62,12 +88,7 @@ export class PolicyReviewRepository {
       .addSelect('review.contentHash', 'contentHash').addSelect('review.baseContentHash', 'baseContentHash')
       .addSelect('review.createdAt', 'createdAt').addSelect('review.closedAt', 'closedAt')
       .addSelect('review.reviewedBy', 'reviewedBy').addSelect('review.rejectionReason', 'rejectionReason')
-      .addSelect('review.supersededReason', 'supersededReason')
-      .orderBy(status === 'PROCESSED' ? 'review.closedAt' : 'review.createdAt', 'DESC')
-      .addOrderBy('review.id', 'ASC').offset((page - 1) * limit).limit(limit)
-      .getRawMany<PolicyReviewListRow>();
-
-    return { rows, total };
+      .addSelect('review.supersededReason', 'supersededReason');
   }
 
   /** 상세 비교에 필요한 후보와 원본 및 현재 공개본과 최신 대기를 같은 트랜잭션에서 조회 */

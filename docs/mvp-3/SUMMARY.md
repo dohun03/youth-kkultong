@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-08, 상태: Step 1~2 완료, Step 3~35 미착수
+수정일: 2026-11-08, 상태: Step 1~3 완료, Step 4~35 미착수
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -162,3 +162,60 @@ Step 2의 새 변경은 미커밋 상태다. 다음 요청 대상은 **Step 3: �
 핵심 코드 읽는 순서: shared `admin.ts`의 분류 타입 → `policy-review-importance.ts`의 필드 매핑과 함수 → `policy-review-importance.spec.ts`의 SPEC 대조와 예외 검증.
 
 추천 커밋: `feat: 검수 변경 중요도 계산과 분류 테스트 추가`.
+
+## 8. Step 3 전체 대기 후보 조회와 정렬 (2026-11-08)
+
+사용자가 확인한 Step 2의 코드, 테스트와 문서 6개 파일을 `b1652ad`(`feat: 검수 변경 중요도 계산과 분류 테스트 추가`)로 커밋한 뒤 Step 3을 진행했다. PLAN Step 3, SPEC 3.2절, Step 2 완료 기록과 기존 검수 Repository 및 읽기 서비스의 구현을 대조했다. 승인된 설계를 변경할 충돌은 없었다.
+
+### 구현과 적용 범위
+
+- `policy-review.repository.ts`에 `findPendingReviewList`를 추가했다. PENDING 후보의 목록 메타정보, 기준본과 변경본을 한 SELECT로 조회한다. 제목, 유형과 원본 ID는 DB에서 먼저 필터링하며 COUNT, LIMIT과 OFFSET은 적용하지 않는다.
+- 같은 Repository의 `createReviewListQuery`에 기존 제목 ILIKE 검색, `%`, `_`와 역슬래시 이스케이프, 유형과 원본 ID 조건 및 메타정보 SELECT를 모았다. 기존 목록과 새 전체 조회가 같은 검색 규칙을 사용한다. 기존 `findReviewList`의 두 SELECT와 최신 생성순 및 처리 이력 정렬은 유지한다.
+- `policy-reviews-read.service.ts`에 `findPendingList`를 추가했다. 전체 후보에 Step 2의 중요도 함수를 적용하고 원문을 제외한 뒤 중요도 필터, 정렬, total과 페이지를 계산한다. 정렬 기준은 IMPORTANCE에서 중요 변경 → 신규 → 일반 변경 → 경미 변경, 생성 시각 오름차순과 ID 오름차순이다. OLDEST와 NEWEST는 각각 전체 생성 시각 오름차순과 내림차순이며 동률 ID는 모두 오름차순이다.
+- 날짜는 정렬이 끝날 때까지 Date로 유지하고 최종 페이지에서 ISO 문자열로 변환한다. UUID는 소문자 문자열로 비교해 로케일의 영향을 피한다. 결과 0건이면 totalPages=0, 초과 페이지는 빈 items와 실제 total을 반환한다.
+- 새 조회의 조건과 분류 포함 응답 타입은 해당 읽기 서비스에 두었다. 이 타입은 현재 서비스와 테스트에서 사용한다. 공유 DB 행 타입은 기존 Repository의 목록 행 타입 옆에 배치했다. 새 통합 테스트는 기존 DB 테스트와 같은 `apps/api/test/`에 추가했다.
+
+현재 컨트롤러는 기존 `findList`를 계속 호출한다. 새 중요도 조건과 세 정렬, 100건 페이지를 HTTP와 연결하는 작업은 Step 4다. 이번 Step에서 기존 API의 query 검증이나 목록과 상세 응답에 새 필드를 적용하지 않았다.
+
+### 실제 검증
+
+운영 DB와 분리한 `postgres:17.11-bookworm` 임시 컨테이너 `youth-mvp3-step3-db`에서 실제 Migration과 독립 테스트 스키마를 사용했다. 실제 외부 API는 호출하지 않았다.
+
+새 `policy-review-pending-list.integration.spec.ts`의 **19개 테스트**가 통과했다.
+
+| 검증 | 확인 결과 |
+| --- | --- |
+| T3-09 | 중요도 네 그룹과 그룹 내 오래된 순, OLDEST와 NEWEST, 세 정렬의 동률 UUID 순서 일치 |
+| T3-10 | 경미 후보 41건과 중요 후보 1건에서 기존 생성순의 세 번째 페이지에 있던 중요 후보가 중요도순 첫 행에 포함. HIGH 필터의 total=1과 단일 SELECT 확인 |
+| T3-11 | 0건, 초과 페이지, 21건에서 처리 후 20건으로 줄어 마지막 페이지가 감소하는 경우 일치. 내부 100건 페이지의 101건 전체를 두 페이지로 나눠 중복과 누락 0건 확인 |
+| 조회 자료의 일관성 | 전체 SELECT 직후 새 후보가 저장돼도 해당 응답의 total과 항목은 같은 조회 결과에서 계산. 다음 요청에서 새 후보 반영 |
+| 검색과 응답 | 대소문자를 무시한 제목 검색, 특수 문자 이스케이프, 유형과 원본 ID 및 중요도 AND 필터, 종료 후보 제외, 당시 제목과 분류 요약, 원문 비포함 확인 |
+| 읽기와 기존 HTTP | 새 조회 전후 공개본, 원본과 검수 행 일치. DB 오류를 성공이나 0건으로 바꾸지 않음. 기존 관리자 HTTP 목록 및 상세 회귀 41개와 두 SELECT 기준 통과 |
+
+실행 명령:
+
+```bash
+# DATABASE_URL은 격리 테스트 DB, API 키는 합성값, 스케줄은 false로 전달
+npm run test --workspace apps/api -- --runTestsByPath \
+  test/policy-review-pending-list.integration.spec.ts \
+  test/admin-reviews.integration.spec.ts test/policy-review-importance.spec.ts \
+  test/policy-field-diff.spec.ts test/admin-validation.spec.ts \
+  --json --outputFile=/tmp/mvp3-step3-tests.json
+npm run typecheck
+npm run build --workspace apps/api
+git diff --check
+```
+
+관련 **5개 스위트, 419개 테스트 모두 통과**, 실패, 건너뜀과 todo 0건, 약 10초다. 신규 전체 대기 19개, 기존 HTTP 조회 41개, 중요도 104개, 필드 비교 23개와 관리자 입력 검증 232개를 포함한다. shared, API와 웹의 전체 타입 검사 및 shared 선행 빌드를 포함한 API 빌드도 통과했다.
+
+테스트 종료 후 잔여 스키마, Advisory Lock과 별도 DB가 각각 0개임을 확인하고 임시 컨테이너와 전용 볼륨을 제거했다. 기존 프로젝트의 웹, API와 DB는 정지 상태를 유지했다. 결과는 `/tmp/mvp3-step3-tests.json`, `/tmp/mvp3-step3-tests.log`, `/tmp/mvp3-step3-typecheck.log`, `/tmp/mvp3-step3-api-build.log`, `/tmp/mvp3-step3-test-cleanup.json`에 보관했다.
+
+### 최종 상태와 다음 작업
+
+API와 공용 계약, DB 스키마 및 Migration, 의존성, 환경설정과 SPEC 의미의 변경은 없다. 새 조회는 실제 DB에서 서비스 메서드를 호출해 검증했으며 새 HTTP 계약과 화면은 아직 미연결이다. 화면의 마지막 유효 페이지 복구는 Step 5, 5,000건 성능과 메모리 측정은 Step 7에서 수행한다.
+
+Step 3의 변경은 미커밋 상태다. 다음 요청 대상은 **Step 4: 검수 조회 API와 계약 연결**이며 이번 작업은 Step 3에서 중단한다.
+
+핵심 코드 읽는 순서: `policy-review.repository.ts`의 `findPendingReviewList`와 공통 검색 쿼리 → `policy-reviews-read.service.ts`의 `findPendingList` → `policy-review-pending-list.integration.spec.ts`의 순서, 페이지와 조회 일관성 검증.
+
+추천 커밋: `feat: 검수 대기 전체 조회와 중요도 정렬 추가`.

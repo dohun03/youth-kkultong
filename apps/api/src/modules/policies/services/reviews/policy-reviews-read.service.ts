@@ -1,9 +1,21 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import type { AdminReviewDetail, AdminReviewQuery, PolicySnapshot, ReviewListItem, ReviewListResponse } from '@youth-kkultong/shared';
+import type { AdminReviewDetail, AdminReviewQuery, PolicySnapshot, ReviewClassification, ReviewImportance, ReviewListItem, ReviewListResponse } from '@youth-kkultong/shared';
 import { DataSource } from 'typeorm';
 import { PolicyReviewRepository } from '../../repositories/policy-review.repository';
 import { calculatePolicyFieldDiff } from '../../rules/reviews/policy-field-diff';
 import { getPolicyReviewConflict } from '../../rules/reviews/policy-review-eligibility';
+import { calculatePolicyReviewImportance } from '../../rules/reviews/policy-review-importance';
+
+/** 전체 대기의 페이지, 검색과 중요도 정렬 조건 */
+export interface PendingReviewListQuery extends Pick<AdminReviewQuery, 'page' | 'limit' | 'kind' | 'keyword' | 'sourcePolicyId'> {
+  importance?: ReviewImportance;
+  sort?: 'IMPORTANCE' | 'OLDEST' | 'NEWEST';
+}
+
+/** 분류 요약을 포함하고 원문은 제외한 대기 목록 결과 */
+export interface PendingReviewListResponse extends ReviewListResponse {
+  items: (ReviewListItem & ReviewClassification)[];
+}
 
 /** 관리자 검수 목록과 당시 스냅샷 및 현재 상태를 비교하는 상세 응답 조립 */
 @Injectable()
@@ -20,6 +32,58 @@ export class PolicyReviewsReadService {
     const { rows, total } = await this.reviews.findReviewList(this.dataSource.manager, query);
     return {
       items: rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString(), closedAt: row.closedAt?.toISOString() ?? null })),
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    };
+  }
+
+  /** 전체 대기의 중요도와 정렬 및 건수를 계산한 뒤 마지막에 페이지 분리 */
+  async findPendingList(query: PendingReviewListQuery): Promise<PendingReviewListResponse> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const sort = query.sort ?? 'IMPORTANCE';
+
+    // DB에서 조건에 맞는 대기(Pending) 상태의 (메타정보 / 기준본 스냅샷 / 최신 스냅샷) 전체 조회
+    const rows = await this.reviews.findPendingReviewList(this.dataSource.manager, query);
+
+    // 후보별 중요도 계산
+    const classified = rows.map(({ rawSnapshot, baseRawSnapshot, ...row }) => ({
+      ...row,
+      ...calculatePolicyReviewImportance(row.kind, baseRawSnapshot, rawSnapshot),
+    }));
+    // 중요도 필터 적용
+    const filtered = query.importance
+      ? classified.filter((row) => row.importance === query.importance) : classified;
+
+    // 정렬 진행
+    const importanceOrder = { HIGH: 0, NORMAL: 2, LOW: 3 };
+    filtered.sort((left, right) => {
+      // 중요도 정렬: 중요 -> 신규 -> 일반 -> 경미 변경 순서. 같은 그룹은 오래된 후보부터 처리
+      if (sort === 'IMPORTANCE') {
+        const groupDifference =
+        (left.importance === null ? 1 : importanceOrder[left.importance])
+          - (right.importance === null ? 1 : importanceOrder[right.importance]);
+        if (groupDifference !== 0) return groupDifference;
+      }
+      const timeDifference = left.createdAt.getTime() - right.createdAt.getTime();
+      if (timeDifference !== 0) return sort === 'NEWEST' ? -timeDifference : timeDifference;
+
+      // 동률 UUID는 소문자 문자열 오름차순으로 비교
+      const leftId = left.id.toLowerCase();
+      const rightId = right.id.toLowerCase();
+      return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
+    });
+
+    // 전체 건수 계산
+    const total = filtered.length;
+
+    // 해당 페이지만 계산 후 반환
+    return {
+      items: filtered.slice((page - 1) * limit, page * limit)
+        .map((row) => ({
+          ...row,
+          createdAt: row.createdAt.toISOString(),
+          closedAt: row.closedAt?.toISOString() ?? null,
+        })),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }
