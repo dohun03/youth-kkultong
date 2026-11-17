@@ -148,7 +148,7 @@ export default function MissingPage() {
           onChange={(event) => { setMinimumInput(event.target.value); setFilterError(''); }} /></div>
       <div className="admin-missing-limit"><label htmlFor="missing-limit">표시 개수</label><select id="missing-limit" value={query.limit}
         onChange={(event) => updateFilters({ limit: Number(event.target.value) })}>
-        {[10, 20, 50].map((limit) => <option key={limit} value={limit}>{limit}개</option>)}</select></div>
+        {[20, 50, 100].map((limit) => <option key={limit} value={limit}>{limit}개</option>)}</select></div>
       {(hasFilters || keywordInput || minimumInput !== '1') && <button type="button" className="admin-secondary admin-reset" onClick={() => {
         setKeywordInput(''); setMinimumInput('1'); setFilterError(''); updateFilters({ keyword: '', minMissingCount: 1 });
       }}>조건 초기화</button>}

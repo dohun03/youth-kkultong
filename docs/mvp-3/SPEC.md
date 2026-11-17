@@ -1,7 +1,7 @@
 # 청년꿀통(youth-kkultong) SPEC — MVP3 v0.3
 
 > 저장 위치: `docs/mvp-3/SPEC.md`  
-> 기준: PRD v0.14, ARCHITECTURE v0.9, 수정일: 2026-11-08  
+> 기준: PRD v0.14, ARCHITECTURE v0.9, 수정일: 2026-11-17
 > 상태: 개발 명세 작성안. 구현과 테스트는 이후 PLAN에 따라 진행한다.
 
 이 문서는 MVP3의 변경 중요도, 검수 목록, 일괄 검수, 웹 수집 실행과 상태 조회의 구현 기준이다. 제품 범위는 [PRD](../PRD.md), 모듈 구조는 [ARCHITECTURE](../ARCHITECTURE.md)를 따른다. 기존 수집과 검수 규칙은 [MVP2 SPEC](../mvp-2/SPEC.md)을 재사용하고, 실제 완료 상태는 [MVP2 SUMMARY](../mvp-2/SUMMARY.md)와 대조한다.
@@ -152,7 +152,7 @@ MVP2의 원본 → 후보 → 공개본 잠금 순서, 두 해시 검증, 후보
 
 필터는 AND로 적용한다. 중요도가 지정되면 CHANGED 후보만 일치한다. API에 `kind=NEW`와 중요도가 함께 오면 400이다. 화면은 신규 선택 시 중요도를 초기화한다. 중복 query 키, 배열, 잘못된 enum, 알 수 없는 query 키는 400이다. page와 limit의 곱이 안전한 정수 범위를 벗어나도 400이다.
 
-처리 이력 조회는 기존 limit 최대 50과 정렬을 유지하고 중요도 필터와 sort를 받지 않는다. 기존 대기 API의 limit=10은 MVP3부터 400이며, 이 변경은 대기 화면에만 적용한다. 공개 목록과 누락 목록의 계약은 MVP2 기준을 유지한다.
+관리자 목록(검수 대기, 처리 이력, 같은 정책의 처리 이력과 누락 정책)은 모두 limit=20/50/100, 기본 20을 사용한다. 다른 개수(기존 10 포함)는 400이다. 처리 이력은 기존 정렬을 유지하며 중요도 필터와 sort를 받지 않는다. 누락 조회는 표시 개수 외의 기존 계약을 유지하고 공개 목록은 MVP2 기준을 유지한다.
 
 ### 3.2 전체 조회와 정렬
 
@@ -386,9 +386,9 @@ COMMIT을 보냈으나 응답이 없으면 뒤이은 ROLLBACK의 성공만으로
 
 수집 화면의 현재 상태는 `GET /admin/ingestion/status`로 조회한다. runId는 실제 수집 실행과 기록 상세의 식별자이며, requestId는 웹 시작 요청의 중복 접수 방지와 응답 유실 확인에만 사용한다. requestId의 생성과 보관은 8.3절을 따른다. 같은 requestId의 접수 행이 확인되면 종료된 실행도 200으로 동일 행을 반환한다. 잠금 중복은 409 `INGESTION_ALREADY_RUNNING`과 `currentRunId: UUID | null`을 반환하며, 같은 요청의 접수 COMMIT 전 일시적 409도 6.2절에 따라 처리한다.
 
-실행 기록 목록은 `ingestion_runs`의 모든 실행 상태와 WEB, CLI, CRON 실행을 포함한다. query는 `page`만 받으며 기본 1, 페이지당 20건이다. page는 양의 안전한 정수 문자열로 검증하고 offset 계산도 안전한 정수 범위여야 한다. 중복 키, 배열과 알 수 없는 query 키는 400이다.
+실행 기록 목록은 `ingestion_runs`의 모든 실행 상태와 WEB, CLI, CRON 실행을 포함한다. query는 `page`(기본 1)와 `limit`(20/50/100, 기본 20)을 받는다. page는 양의 안전한 정수 문자열로 검증하고 offset 계산도 안전한 정수 범위여야 한다. 중복 키, 배열과 알 수 없는 query 키는 400이다.
 
-목록은 `accepted_at DESC → id ASC`로 정렬한다. 건수와 항목은 짧은 읽기 전용 REPEATABLE READ 트랜잭션에서 조회하고, 기존 Pagination 형식으로 page, limit=20, total, totalPages를 반환한다. 결과 0건이면 totalPages=0, 초과 페이지는 빈 items다. 목록과 실행별 상세는 같은 IngestionRunView 형식을 사용한다.
+목록은 `accepted_at DESC → id ASC`로 정렬한다. 건수와 항목은 짧은 읽기 전용 REPEATABLE READ 트랜잭션에서 조회하고, 기존 Pagination 형식으로 page, limit(20/50/100, 기본 20), total, totalPages를 반환한다. 결과 0건이면 totalPages=0, 초과 페이지는 빈 items다. 목록과 실행별 상세는 같은 IngestionRunView 형식을 사용한다.
 
 ### 7.2 타입
 
@@ -471,7 +471,7 @@ export interface IngestionRunView {
   acceptedAt: string; startedAt: string | null;
   collectedAt: string | null; finishedAt: string | null; updatedAt: string;
 }
-export interface IngestionRunListQuery { page?: number }
+export interface IngestionRunListQuery { page?: number; limit?: number }
 export interface IngestionRunListResponse {
   items: IngestionRunView[];
   pagination: Pagination;
@@ -610,7 +610,7 @@ MVP3 적용 후 첫 수집, 기존 후보의 중요도 조회, 일괄 검수와 
 | T3-09 | 중요도 그룹, 생성 시각과 ID가 섞인 후보 | 세 정렬의 전체 순서와 동률 기준 일치 |
 | T3-10 | 중요 후보가 두 번째 페이지 밖에 존재 | 중요도 필터와 정렬 후 페이지 분리, 전체 total 일치 |
 | T3-11 | 0건, 초과 페이지와 처리 후 페이지 감소 | 빈 응답과 마지막 유효 페이지 복구 |
-| T3-12 | 대기 20/50/100, 이력과 누락 및 공개 조회 | 확장 범위만 변경, 이력과 누락 계약 유지 |
+| T3-12 | 대기 20/50/100, 이력과 누락 및 공개 조회 | 관리자 세 목록은 20/50/100으로 통일, 이력 정렬과 누락의 나머지 계약 및 공개 조회 유지 |
 | T3-13 | 5,000건 대기 목록의 반복 조회 | 3.2절 성능 기준, 조회 횟수와 메모리 기록, 원문은 응답에 없음 |
 | T3-14 | 목록 조건 변경 후 상세 복귀와 새로고침 | 검색어, 필터, 정렬, 개수, 현재 페이지 복원 |
 | T3-15 | 잘못된 세션 값, 저장소 오류, 신규+중요도 복원 | 기본값 또는 정리된 조합으로 사용 가능 |
@@ -646,7 +646,7 @@ MVP3 적용 후 첫 수집, 기존 후보의 중요도 조회, 일괄 검수와 
 | T3-45 | 원문 예외에 SQL, 키, URL과 HTML 포함 | 허용 실패 정보와 텍스트만 표시, 비밀값 비노출 |
 | T3-46 | 기존 공개와 관리자 전체 회귀 | 공개 API와 UUID, 탐색, 개별 검수, 이력, 누락, CLI와 Cron 유지 |
 | T3-47 | 실행 요약 포함 백업을 별도 빈 DB에 복원 | 정책, 검수, 실행 ID와 반영 증거 및 로그 보존 |
-| T3-48 | 상태와 실행 방식이 섞인 실행 기록의 페이지 조회 | 접수 시각과 ID 정렬, 20건 페이지와 전체 건수 일치, query 오류와 인증 검사 |
+| T3-48 | 상태와 실행 방식이 섞인 실행 기록의 페이지 조회 | 접수 시각과 ID 정렬, 20/50/100건 페이지와 전체 건수 일치, query 오류와 인증 검사 |
 | T3-49 | 과거 기록 선택, 목록 페이지 이동 후 탭 복귀와 선택 주소 새로고침 | DB에서 선택 상세 조회, 탭 복귀의 인증 재확인 중 상세와 목록 페이지 유지, 상단 현재 상태 유지, 늦은 이전 응답 무시 |
 | T3-50 | 실행 중 과거 상세 조회, 자동 갱신과 새 실행 접수 | 중복 실행 방지, 자동 갱신은 선택 유지, 새 접수는 해당 상세와 목록 첫 페이지 표시 |
 | T3-51 | 실행 기록 0건, 초과 페이지, 목록과 상세 조회 오류 및 없는 ID | 빈 상태, 유효 페이지 복구와 영역별 오류/재시도, 조회 오류를 수집 대기로 오인하지 않음 |

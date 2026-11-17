@@ -170,7 +170,7 @@ test('상태와 표시 개수 변경은 첫 페이지로 돌아가고 제목 검
       assert.equal(requests.at(-1).get('page'), '1');
       assert.equal(requests.at(-1).get('status'), status);
     }
-    for (const limit of [10, 50, 20]) {
+    for (const limit of [100, 50, 20]) {
       await page.getByLabel('표시 개수', { exact: true }).selectOption(String(limit));
       await waitForTitles(page, fixtures().filter((row) => row.status === 'APPROVED').slice(0, limit));
       assert.equal(requests.at(-1).get('limit'), String(limit));

@@ -199,7 +199,7 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     'keyword=a&keyword=b', 'status=PENDING&status=APPROVED', 'extra=value', 'limit=10', 'limit=101',
     'importance=high', 'sort=newest', 'kind=NEW&importance=HIGH', 'importance=HIGH&importance=HIGH',
     'sort=OLDEST&sort=NEWEST', 'limit=20&limit=100', 'kind=NEW&kind=CHANGED',
-    'status=PROCESSED&importance=HIGH', 'status=APPROVED&sort=NEWEST', 'status=REJECTED&limit=100',
+    'status=PROCESSED&importance=HIGH', 'status=APPROVED&sort=NEWEST', 'status=REJECTED&limit=10',
     'page=450359962737050&limit=20',
     'sourcePolicyId=00000000-0000-4000-8000-000000000001&sourcePolicyId=00000000-0000-4000-8000-000000000001'])
   ('잘못된 query %s는 DB 조회 전에 400이다', async (query) => {
@@ -442,7 +442,7 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
       [JSON.stringify({ plcySprtCn: '다른 원본' }), 'c'.repeat(64), row.sourcePolicyId]);
     await connection.query(`UPDATE "${schema}".policies SET raw_json = $1::jsonb, content_hash = $2 WHERE id = $3`,
       [JSON.stringify({ plcySprtCn: '다른 공개본' }), 'd'.repeat(64), row.basePolicyId]);
-    const history = await list({ status, sourcePolicyId: row.sourcePolicyId, limit: 10 }).expect(200);
+    const history = await list({ status, sourcePolicyId: row.sourcePolicyId, limit: 20 }).expect(200);
     const after = (await detail(row.id).expect(200)).body;
     expect(history.body.items[0]).toEqual(after.review);
     expect(after.review).toMatchObject({ importance: 'LOW', unclassifiedFields: [], classificationWarning: null });
@@ -461,7 +461,7 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     expect(fromDetail).toMatchObject({ importance: 'HIGH', unclassifiedFields: [], classificationWarning: 'INVALID_REVIEW_SNAPSHOT' });
   });
 
-  it('101건 대기는 20/50/100건으로만 페이지를 나누고 이력의 최대 50건을 유지한다', async () => {
+  it('101건 대기는 20/50/100건으로만 페이지를 나누고 이력도 같은 개수를 사용한다', async () => {
     for (let index = 0; index < 101; index++) await seed();
     for (const limit of [20, 50, 100]) {
       const response = await list({ limit }).expect(200);
@@ -470,10 +470,10 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     }
     await list({ limit: 10 }).expect(400);
     await seed({ status: 'APPROVED' });
-    for (const limit of [1, 10, 50]) {
+    for (const limit of [20, 50, 100]) {
       expect((await list({ status: 'PROCESSED', limit }).expect(200)).body.items).toHaveLength(1);
     }
-    await list({ status: 'PROCESSED', limit: 100 }).expect(400);
+    await list({ status: 'PROCESSED', limit: 10 }).expect(400);
   });
 
   it('공개 한도를 120회 소진해도 인증된 검수 목록 GET은 별도 한도로 200이다', async () => {

@@ -36,10 +36,13 @@ export const rejectReviewSchema = reviewActionSchema.extend({
   reason: z.string().trim().min(1).max(1000),
 }) satisfies z.ZodType<RejectReviewRequest>;
 
+/** 관리자 목록은 20, 50, 100건 중 하나로 조회 */
+const adminListLimit = positiveQueryInteger.pipe(z.union([z.literal(20), z.literal(50), z.literal(100)]));
+
 /** 대기와 이력의 query를 구분해 검증하고 대기에는 기본 중요도 정렬을 적용 */
 export const adminReviewQuerySchema = z.strictObject({
   page: positiveQueryInteger.default(1),
-  limit: positiveQueryInteger.default(20),
+  limit: adminListLimit.default(20),
   status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'SUPERSEDED', 'PROCESSED']).default('PENDING'),
   kind: z.enum(['NEW', 'CHANGED']).optional(),
   keyword: keywordSchema,
@@ -48,9 +51,6 @@ export const adminReviewQuerySchema = z.strictObject({
   sort: z.enum(['IMPORTANCE', 'OLDEST', 'NEWEST']).optional(),
 }).superRefine((query, context) => {
   if (query.status === 'PENDING') {
-    if (![20, 50, 100].includes(query.limit)) {
-      context.addIssue({ code: 'custom', path: ['limit'], message: '대기 목록은 20, 50 또는 100건으로 조회해 주세요.' });
-    }
     if (query.kind === 'NEW' && query.importance !== undefined) {
       context.addIssue({ code: 'custom', path: ['importance'], message: '신규 후보에는 변경 중요도를 지정할 수 없습니다.' });
     }
@@ -59,18 +59,17 @@ export const adminReviewQuerySchema = z.strictObject({
       context.addIssue({ code: 'custom', path: ['page'], message: '페이지 범위가 너무 큽니다.' });
     }
   } else {
-    // 처리 이력은 기존 최대 50건과 정렬 기준을 유지
-    if (query.limit > 50) context.addIssue({ code: 'custom', path: ['limit'], message: '이력은 최대 50건으로 조회해 주세요.' });
+    // 처리 이력은 기존 정렬 기준을 유지
     if (query.importance !== undefined) context.addIssue({ code: 'custom', path: ['importance'], message: '이력에는 중요도 필터를 지정할 수 없습니다.' });
     if (query.sort !== undefined) context.addIssue({ code: 'custom', path: ['sort'], message: '이력에는 정렬 조건을 지정할 수 없습니다.' });
   }
 }).transform((query) => query.status === 'PENDING'
   ? { ...query, sort: query.sort ?? 'IMPORTANCE' as const } : query) satisfies z.ZodType<AdminReviewQuery>;
 
-/** 누락 query의 양의 정수 페이지, 최대 50건과 최소 누락 횟수를 검사 */
+/** 누락 query의 양의 정수 페이지, 공통 표시 개수와 최소 누락 횟수를 검사 */
 export const missingPolicyQuerySchema = z.strictObject({
   page: positiveQueryInteger.default(1),
-  limit: positiveQueryInteger.pipe(z.number().max(50)).default(20),
+  limit: adminListLimit.default(20),
   keyword: keywordSchema,
   minMissingCount: positiveQueryInteger.pipe(z.number().max(2_147_483_647)).default(1),
 }) satisfies z.ZodType<MissingPolicyQuery>;

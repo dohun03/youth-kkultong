@@ -186,7 +186,7 @@ test('표시 개수를 바꾸면 적용된 조건을 유지하며 첫 페이지�
     await mockList(page, requests);
     await page.goto(`${baseUrl}/admin/missing`);
     await waitForTitles(page, fixtures().slice(0, 20));
-    for (const limit of [10, 50, 20]) {
+    for (const limit of [100, 50, 20]) {
       await page.getByLabel('표시 개수', { exact: true }).selectOption(String(limit));
       await waitForTitles(page, fixtures().slice(0, limit));
       assert.equal(requests.at(-1).get('limit'), String(limit));

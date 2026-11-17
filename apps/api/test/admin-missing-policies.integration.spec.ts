@@ -183,18 +183,20 @@ describe('관리자 누락 정책 목록 API', () => {
     const low = await seed({ missingCount: 1 });
     const high = await seed({ missingCount: 5 });
     const tied = await seed({ missingCount: 5 });
-    const first = await list({ page: 1, limit: 2 }).expect(200);
-    const second = await list({ page: 2, limit: 2 }).expect(200);
-    expect(first.body.pagination).toEqual({ page: 1, limit: 2, total: 3, totalPages: 2 });
+    // 동률 그룹이 20건 경계를 가로지르도록 실제 페이지 크기로 준비
+    const more = await Promise.all(Array.from({ length: 18 }, () => seed({ missingCount: 5 })));
+    const first = await list({ page: 1, limit: 20 }).expect(200);
+    const second = await list({ page: 2, limit: 20 }).expect(200);
+    expect(first.body.pagination).toEqual({ page: 1, limit: 20, total: 21, totalPages: 2 });
     expect([...first.body.items, ...second.body.items].map(({ sourcePolicyId }: { sourcePolicyId: string }) => sourcePolicyId))
-      .toEqual([...[high.source.id, tied.source.id].sort(), low.source.id]);
+      .toEqual([...[high.source.id, tied.source.id, ...more.map((row) => row.source.id)].sort(), low.source.id]);
   });
 
-  it('기본 페이지는 20건이고 최대 50건 및 범위 밖과 빈 결과를 정확히 반환한다', async () => {
+  it('기본 페이지는 20건이고 20/50/100건 및 범위 밖과 빈 결과를 정확히 반환한다', async () => {
     expect((await list().expect(200)).body).toEqual({ items: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 0 } });
     await Promise.all(Array.from({ length: 21 }, () => seed()));
     expect((await list().expect(200)).body.items).toHaveLength(20);
-    expect((await list({ limit: 50 }).expect(200)).body.items).toHaveLength(21);
+    for (const limit of [50, 100]) expect((await list({ limit }).expect(200)).body.items).toHaveLength(21);
     expect((await list({ page: 3 }).expect(200)).body)
       .toEqual({ items: [], pagination: { page: 3, limit: 20, total: 21, totalPages: 2 } });
     expect((await list({ page: Number.MAX_SAFE_INTEGER, limit: 50 }).expect(200)).body.items).toEqual([]);
@@ -207,7 +209,7 @@ describe('관리자 누락 정책 목록 API', () => {
     expect(response.body.items.map(({ sourcePolicyId }: { sourcePolicyId: string }) => sourcePolicyId)).toEqual([source.id]);
   });
 
-  it.each(['page=0', 'page=-1', 'page=1.5', 'page=', 'page=1&page=2', 'limit=51', 'limit=0',
+  it.each(['page=0', 'page=-1', 'page=1.5', 'page=', 'page=1&page=2', 'limit=51', 'limit=0', 'limit=10', 'limit=101',
     'minMissingCount=0', 'minMissingCount=-1', 'minMissingCount=1.5', 'minMissingCount=2147483648',
     'minMissingCount=1&minMissingCount=2', 'keyword=a&keyword=b', 'keyword=' + '가'.repeat(101), 'extra=value'])
   ('잘못된 query %s는 DB 접근 전에 400이다', async (query) => {

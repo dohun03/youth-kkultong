@@ -96,9 +96,9 @@ for (const [name, schema] of [['검수', adminReviewQuerySchema], ['누락', mis
 
     it('페이지 최댓값과 검색어 길이 100자를 허용한다', () => {
       // 이력과 누락은 기존 최대 페이지 입력을 유지하고 대기의 곱셈 범위는 별도로 검사
-      expect(schema.parse({ page: String(Number.MAX_SAFE_INTEGER), limit: '1', keyword: ` ${'가'.repeat(100)} `,
+      expect(schema.parse({ page: String(Number.MAX_SAFE_INTEGER), limit: '20', keyword: ` ${'가'.repeat(100)} `,
         ...(name === '검수' ? { status: 'PROCESSED' } : {}), }))
-        .toMatchObject({ page: Number.MAX_SAFE_INTEGER, limit: 1, keyword: '가'.repeat(100) });
+        .toMatchObject({ page: Number.MAX_SAFE_INTEGER, limit: 20, keyword: '가'.repeat(100) });
     });
 
     it('빈 검색어와 공백뿐인 검색어는 빈 문자열로 전달한다', () => {
@@ -123,7 +123,7 @@ for (const [name, schema] of [['검수', adminReviewQuerySchema], ['누락', mis
       });
     }
 
-    it('페이지 범위와 별개로 limit 51 이상을 거부한다', () => {
+    it('페이지 범위와 별개로 허용된 20/50/100 이외의 개수를 거부한다', () => {
       expect(schema.safeParse({ limit: '51' }).success).toBe(false);
     });
   });
@@ -183,11 +183,11 @@ describe('검수·처리 이력 필터', () => {
     }
   });
 
-  it.each(['APPROVED', 'REJECTED', 'SUPERSEDED', 'PROCESSED'])('이력 %s는 기존 limit 범위와 기본 정렬을 유지하며 새 조건을 거부한다', (status) => {
-    for (const limit of ['1', '10', '20', '50']) {
+  it.each(['APPROVED', 'REJECTED', 'SUPERSEDED', 'PROCESSED'])('이력 %s는 공통 표시 개수와 기존 정렬을 사용하고 대기 전용 조건을 거부한다', (status) => {
+    for (const limit of ['20', '50', '100']) {
       expect(adminReviewQuerySchema.parse({ status, limit })).toEqual({ page: 1, limit: Number(limit), status });
     }
-    for (const extra of [{ limit: '100' }, { importance: 'HIGH' }, { sort: 'NEWEST' }]) {
+    for (const extra of [{ limit: '10' }, { importance: 'HIGH' }, { sort: 'NEWEST' }]) {
       expect(adminReviewQuerySchema.safeParse({ status, ...extra }).success).toBe(false);
     }
   });
