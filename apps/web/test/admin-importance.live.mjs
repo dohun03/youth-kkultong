@@ -95,14 +95,19 @@ before(async () => {
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env: { ...webEnv, NODE_OPTIONS: '', NEXT_TELEMETRY_DISABLED: '1',
       API_INTERNAL_URL: await app.getUrl(), PROXY_TEST_PORT: new URL(origin).port },
   });
-  child.stdout.resume(); child.stderr.resume();
+  const webOutput = [];
+  child.stdout.on('data', (chunk) => webOutput.push(chunk));
+  child.stderr.on('data', (chunk) => webOutput.push(chunk));
   await new Promise((resolve, reject) => {
     child.on('message', (message) => {
       if (message.event === 'PROJECT') project = message.path;
       if (message.event === 'READY') resolve();
     });
     child.once('error', reject);
-    child.once('exit', () => reject(new Error('검증용 웹 준비 실패')));
+    child.once('exit', async () => {
+      await writeFile('/tmp/admin-importance-web-build.log', Buffer.concat(webOutput));
+      reject(new Error('검증용 웹 준비 실패: /tmp/admin-importance-web-build.log 확인'));
+    });
   });
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext();
@@ -172,7 +177,7 @@ test('기존 목록, 상세와 접근성 브라우저 회귀도 새 계약으로
     // 부모 테스트의 표시를 넘기면 Node가 재귀 실행으로 판단하므로 독립 실행 환경으로 분리
     delete existingEnv.NODE_TEST_CONTEXT;
     const check = spawn(process.execPath, ['--test', '--test-reporter=spec', '--test-concurrency=1', 'test/admin-reviews.browser.mjs',
-      'test/admin-review-detail.browser.mjs', 'test/admin-accessibility.browser.mjs'], {
+      'test/admin-review-detail.browser.mjs', 'test/admin-accessibility.browser.mjs', 'test/admin-history.browser.mjs', 'test/admin-missing.browser.mjs', 'test/admin-auth.browser.mjs'], {
       env: existingEnv, stdio: ['ignore', 'pipe', 'pipe'],
     });
     regressionChild = check;
@@ -183,7 +188,7 @@ test('기존 목록, 상세와 접근성 브라우저 회귀도 새 계약으로
     assert.ok(Number(/ℹ tests (\d+)/.exec(report)?.[1]) > 0, '기존 회귀 테스트가 실제 실행되어야 합니다.');
     assert.equal(code, 0, '기존 화면 회귀 실패: /tmp/mvp3-step5-existing-browser.log 확인');
   } finally { await rm(directory, { recursive: true, force: true }); }
-}, { timeout: 300000 });
+}, { timeout: 600000 });
 
 test('실제 API의 105건을 중요도, 유형, 세 정렬과 20/50/100건 조건으로 탐색한다', async () => {
   await withPage(async (page) => {

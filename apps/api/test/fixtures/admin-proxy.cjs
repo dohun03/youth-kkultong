@@ -47,17 +47,22 @@ async function start() {
   await writeFile(join(project, 'next.config.mjs'),
     `import config from ${JSON.stringify(pathToFileURL(join(web, 'next.config.ts')).href)}; export default config;\n`);
 
-  await new Promise((resolve, reject) => {
-    building = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'build', project], {
-      stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, NODE_ENV: 'production' },
+  // Next.js의 기존 버전 보안 권고가 첫 빌드를 중단하면 안내에 따라 같은 빌드를 한 번 재시도
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await new Promise((resolve, reject) => {
+      let output = '';
+      building = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'build', project], {
+        stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_ENV: 'production' },
+      });
+      building.stdout.on('data', (chunk) => { output += chunk; process.stdout.write(chunk); });
+      building.stderr.on('data', (chunk) => { output += chunk; process.stderr.write(chunk); });
+      building.once('error', reject);
+      building.once('close', (code) => { building = undefined; resolve({ code, output }); });
     });
-    building.once('error', reject);
-    building.once('close', (code) => {
-      building = undefined;
-      if (code === 0) resolve();
-      else reject(new Error('웹 프록시 검증 빌드 실패'));
-    });
-  });
+    if (result.code === 0) break;
+    if (attempt === 0 && result.output.includes('SecurityFatalError')) continue;
+    throw new Error('웹 프록시 검증 빌드 실패');
+  }
   const next = require('next');
   app = next({ dev: false, dir: project, hostname: '127.0.0.1', port: Number(process.env.PROXY_TEST_PORT) });
   await app.prepare();
