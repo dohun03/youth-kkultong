@@ -111,6 +111,52 @@ export interface ReviewActionResponse {
   policyId: string | null; closedAt: string;
 }
 
+/** 일괄 검수에서 후보와 화면에 표시된 두 해시를 함께 전달 */
+export interface BatchReviewItem extends ReviewActionRequest { id: string }
+
+/** 요청 순서대로 처리할 검수 후보 1~100건 */
+export interface BatchReviewRequest { items: BatchReviewItem[] }
+
+/** 일괄 거절의 모든 후보에 적용할 공통 사유 */
+export interface BatchRejectRequest extends BatchReviewRequest { reason: string }
+
+/** 응답 유실 후 현재 상태를 확인할 후보 ID 1~100개 */
+export interface BatchReviewStatusRequest { ids: string[] }
+
+/** 후보별 확정 성공과 충돌, 미반영 실패 및 반영 여부 불명을 구분 */
+export type BatchReviewResult = {
+  id: string;
+  outcome: 'SUCCESS';
+  result: ReviewActionResponse;
+} | {
+  id: string;
+  outcome: 'CONFLICT' | 'FAILED' | 'UNKNOWN';
+  code: string;
+  message: string;
+};
+
+/** 요청 순서의 후보별 결과와 네 결과 건수의 합계 */
+export interface BatchReviewResponse {
+  items: BatchReviewResult[];
+  summary: {
+    total: number; success: number; conflict: number;
+    failed: number; unknown: number;
+  };
+}
+
+/** 조회 시각과 후보별 현재 상태, 없는 ID를 구분하는 재확인 응답 */
+export interface BatchReviewStatusResponse {
+  checkedAt: string;
+  items: ({ id: string; found: false } | {
+    id: string; found: true;
+    status: ReviewStatus;
+    contentHash: string; baseContentHash: string | null;
+    reviewedBy: string | null; closedAt: string | null;
+    rejectionReason: string | null;
+    supersededReason: SupersededReason | null;
+  })[];
+}
+
 /** 누락 목록에서 페이지·최신 제목·최소 연속 누락 횟수를 선택한다. */
 export interface MissingPolicyQuery {
   page?: number; limit?: number; keyword?: string; minMissingCount?: number;

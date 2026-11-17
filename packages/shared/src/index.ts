@@ -1,6 +1,8 @@
 // 공개 정책·메타·관리자 API 계약과 입력 검증을 공용 패키지에서 내보낸다.
 export type {
   AdminIdentity, AdminLoginRequest, AdminReviewDetail, AdminReviewQuery,
+  BatchRejectRequest, BatchReviewItem, BatchReviewRequest, BatchReviewResponse, BatchReviewResult,
+  BatchReviewStatusRequest, BatchReviewStatusResponse,
   CollectionResult, JsonValue, MissingPolicyItem, MissingPolicyQuery, MissingPolicyResponse,
   Pagination, PolicyFieldDiff, PolicySnapshot, RejectReviewRequest,
   ReviewActionRequest, ReviewActionResponse, ReviewClassification, ReviewImportance, ReviewKind, ReviewListItem,
@@ -8,6 +10,7 @@ export type {
 } from './admin.js';
 export {
   adminLoginSchema, adminLogoutSchema, adminReviewIdSchema, adminReviewQuerySchema,
+  batchRejectSchema, batchReviewSchema, batchReviewStatusSchema,
   missingPolicyQuerySchema, rejectReviewSchema, reviewActionSchema,
 } from './admin.schema.js';
 export type { EligibilityCodeOption, EligibilityCodesResponse, RegionOption } from './meta.js';

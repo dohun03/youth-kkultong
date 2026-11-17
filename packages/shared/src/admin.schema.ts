@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type {
-  AdminLoginRequest, AdminReviewQuery, MissingPolicyQuery,
+  AdminLoginRequest, AdminReviewQuery, BatchRejectRequest, BatchReviewRequest, BatchReviewStatusRequest, MissingPolicyQuery,
   RejectReviewRequest, ReviewActionRequest,
 } from './admin.js';
 
@@ -35,6 +35,39 @@ export const reviewActionSchema = z.strictObject({
 export const rejectReviewSchema = reviewActionSchema.extend({
   reason: z.string().trim().min(1).max(1000),
 }) satisfies z.ZodType<RejectReviewRequest>;
+
+// 신규 일괄 계약의 ID만 정규화하고 기존 개별 API의 UUID 동작은 유지
+const batchReviewIdSchema = adminReviewIdSchema.transform((id) => id.toLowerCase());
+
+/** 정규화된 ID의 중복 위치를 표시해 전체 일괄 요청을 거부 */
+function checkDuplicateReviewIds(ids: string[], context: z.RefinementCtx, idField?: 'id'): void {
+  const seen = new Set<string>();
+  ids.forEach((id, index) => {
+    if (seen.has(id)) {
+      context.addIssue({ code: 'custom', path: idField ? [index, idField] : [index], message: '같은 검수 ID를 중복해서 보낼 수 없습니다.' });
+    }
+    seen.add(id);
+  });
+}
+
+const batchReviewItemsSchema = z.array(reviewActionSchema.extend({ id: batchReviewIdSchema }))
+  .min(1).max(100).superRefine((items, context) => checkDuplicateReviewIds(items.map((item) => item.id), context, 'id'));
+
+/** 일괄 승인은 후보 ID와 기존 검수 해시 계약을 1~100건 검증 */
+export const batchReviewSchema = z.strictObject({
+  items: batchReviewItemsSchema,
+}) satisfies z.ZodType<BatchReviewRequest>;
+
+/** 일괄 거절은 기존 거절 사유의 trim과 길이 규칙을 공통 사유에 재사용 */
+export const batchRejectSchema = batchReviewSchema.extend({
+  reason: rejectReviewSchema.shape.reason,
+}) satisfies z.ZodType<BatchRejectRequest>;
+
+/** 현재 상태 재조회는 정규화 후 중복 없는 UUID 1~100개를 검증 */
+export const batchReviewStatusSchema = z.strictObject({
+  ids: z.array(batchReviewIdSchema).min(1).max(100)
+    .superRefine((ids, context) => checkDuplicateReviewIds(ids, context)),
+}) satisfies z.ZodType<BatchReviewStatusRequest>;
 
 /** 관리자 목록은 20, 50, 100건 중 하나로 조회 */
 const adminListLimit = positiveQueryInteger.pipe(z.union([z.literal(20), z.literal(50), z.literal(100)]));

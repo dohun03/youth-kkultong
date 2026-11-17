@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-17, 상태: Step 1~7 완료, 별도 관리자 UX 개선
+수정일: 2026-11-17, 상태: Step 1~8 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -569,3 +569,34 @@ API 계약, DB 스키마, Migration, 의존성과 SPEC 의미의 변경은 없�
 핵심 코드 읽는 순서: `admin-review-list-performance.integration.spec.ts`의 자료 준비와 HTTP 측정 → `admin-importance.live.mjs` 마지막의 실제 조건 복원 → 기존 `policy-reviews-read.service.ts`의 전체 분류와 마지막 페이지 분리.
 
 추천 커밋: `test: 검수 목록 5000건 성능과 실제 탐색 흐름 인수`.
+
+
+## 19. Step 8 일괄 검수 입력과 결과 타입 (2026-11-17)
+
+사용자 요청으로 Step 7을 `1ee2b66` (`test: 검수 목록 5000건 성능과 실제 탐색 흐름 인수`)로 커밋한 뒤 Step 8만 진행했다. PLAN, SPEC 4.1절, 4.3절과 7.2절 및 실제 shared 계약을 대조했고 충돌은 없었다.
+
+### 구현
+
+- `packages/shared/src/admin.ts`에 `BatchReviewItem`, `BatchReviewRequest`, `BatchRejectRequest`, `BatchReviewStatusRequest`, `BatchReviewResult`, `BatchReviewResponse`와 `BatchReviewStatusResponse`를 정의했다. 상태 재조회 요청은 SPEC 7.1절의 `{ ids: string[] }`에 이름을 붙인 동일 계약이다.
+- 후보별 결과는 SUCCESS일 때 기존 `ReviewActionResponse`, CONFLICT/FAILED/UNKNOWN일 때 code와 message를 갖는다. 전체 응답은 요청 순서의 items와 네 건수 집계를 표현한다. 상태 재조회 응답은 checkedAt과 found에 따른 현재 상태 또는 없는 ID를 구분한다.
+- `admin.schema.ts`에 `batchReviewSchema`, `batchRejectSchema`, `batchReviewStatusSchema`를 추가했다. 기존 두 해시 검증과 거절 사유 스키마를 재사용하고, 요청 최상위와 후보 객체의 추가 속성을 거부한다.
+- 신규 계약의 UUID는 검증 후 소문자로 바꾸고 정규화한 ID를 Set으로 비교한다. 중복과 잘못된 항목은 배열 위치를 포함한 Zod 오류를 반환한다. 후보와 ID는 1~100건, 공통 사유는 trim 후 1~1000자다. 기존 UUID와 개별 승인/거절 계약은 유지했다.
+- 새 타입과 스키마는 `index.ts`에서 내보낸다. 테스트는 기존 관리자 입력 검증과 같은 API test 폴더의 `admin-batch-validation.spec.ts`에 배치하고 실제 공용 패키지 내보내기를 사용했다.
+
+### 검증
+
+| 명령 | 결과 |
+| --- | --- |
+| `npm run typecheck` | shared, API와 web 통과 |
+| `npm run test --workspace apps/api -- --runTestsByPath test/admin-batch-validation.spec.ts test/admin-validation.spec.ts` | shared 빌드 및 2개 suite, 322개 테스트 통과. 신규 일괄 입력 62개, 기존 관리자 입력 260개 |
+| `git diff --check` | 통과 |
+
+T3-18의 입력 계약 범위에서 0/1/100/101건, 동일 ID와 대소문자 중복, 잘못된 UUID, 두 해시의 형식과 명시적 NULL 및 누락, 공통 사유 경계와 내부 원문, 추가 필드 및 구조 오류를 검증했다. 100건 중 한 항목의 해시가 잘못되면 전체 파싱이 실패하고 `items[57].contentHash` 등 정확한 위치가 반환됨을 확인했다. 기존 개별 UUID가 대문자를 보존하는 동작도 유지된다.
+
+검증 로그는 `/tmp/mvp3-step8-typecheck.log`, `/tmp/mvp3-step8-tests.log`다. 이번에는 공용 타입과 입력 스키마만 준비했다. 실제 요청에 대한 HTTP 400과 업무 쓰기 0건은 신규 API를 연결하는 Step 12에서 검증하며, 집계와 순서의 실제 생성은 Step 11에서 검증한다.
+
+기존 API 경로와 실행 동작, DB, Migration, 의존성 및 환경 파일 변경은 없다. 화면 변경이 없어 컨테이너 재생성은 수행하지 않았다. SPEC의 의미 변경 없이 PLAN과 SUMMARY의 완료 상태만 갱신했다. 이번 범위의 남은 문제는 없으며 Step 9의 본문 한도 적용은 진행하지 않았다. Step 8 변경은 미커밋 상태다.
+
+핵심 코드 읽는 순서: `admin.ts`의 일괄 요청과 결과 타입 → `admin.schema.ts`의 UUID 정규화와 중복 및 본문 검증 → `admin-batch-validation.spec.ts`의 경계와 오류 위치 검증.
+
+추천 커밋: `feat: 일괄 검수 요청과 결과 계약 및 입력 검증 추가`.
