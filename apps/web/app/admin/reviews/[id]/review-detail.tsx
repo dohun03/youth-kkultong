@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { adminReviewIdSchema } from '@youth-kkultong/shared';
 import type { AdminReviewDetail, PolicySnapshot, ReviewStatus, SupersededReason } from '@youth-kkultong/shared';
 import { useAdminSession } from '../../admin-session';
+import { AdminListIcon } from '../../admin-list-actions';
 import { CurrentPublishedSnapshot, ReviewComparison } from './review-comparison';
 import { ReviewActions } from './review-actions';
 import { ReviewHistory } from './review-history';
@@ -125,7 +126,7 @@ export function ReviewDetail({ id }: { id: string }) {
     <div className="admin-list-heading"><div><h2 ref={titleRef} tabIndex={-1}>검수 상세</h2><p className="admin-review-id">검수 ID: {id}</p></div>
       <button type="button" className="admin-secondary" disabled={state.status === 'loading' || processing} onClick={() => {
         focusAfterLoad.current = true; setAttempt((value) => value + 1);
-      }}>새로고침</button></div>
+      }}><AdminListIcon name="refresh" />새로고침</button></div>
     {actionNotice && <p ref={noticeRef} tabIndex={-1} role="status" className="review-info">{actionNotice}</p>}
     {state.status === 'loading' && <p role="status" className="admin-list-state">검수 상세를 불러오고 있습니다.</p>}
     {state.status === 'error' && <div role="alert" className="admin-list-state"><h3 ref={errorRef} tabIndex={-1}>{state.notFound ? '검수 후보가 없습니다' : '상세를 불러오지 못했습니다'}</h3>

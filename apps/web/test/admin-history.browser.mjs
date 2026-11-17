@@ -148,10 +148,10 @@ test('세 종료 상태와 한국 처리 시각 및 거절과 대체 사유를 �
       assert.ok((await row.locator('time').textContent()).includes('16:00'));
       assert.ok((await row.textContent()).includes(item.status === 'SUPERSEDED' ? '시스템 자동 대체' : 'fixture-reviewer'));
       if (item.status === 'SUPERSEDED') {
-        assert.ok((await row.textContent()).includes('대체 사유'));
-        assert.ok(!(await row.textContent()).includes('거절 사유'));
+        assert.equal(await row.locator('.status-superseded').textContent(), '대체됨');
+        assert.equal(await row.locator('.admin-history-reason').textContent(), '더 최근의 원본이 수집됨');
       }
-      if (item.status === 'REJECTED') assert.equal(await row.locator('.admin-history-reason dd').textContent(), item.rejectionReason);
+      if (item.status === 'REJECTED') assert.equal(await row.locator('.admin-history-reason').textContent(), item.rejectionReason);
     }
   });
 });
@@ -280,7 +280,7 @@ test('모바일에서 긴 거절 사유와 HTML을 텍스트로 표시하고 키
     await page.goto(`${baseUrl}/admin/history`);
     await waitForTitles(page, [row]);
     assert.equal(await page.locator('.admin-history img, .admin-history script').count(), 0);
-    assert.equal(await page.locator('.admin-history-reason dd').textContent(), row.rejectionReason);
+    assert.equal(await page.locator('.admin-history-reason').textContent(), row.rejectionReason);
     assert.equal(await page.evaluate(() => window.injected === true), false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.getByLabel('정책 제목', { exact: true }).fill(row.title);
@@ -333,8 +333,8 @@ for (const [reason, label] of [
       await mockList(page, [], [row]);
       await page.goto(`${baseUrl}/admin/history`);
       await waitForTitles(page, [row]);
-      assert.equal(await page.locator('.admin-history-reason dd').textContent(), label);
-      assert.ok((await page.locator('.admin-review-meta').textContent()).includes('시스템 자동 대체'));
+      assert.equal(await page.locator('.admin-history-reason').textContent(), label);
+      assert.ok((await page.locator('.admin-review-row').textContent()).includes('시스템 자동 대체'));
       assert.equal(await page.getByText('거절 사유', { exact: true }).count(), 0);
     });
   });

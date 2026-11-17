@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { adminReviewIdSchema } from '@youth-kkultong/shared';
 import type { ReviewImportance, ReviewKind, ReviewListResponse, ReviewSort } from '@youth-kkultong/shared';
 import { useAdminSession } from '../admin-session';
+import { AdminListActions, AdminListIcon } from '../admin-list-actions';
 import { isReviewClassification, ReviewImportanceBadge } from './review-classification';
 
 /** 서버에 적용한 제목 및 종류와 페이지 조건 */
@@ -161,7 +162,8 @@ export default function ReviewsPage() {
   return <section className="admin-panel admin-reviews" aria-labelledby="review-list-title">
     <div className="admin-list-heading"><div><h2 id="review-list-title">검수 대기</h2>
       <p className="admin-description">새로 수집되거나 변경된 정책을 확인해 주세요.</p></div>
-      <button type="button" className="admin-secondary" onClick={retry} disabled={state.status === 'loading'}>새로고침</button></div>
+      <AdminListActions onReset={() => { setKeywordInput(''); updateFilters({ keyword: '', kind: '', importance: '', sort: 'IMPORTANCE' }); }} onRefresh={retry}
+        canReset={hasFilters || Boolean(keywordInput) || query.sort !== 'IMPORTANCE'} refreshing={state.status === 'loading'} /></div>
     <form className="admin-review-filters" role="search" aria-label="검수 대기 검색" onSubmit={search}>
       <div className="admin-keyword-field"><label htmlFor="review-keyword">정책 제목</label>
         <div className="admin-keyword-controls"><input id="review-keyword" type="search" maxLength={100} autoComplete="off"
@@ -170,7 +172,7 @@ export default function ReviewsPage() {
             // 한글 조합을 확정하는 Enter를 검색 제출로 처리하지 않음
             if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
           }} />
-          <button type="submit" className="admin-search-button">검색</button></div></div>
+          <button type="submit" className="admin-search-button"><AdminListIcon name="search" />검색</button></div></div>
       <div><label htmlFor="review-kind">유형</label><select id="review-kind" value={query.kind}
         onChange={(event) => updateFilters({ kind: event.target.value as ReviewKind | '' })}>
         <option value="">전체</option><option value="NEW">신규</option><option value="CHANGED">변경</option></select></div>
@@ -183,9 +185,7 @@ export default function ReviewsPage() {
       <div><label htmlFor="review-limit">표시 개수</label><select id="review-limit" value={query.limit}
         onChange={(event) => updateFilters({ limit: Number(event.target.value) })}>
         {[20, 50, 100].map((limit) => <option key={limit} value={limit}>{limit}개</option>)}</select></div>
-      {(hasFilters || keywordInput || query.sort !== 'IMPORTANCE') && <button type="button" className="admin-secondary admin-reset" onClick={() => {
-        setKeywordInput(''); updateFilters({ keyword: '', kind: '', importance: '', sort: 'IMPORTANCE' });
-      }}>조건 초기화</button>}
+
     </form>
     <div className="admin-review-results" aria-busy={state.status === 'loading'}>
       {state.status === 'loading' && <p role="status" className="admin-list-state">검수 대기 목록을 불러오고 있습니다.</p>}
@@ -202,15 +202,21 @@ export default function ReviewsPage() {
           <p className="admin-description">{pagination.total > 0 ? '목록이 변경되었습니다. 첫 페이지에서 다시 확인해 주세요.'
             : hasFilters ? '다른 제목, 유형이나 중요도로 검색해 보세요.' : '검수가 필요한 새 정책이나 변경 내용이 있으면 이곳에 표시됩니다.'}</p>
           {pagination.total > 0 && <button type="button" className="admin-secondary" onClick={() => changePage(1)}>첫 페이지로</button>}
-        </div> : <ul className="admin-review-list" aria-label="검수 대기 정책">
-          {response.items.map((item) => <li key={item.id} className="admin-review-row">
-            <div className="admin-review-title"><ReviewImportanceBadge importance={item.importance} />
-              <h3><Link href={`/admin/reviews/${encodeURIComponent(item.id)}`} prefetch={false}>{item.title}</Link></h3></div>
-            <dl className="admin-review-meta"><div><dt>외부 ID</dt><dd>{item.externalId}</dd></div>
-              <div><dt>대기 기간</dt><dd className="admin-review-waiting">{formatWaitingTime(item.createdAt, now)}</dd></div>
-              <div><dt>등록 시각 (한국)</dt><dd><time dateTime={item.createdAt}>{registeredAt.format(new Date(item.createdAt))}</time></dd></div></dl>
-          </li>)}
-        </ul>}
+        </div> : <div className="admin-table-scroll" role="region" aria-label="검수 대기 표">
+          <table className="admin-data-table admin-pending-table" aria-label="검수 대기 정책">
+            <caption className="admin-table-caption">검수 대기 정책 · 등록 시각은 한국 시간 기준</caption>
+            <thead><tr><th scope="col">유형 / 중요도</th><th scope="col">정책 제목</th><th scope="col">외부 ID</th>
+              <th scope="col">대기 기간</th><th scope="col">등록 시각 (한국)</th></tr></thead>
+            <tbody>{response.items.map((item) => <tr key={item.id} className="admin-review-row">
+              <td data-label="유형 / 중요도"><ReviewImportanceBadge importance={item.importance} /></td>
+              <th scope="row" className="admin-review-title" data-label="정책 제목"><h3><Link title={item.title}
+                href={`/admin/reviews/${encodeURIComponent(item.id)}`} prefetch={false}>{item.title}</Link></h3></th>
+              <td className="admin-table-id" title={item.externalId} data-label="외부 ID">{item.externalId}</td>
+              <td className="admin-review-waiting" data-label="대기 기간">{formatWaitingTime(item.createdAt, now)}</td>
+              <td className="admin-table-date" data-label="등록 시각 (한국)"><time dateTime={item.createdAt}>{registeredAt.format(new Date(item.createdAt))}</time></td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
         {pagination.totalPages > 0 && <nav className="admin-pagination" aria-label="검수 대기 페이지">
           <button type="button" disabled={query.page <= 1} onClick={() => changePage(1)}>처음</button>
           <button type="button" disabled={query.page <= 1} onClick={() => changePage(query.page - 1)}>이전</button>

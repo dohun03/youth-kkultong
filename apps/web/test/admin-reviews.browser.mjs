@@ -323,3 +323,18 @@ test('좁은 화면에서 긴 제목과 외부 ID 및 HTML을 안전한 텍스�
     await page.screenshot({ path: '/tmp/mvp2-step30-mobile.png', fullPage: true });
   }, { width: 390, height: 844 });
 });
+
+test('데스크톱 목록은 열 제목과 일정한 행 높이를 가진 표로 표시한다', async () => {
+  await withPage(async (page) => {
+    await mockList(page);
+    await page.goto(`${baseUrl}/admin/reviews`);
+    await waitForTitles(page, fixtures().slice(0, 20));
+    const table = page.getByRole('table', { name: '검수 대기 정책', exact: true });
+    assert.deepEqual(await table.getByRole('columnheader').allTextContents(), ['유형 / 중요도', '정책 제목', '외부 ID', '대기 기간', '등록 시각 (한국)']);
+    const heights = await table.locator('tbody tr').evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
+    assert.equal(new Set(heights).size, 1);
+    assert.ok(heights[0] <= 52);
+    assert.ok((await table.boundingBox()).y < 510);
+    await page.screenshot({ path: '/tmp/admin-ux-desktop.png', fullPage: true });
+  });
+});

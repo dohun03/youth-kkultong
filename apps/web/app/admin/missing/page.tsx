@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { adminReviewIdSchema, missingPolicyQuerySchema } from '@youth-kkultong/shared';
 import type { MissingPolicyResponse } from '@youth-kkultong/shared';
 import { useAdminSession } from '../admin-session';
+import { AdminListActions, AdminListIcon } from '../admin-list-actions';
 
 /** 서버에 적용한 제목과 최소 누락 횟수 및 페이지 조건 */
 interface MissingQuery { keyword: string; minMissingCount: number; page: number; limit: number }
@@ -132,7 +133,8 @@ export default function MissingPage() {
   return <section className="admin-panel admin-reviews admin-missing" aria-labelledby="missing-list-title">
     <div className="admin-list-heading"><div><h2 id="missing-list-title">누락 정책</h2>
       <p className="admin-description">정상 수집에서 연속으로 확인되지 않은 원본입니다. 누락만으로 공개가 중단되지는 않습니다.</p></div>
-      <button type="button" className="admin-secondary" onClick={retry} disabled={state.status === 'loading'}>새로고침</button></div>
+      <AdminListActions onReset={() => { setKeywordInput(''); setMinimumInput('1'); setFilterError(''); updateFilters({ keyword: '', minMissingCount: 1 }); }} onRefresh={retry}
+        canReset={hasFilters || Boolean(keywordInput) || minimumInput !== '1'} refreshing={state.status === 'loading'} /></div>
     <form className="admin-review-filters" role="search" aria-label="누락 정책 검색" onSubmit={search} noValidate>
       <div className="admin-keyword-field"><label htmlFor="missing-keyword">정책 제목</label>
         <div className="admin-keyword-controls"><input id="missing-keyword" type="search" maxLength={100} autoComplete="off"
@@ -141,7 +143,7 @@ export default function MissingPage() {
             // 한글 조합을 확정하는 Enter를 검색 제출로 처리하지 않음
             if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
           }} />
-          <button type="submit" className="admin-search-button">검색</button></div></div>
+          <button type="submit" className="admin-search-button"><AdminListIcon name="search" />검색</button></div></div>
       <div className="admin-missing-minimum"><label htmlFor="missing-minimum">최소 누락 횟수</label>
         <input id="missing-minimum" type="number" inputMode="numeric" min={1} max={2147483647} step={1}
           value={minimumInput} aria-invalid={Boolean(filterError)} aria-describedby={filterError ? 'missing-filter-error' : undefined}
@@ -149,9 +151,7 @@ export default function MissingPage() {
       <div className="admin-missing-limit"><label htmlFor="missing-limit">표시 개수</label><select id="missing-limit" value={query.limit}
         onChange={(event) => updateFilters({ limit: Number(event.target.value) })}>
         {[20, 50, 100].map((limit) => <option key={limit} value={limit}>{limit}개</option>)}</select></div>
-      {(hasFilters || keywordInput || minimumInput !== '1') && <button type="button" className="admin-secondary admin-reset" onClick={() => {
-        setKeywordInput(''); setMinimumInput('1'); setFilterError(''); updateFilters({ keyword: '', minMissingCount: 1 });
-      }}>조건 초기화</button>}
+
       {filterError && <p id="missing-filter-error" role="alert" className="admin-filter-error">{filterError}</p>}
     </form>
     <div className="admin-review-results" aria-busy={state.status === 'loading'}>
@@ -169,21 +169,26 @@ export default function MissingPage() {
           <p className="admin-description">{pagination.total > 0 ? '목록이 변경되었습니다. 첫 페이지에서 다시 확인해 주세요.'
             : hasFilters ? '다른 제목이나 최소 누락 횟수로 검색해 보세요.' : '현재 조건에 해당하는 누락 원본이 있으면 이곳에 표시됩니다.'}</p>
           {pagination.total > 0 && <button type="button" className="admin-secondary" onClick={() => changePage(1)}>첫 페이지로</button>}
-        </div> : <ul className="admin-review-list" aria-label="누락 정책 목록">
-          {response.items.map((item) => <li key={item.sourcePolicyId} className="admin-review-row">
-            <div className="admin-review-title"><span className={`admin-badge ${item.policyId ? 'is-published' : 'is-unpublished'}`}>{item.policyId ? '공개 중' : '미공개'}</span>
-              <h3>{item.title}</h3></div>
-            <dl className="admin-review-meta"><div><dt>외부 ID</dt><dd>{item.externalId}</dd></div>
-              <div><dt>연속 누락 횟수</dt><dd>{item.missingCount.toLocaleString('ko-KR')}회</dd></div>
-              <div><dt>마지막 실제 수집 (한국)</dt><dd>{item.lastCollectedAt === null ? '아직 실제 수집 기록 없음'
-                : <time dateTime={item.lastCollectedAt}>{collectedAtFormatter.format(new Date(item.lastCollectedAt))}</time>}</dd></div></dl>
-            <div className="admin-missing-links">
-              {item.policyId && <Link href={`/policies/${encodeURIComponent(item.policyId)}`} prefetch={false}>공개 정책 보기 →</Link>}
-              {item.latestPendingReviewId && <Link href={`/admin/reviews/${encodeURIComponent(item.latestPendingReviewId)}`} prefetch={false}>검수 대기 보기 →</Link>}
-              {!item.policyId && !item.latestPendingReviewId && <p className="admin-description">연결할 공개본과 대기 후보가 없습니다.</p>}
-            </div>
-          </li>)}
-        </ul>}
+        </div> : <div className="admin-table-scroll" role="region" aria-label="누락 정책 표">
+          <table className="admin-data-table admin-missing-table" aria-label="누락 정책 목록">
+            <caption className="admin-table-caption">누락 정책 · 마지막 실제 수집은 한국 시간 기준</caption>
+            <thead><tr><th scope="col">공개 상태</th><th scope="col">정책 제목</th><th scope="col">외부 ID</th>
+              <th scope="col">연속 누락 횟수</th><th scope="col">마지막 실제 수집 (한국)</th><th scope="col">바로가기</th></tr></thead>
+            <tbody>{response.items.map((item) => <tr key={item.sourcePolicyId} className="admin-review-row">
+              <td data-label="공개 상태"><span className={`admin-badge ${item.policyId ? 'is-published' : 'is-unpublished'}`}>{item.policyId ? '공개 중' : '미공개'}</span></td>
+              <th scope="row" className="admin-review-title" data-label="정책 제목"><h3 title={item.title}>{item.title}</h3></th>
+              <td className="admin-table-id" title={item.externalId} data-label="외부 ID">{item.externalId}</td>
+              <td className="admin-table-number" data-label="연속 누락 횟수">{item.missingCount.toLocaleString('ko-KR')}회</td>
+              <td className="admin-table-date" data-label="마지막 실제 수집 (한국)">{item.lastCollectedAt === null ? '아직 실제 수집 기록 없음'
+                : <time dateTime={item.lastCollectedAt}>{collectedAtFormatter.format(new Date(item.lastCollectedAt))}</time>}</td>
+              <td data-label="바로가기"><div className="admin-missing-links">
+                {item.policyId && <Link href={`/policies/${encodeURIComponent(item.policyId)}`} prefetch={false}>공개 정책 보기 →</Link>}
+                {item.latestPendingReviewId && <Link href={`/admin/reviews/${encodeURIComponent(item.latestPendingReviewId)}`} prefetch={false}>검수 대기 보기 →</Link>}
+                {!item.policyId && !item.latestPendingReviewId && <p className="admin-description">연결할 공개본과 대기 후보가 없습니다.</p>}
+              </div></td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
         {pagination.totalPages > 0 && <nav className="admin-pagination" aria-label="누락 정책 페이지">
           <button type="button" disabled={query.page <= 1} onClick={() => changePage(1)}>처음</button>
           <button type="button" disabled={query.page <= 1} onClick={() => changePage(query.page - 1)}>이전</button>

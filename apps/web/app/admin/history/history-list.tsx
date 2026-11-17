@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { adminReviewIdSchema } from '@youth-kkultong/shared';
 import type { ReviewStatus, ReviewListResponse, SupersededReason } from '@youth-kkultong/shared';
 import { useAdminSession } from '../admin-session';
+import { AdminListActions, AdminListIcon } from '../admin-list-actions';
 
 /** 이력 목록에서 선택할 수 있는 종료 상태 */
 type HistoryStatus = Exclude<ReviewStatus, 'PENDING'> | 'PROCESSED';
@@ -137,7 +138,8 @@ export function HistoryList({ sourcePolicyId, currentReviewId }: { sourcePolicyI
   return <section className="admin-panel admin-reviews admin-history" aria-label={sourcePolicyId ? '같은 정책의 처리 이력' : '처리 이력'}>
     <div className="admin-list-heading"><div>{sourcePolicyId ? <h3>같은 정책의 처리 이력</h3> : <h2>처리 이력</h2>}
       <p className="admin-description">승인과 거절 및 시스템이 대체한 검수 이력을 확인해 주세요.</p></div>
-      <button type="button" className="admin-secondary" onClick={retry} disabled={state.status === 'loading'}>새로고침</button></div>
+      <AdminListActions onReset={() => { setKeywordInput(''); updateFilters({ keyword: '', status: 'PROCESSED' }); }} onRefresh={retry}
+        canReset={hasFilters || Boolean(keywordInput)} refreshing={state.status === 'loading'} /></div>
     <form className="admin-review-filters" role="search" aria-label={sourcePolicyId ? '같은 정책 이력 검색' : '처리 이력 검색'} onSubmit={search}>
       <div className="admin-keyword-field"><label htmlFor={sourcePolicyId ? 'policy-history-keyword' : 'history-keyword'}>정책 제목</label>
         <div className="admin-keyword-controls"><input id={sourcePolicyId ? 'policy-history-keyword' : 'history-keyword'} type="search" maxLength={100} autoComplete="off"
@@ -146,16 +148,14 @@ export function HistoryList({ sourcePolicyId, currentReviewId }: { sourcePolicyI
             // 한글 조합을 확정하는 Enter를 검색 제출로 처리하지 않음
             if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
           }} />
-          <button type="submit" className="admin-search-button">검색</button></div></div>
+          <button type="submit" className="admin-search-button"><AdminListIcon name="search" />검색</button></div></div>
       <div className="admin-history-status-filter"><label htmlFor="history-status">처리 상태</label><select id="history-status" value={query.status}
         onChange={(event) => updateFilters({ status: event.target.value as HistoryStatus })}>
         {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>
       <div className="admin-history-limit"><label htmlFor="history-limit">표시 개수</label><select id="history-limit" value={query.limit}
         onChange={(event) => updateFilters({ limit: Number(event.target.value) })}>
         {[20, 50, 100].map((limit) => <option key={limit} value={limit}>{limit}개</option>)}</select></div>
-      {(hasFilters || keywordInput) && <button type="button" className="admin-secondary admin-reset" onClick={() => {
-        setKeywordInput(''); updateFilters({ keyword: '', status: 'PROCESSED' });
-      }}>조건 초기화</button>}
+
     </form>
     <div className="admin-review-results" aria-busy={state.status === 'loading'}>
       {state.status === 'loading' && <p role="status" className="admin-list-state">처리 이력 목록을 불러오고 있습니다.</p>}
@@ -172,21 +172,27 @@ export function HistoryList({ sourcePolicyId, currentReviewId }: { sourcePolicyI
           <p className="admin-description">{pagination.total > 0 ? '목록이 변경되었습니다. 첫 페이지에서 다시 확인해 주세요.'
             : hasFilters ? '다른 제목이나 처리 상태로 검색해 보세요.' : '승인과 거절 또는 시스템 대체가 완료되면 이곳에 표시됩니다.'}</p>
           {pagination.total > 0 && <button type="button" className="admin-secondary" onClick={() => changePage(1)}>첫 페이지로</button>}
-        </div> : <ul className="admin-review-list" aria-label="처리 이력 목록">
-          {response.items.map((item) => <li key={item.id} className="admin-review-row">
-            <div className="admin-review-title"><span className={`admin-review-kind ${item.kind === 'NEW' ? 'is-new' : 'is-changed'}`}>{item.kind === 'NEW' ? '신규' : '변경'}</span>
-              <RowHeading><Link href={`/admin/reviews/${encodeURIComponent(item.id)}`} prefetch={false}
-                aria-current={item.id === currentReviewId ? 'page' : undefined}>{item.title}</Link></RowHeading></div>
-            <div className="admin-history-status"><span className={`admin-badge status-${item.status.toLowerCase()}`}>{statusLabels[item.status as HistoryStatus]}</span>
-              {item.id === currentReviewId && <span className="admin-description">현재 보고 있는 이력</span>}</div>
-            <dl className="admin-review-meta"><div><dt>외부 ID</dt><dd>{item.externalId}</dd></div>
-              <div><dt>처리 시각 (한국)</dt><dd><time dateTime={item.closedAt!}>{closedAtFormatter.format(new Date(item.closedAt!))}</time></dd></div>
-              <div><dt>처리자</dt><dd>{item.status === 'SUPERSEDED' ? '시스템 자동 대체' : item.reviewedBy}</dd></div>
-              <div className="admin-history-reason"><dt>{item.status === 'REJECTED' ? '거절 사유' : item.status === 'SUPERSEDED' ? '대체 사유' : '처리 내용'}</dt>
-                <dd>{item.status === 'REJECTED' ? item.rejectionReason : item.status === 'SUPERSEDED'
-                  ? supersededLabels[item.supersededReason!] : '검수한 변경본을 공개 정책에 반영'}</dd></div></dl>
-          </li>)}
-        </ul>}
+        </div> : <div className="admin-table-scroll" role="region" aria-label="처리 이력 표">
+          <table className="admin-data-table admin-history-table" aria-label="처리 이력 목록">
+            <caption className="admin-table-caption">처리 이력 · 처리 시각은 한국 시간 기준</caption>
+            <thead><tr><th scope="col">상태</th><th scope="col">유형</th><th scope="col">정책 제목</th><th scope="col">외부 ID</th>
+              <th scope="col">처리자</th><th scope="col">처리 내용 / 사유</th><th scope="col">처리 시각 (한국)</th></tr></thead>
+            <tbody>{response.items.map((item) => <tr key={item.id} className="admin-review-row">
+              <td data-label="상태"><span className={`admin-badge status-${item.status.toLowerCase()}`}>{statusLabels[item.status as HistoryStatus]}</span></td>
+              <td data-label="유형"><span className={`admin-review-kind ${item.kind === 'NEW' ? 'is-new' : 'is-changed'}`}>{item.kind === 'NEW' ? '신규' : '변경'}</span></td>
+              <th scope="row" className="admin-review-title" data-label="정책 제목"><RowHeading><Link title={item.title}
+                href={`/admin/reviews/${encodeURIComponent(item.id)}`} prefetch={false}
+                aria-current={item.id === currentReviewId ? 'page' : undefined}>{item.title}</Link></RowHeading>
+                {item.id === currentReviewId && <span className="admin-current-row">현재 보고 있는 이력</span>}</th>
+              <td className="admin-table-id" title={item.externalId} data-label="외부 ID">{item.externalId}</td>
+              <td className="admin-history-reviewer" title={item.reviewedBy ?? '시스템 자동 대체'} data-label="처리자">{item.status === 'SUPERSEDED' ? '시스템 자동 대체' : item.reviewedBy}</td>
+              <td className="admin-history-reason" title={item.rejectionReason ?? (item.supersededReason ? supersededLabels[item.supersededReason] : '검수한 변경본을 공개 정책에 반영')} data-label="처리 내용 / 사유">
+                {item.status === 'REJECTED' ? item.rejectionReason : item.status === 'SUPERSEDED'
+                  ? supersededLabels[item.supersededReason!] : '검수한 변경본을 공개 정책에 반영'}</td>
+              <td className="admin-table-date" data-label="처리 시각 (한국)"><time dateTime={item.closedAt!}>{closedAtFormatter.format(new Date(item.closedAt!))}</time></td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
         {pagination.totalPages > 0 && <nav className="admin-pagination" aria-label="처리 이력 페이지">
           <button type="button" disabled={query.page <= 1} onClick={() => changePage(1)}>처음</button>
           <button type="button" disabled={query.page <= 1} onClick={() => changePage(query.page - 1)}>이전</button>
