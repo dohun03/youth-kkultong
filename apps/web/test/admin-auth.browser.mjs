@@ -252,3 +252,93 @@ test('기존 공개 정책 목록도 실제 API에서 정상 조회된다', asyn
     assert.equal(await page.locator('main [role="alert"]').count(), 0);
   });
 });
+
+/** 창 복귀가 목록 DOM과 입력 초안 및 결과를 유지하는지 확인 */
+async function rememberWorkspace(page) {
+  await page.getByLabel('정책 제목', { exact: true }).fill('아직 검색하지 않은 입력');
+  await page.locator('.admin-review-summary').waitFor();
+  await page.evaluate(() => {
+    window.workspaceBeforeCheck = document.querySelector('.admin-reviews');
+    window.rowsBeforeCheck = document.querySelectorAll('.admin-review-row').length;
+  });
+}
+
+/** 인증 재확인 동안 보호 화면의 해제와 재생성이 없는지 확인 */
+async function assertWorkspaceKept(page) {
+  assert.deepEqual(await page.evaluate(() => ({
+    same: document.querySelector('.admin-reviews') === window.workspaceBeforeCheck,
+    draft: document.querySelector('#review-keyword')?.value,
+    rows: document.querySelectorAll('.admin-review-row').length === window.rowsBeforeCheck,
+    checking: document.querySelector('main')?.textContent.includes('관리자 인증을 확인하고 있습니다.'),
+  })), { same: true, draft: '아직 검색하지 않은 입력', rows: true, checking: false });
+}
+
+test('창 복귀의 인증 요청을 합치고 대기와 성공 중 같은 목록 및 입력을 유지한다', async () => {
+  await withPage(true, async (page) => {
+    await page.goto(`${baseUrl}/admin/reviews`); await waitForProtected(page);
+    await rememberWorkspace(page);
+    let checks = 0, release;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route('**/api/v1/admin/auth/me', async (route) => {
+      checks++; await held; await route.continue();
+    });
+    const requested = page.waitForRequest('**/api/v1/admin/auth/me');
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    try {
+      await requested; await assertWorkspaceKept(page);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      assert.equal(checks, 1);
+    } finally { release(); }
+    await page.waitForResponse((r) => r.url().endsWith('/auth/me') && r.status() === 200);
+    await assertWorkspaceKept(page);
+  });
+});
+
+for (const failure of ['503', 'network', 'invalid']) {
+  test(`인증 재확인 ${failure} 오류는 작업을 유지하고 재확인 후 안내만 해제한다`, async () => {
+    await withPage(true, async (page) => {
+      await page.goto(`${baseUrl}/admin/reviews`); await waitForProtected(page);
+      await rememberWorkspace(page);
+      await page.route('**/api/v1/admin/auth/me', (route) => failure === 'network' ? route.abort('failed')
+        : route.fulfill({ status: failure === '503' ? 503 : 200, json: {} }));
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await page.locator('.admin-auth-notice').waitFor();
+      await assertWorkspaceKept(page);
+      await page.unroute('**/api/v1/admin/auth/me');
+      const checked = page.waitForResponse('**/api/v1/admin/auth/me');
+      await page.getByRole('button', { name: '인증 다시 확인', exact: true }).click();
+      await checked; await page.locator('.admin-auth-notice').waitFor({ state: 'detached' });
+      await assertWorkspaceKept(page);
+    });
+  });
+}
+
+test('인증 재확인의 429는 Retry-After 동안 추가 조회를 막고 목록을 유지한다', async () => {
+  await withPage(true, async (page) => {
+    await page.goto(`${baseUrl}/admin/reviews`); await waitForProtected(page);
+    await rememberWorkspace(page);
+    await page.clock.install();
+    let checks = 0;
+    await page.route('**/api/v1/admin/auth/me', (route) => {
+      checks++;
+      return route.fulfill({ status: 429, headers: { 'Retry-After': '10' }, json: {} });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.clock.runFor(150);
+    await page.locator('.admin-auth-notice').waitFor();
+    assert.equal(await page.getByRole('button', { name: '인증 다시 확인', exact: true }).isDisabled(), true);
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); });
+    await page.clock.runFor(9000);
+    assert.equal(checks, 1); await assertWorkspaceKept(page);
+    await page.clock.runFor(1100);
+    assert.equal(await page.getByRole('button', { name: '인증 다시 확인', exact: true }).isEnabled(), true);
+    await page.unroute('**/api/v1/admin/auth/me');
+    await page.getByRole('button', { name: '인증 다시 확인', exact: true }).click();
+    await page.locator('.admin-auth-notice').waitFor({ state: 'detached' });
+    await assertWorkspaceKept(page);
+  });
+});

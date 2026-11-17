@@ -199,3 +199,5 @@
   .admin-history .admin-review-filters > .admin-history-status-filter { flex: 1 1 160px; }
   .admin-history .admin-review-filters > .admin-history-limit { flex: 1 1 88px; min-width: 88px; }
 }
+
+.admin-auth-notice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; padding: 12px 16px; border: 1px solid #fde68a; border-radius: 4px; background: #fffbeb; color: #92400e; font-size: 14px; }
