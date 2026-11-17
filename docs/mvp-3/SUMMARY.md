@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-17, 상태: Step 1~5 완료, 별도 관리자 UX 개선, Step 6 공통 인증 선행 반영
+수정일: 2026-11-17, 상태: Step 1~6 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -462,3 +462,52 @@ CSS와 화면 기준 문서만 수정했다. API, DB와 인증 및 조회 로직
 4. 검증 도구: 실제 웹 프록시의 첫 빌드 보안 권고에 대한 한 번의 동일 빌드 재시도, 실패 로그 기록과 관리자 6개 브라우저 파일을 포함한 회귀 실행 범위 보강. 이 절도 해당 커밋에 포함한다.
 
 11~15절의 미커밋 표기는 각 검수 시점의 진행 이력으로 보존한다. 해당 변경은 이제 모두 작업 단위로 커밋했다. 커밋 분리 과정에서 제품 코드는 변경하지 않았고, 기존 검증 결과를 유지하며 staged diff 검사와 검증 스크립트 구문 검사만 수행했다. 컨테이너와 DB는 변경하지 않았다.
+
+
+## 17. Step 6 검수 목록의 탐색 상태 복원과 인증 재확인 (2026-11-17)
+
+### 구현과 배치
+
+- PLAN과 SPEC 8장, 8.1절 및 이전 완료 기록을 실제 코드와 대조했다. Step 1~5와 공통 인증 재확인은 완료되어 있었고, 남은 탐색 조건 저장과 복원을 구현했다. 설계 충돌은 없었다.
+- `apps/web/app/admin/reviews/review-list-session.ts`에 목록 전용 타입, 기본값과 저장, 복원 및 삭제 함수를 배치했다. 검수 목록이 소유하는 화면 상태이므로 ARCHITECTURE 6장의 웹 내부 배치 기준에 따라 같은 폴더에 두고 인증 화면에서 삭제 함수를 재사용한다.
+- `page.tsx`는 저장값 복원이 끝난 뒤 첫 목록 조회를 시작한다. 상세의 목록 링크와 브라우저 뒤로 가기, 새로고침에서 적용된 검색어, 유형, 중요도, 정렬, 표시 개수와 페이지가 복원된다. 검색 초안은 저장하지 않는다.
+- SPEC의 `youth-kkultong:admin:review-list:v1` 키와 version 1 형식을 사용하고 전체 유형과 중요도는 NULL로 저장한다. 손상된 JSON, 다른 버전, 누락 필드, 타입, 허용값, 검색어 길이와 안전한 페이지 범위를 검사한다. 잘못된 저장값은 기본 조건을 사용하고 신규와 특정 중요도 조합은 중요도를 전체로 정리한다.
+- 저장소 읽기, 쓰기와 삭제가 실패해도 화면의 메모리 조건으로 사용한다. `admin-session.tsx`의 인증 401, 보호 API의 401, 서버 만료 시각과 로그아웃 성공에서 저장값을 삭제한다. 일시적인 인증 오류와 로그아웃 실패는 저장값과 기존 작업 화면을 유지한다.
+- 기존 목록과 인증 브라우저 테스트를 새 저장 계약에 맞추고 복원 및 실패 시나리오를 추가했다. `admin-recovery.live.mjs`의 기존 저장소 비사용 검사는 새 탐색 키만 허용하도록 정정했다. 결과와 인증값을 저장하는 기능은 추가하지 않았다.
+
+### 검증과 로컬 반영
+
+| 검증 | 결과 |
+| --- | --- |
+| `npm run typecheck` | shared, API와 web 통과 |
+| 목록과 인증 브라우저 테스트 | 최초 51개 통과, 보강 및 추가 후 7개 선택 검증 통과. 중복 5개를 제외한 총 53개 시나리오 통과 |
+| T3-14 | 검색, 유형, 중요도, 정렬, 개수와 페이지를 변경한 뒤 상세 링크 복귀, 뒤로 가기와 새로고침에서 복원. 복원한 조건으로 최초 GET 1회, 검색 초안 제외 확인 |
+| T3-15 | 손상 JSON, 버전, 필드 누락과 잘못된 값 12종 및 신규+중요도 조합, 저장소 읽기/쓰기/삭제 차단에서 정상 사용 확인 |
+| 공통 인증 | 최초 보호, 401과 만료 및 로그아웃 시 삭제, 재확인 대기와 성공 및 503/연결 오류/손상 응답/429 중 화면과 입력 및 저장값 유지, 로그아웃 실패 후 재확인과 성공 시 삭제 확인 |
+| 실제 API 연결 | 기존 DB 목록에서 오래된 순과 페이지를 선택하고 실제 상세 복귀 및 새로고침 후 같은 행 순서와 조건 확인. 한국어 글꼴 설정 후 해당 시나리오를 한 번 더 통과 |
+| `node --test test/admin-recovery.live.mjs` | 별도 일회용 PostgreSQL 17과 합성 계정에서 실제 승인/거절 COMMIT 후 응답 유실 회귀 2개 통과. 실제 운영 데이터와 분리 |
+| Docker 웹 빌드와 반영 | 빌드 통과, 기존 web만 새 이미지로 재생성. API와 DB 유지, 세 서비스 healthy |
+| 정리와 변경 검사 | 검증 스키마 잔여 0개 확인 후 이번 일회용 DB 제거. `git diff --check` 통과 |
+
+브라우저는 기존 Playwright 1.64.0과 Chromium 및 `/tmp/admin-ux-browser/`의 시스템 라이브러리를 사용했다. 로컬 계정은 기존 로그인 파일에서 읽고 자격이나 쿠키를 출력하지 않았다. 실제 사이트에서는 목록, 상세 조회와 인증만 수행했고 승인, 거절과 수집은 실행하지 않았다.
+
+실행 명령(웹 테스트는 `apps/web`에서 필요한 기존 브라우저 경로와 로그인 파일 경로 또는 합성 테스트 환경을 주입):
+
+```bash
+npm run typecheck
+node --test --test-concurrency=1 test/admin-reviews.browser.mjs test/admin-auth.browser.mjs
+node --test --test-concurrency=1 --test-name-pattern='실제 목록 API|창 복귀의 인증|인증 재확인|로그아웃 실패' test/admin-reviews.browser.mjs test/admin-auth.browser.mjs
+node --test test/admin-recovery.live.mjs
+node --test --test-name-pattern='실제 목록 API' test/admin-reviews.browser.mjs
+docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml build web
+docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml up -d --no-deps --no-build --wait --wait-timeout 90 web
+git diff --check
+```
+
+로그는 `/tmp/mvp3-step6-` 접두사의 `typecheck.log`, `browser.log`, `browser-final.log`, `recovery.log`, `site.log`, `build.log`과 `up.log`다. 실제 복원 화면은 같은 접두사의 `restored.png`에 보관했다.
+
+API 계약, DB, Migration, 의존성과 환경 파일 변경은 없다. SPEC의 의미를 바꾸지 않아 SPEC과 SPEC_SUMMARY는 유지하고 PLAN과 이 문서만 완료 상태로 갱신했다. Step 7의 5,000건 성능 측정과 목록 기능 인수는 이번 범위에 포함하지 않았다. 구현은 미커밋 상태이며 다음 Step은 별도 요청을 기다린다.
+
+핵심 코드 읽는 순서: `review-list-session.ts`의 검증과 저장 형식 → `page.tsx`의 복원 대기와 조회 → `admin-session.tsx`의 인증 종료 정리 → `admin-reviews.browser.mjs`와 `admin-auth.browser.mjs`의 복원 및 인증 검증.
+
+추천 커밋: `feat: 검수 목록 탐색 조건 복원과 인증 종료 시 정리`.

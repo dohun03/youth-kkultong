@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { clearReviewQuery } from './reviews/review-list-session';
 import type { AdminIdentity } from '@youth-kkultong/shared';
 
 /** 관리자 인증 상태와 로그인 화면에서 사용할 동작 */
@@ -84,6 +85,7 @@ export function AdminSessionShell({ children }: { children: ReactNode }) {
   /** 보호 데이터 API의 401 응답을 받으면 관리자 정보를 지우고 재로그인으로 이동 */
   const requireLogin = useCallback(() => {
     authVersion.current++;
+    clearReviewQuery();
     setIdentity(null);
     setStatus('anonymous');
     setNotice('로그인이 만료되었습니다. 다시 로그인해 주세요.');
@@ -111,6 +113,7 @@ export function AdminSessionShell({ children }: { children: ReactNode }) {
     }).catch((error: unknown) => {
       if (!active || version !== authVersion.current) return;
       if (error instanceof AdminAuthError && error.status === 401) {
+        clearReviewQuery();
         setIdentity(null);
         setStatus('anonymous');
         if (!isLogin) {
@@ -165,6 +168,7 @@ export function AdminSessionShell({ children }: { children: ReactNode }) {
     // 서버에서 받은 고정 만료 시각이 되면 관리자 정보를 지우고 로그인으로 이동
     const timeout = setTimeout(() => {
       authVersion.current++;
+      clearReviewQuery();
       setIdentity(null);
       setStatus('anonymous');
       setNotice('로그인이 만료되었습니다. 다시 로그인해 주세요.');
@@ -195,6 +199,7 @@ export function AdminSessionShell({ children }: { children: ReactNode }) {
     try {
       await requestAuth('logout', {});
       authVersion.current++;
+      clearReviewQuery();
       setIdentity(null);
       setStatus('anonymous');
       setNotice('로그아웃되었습니다.');

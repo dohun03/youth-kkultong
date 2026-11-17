@@ -150,7 +150,7 @@ for (const action of ['approve', 'reject']) {
       }
       await page.getByRole('button', { name: '같은 정책의 처리 이력 보기', exact: true }).click();
       await page.getByText('현재 보고 있는 이력', { exact: true }).waitFor();
-      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+      assert.deepEqual(await page.evaluate(() => [localStorage.length, Object.keys(sessionStorage).filter((key) => key !== 'youth-kkultong:admin:review-list:v1').length]), [0, 0]);
       await page.screenshot({ path: `/tmp/mvp2-step35-live-${action}.png`, fullPage: true });
     } finally { await context.close(); }
   }, { timeout: 45000 });

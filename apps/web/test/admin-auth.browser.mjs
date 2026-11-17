@@ -62,6 +62,7 @@ test('무인증 관리자 진입은 로그인으로 이동하며 입력 레이�
     assert.equal(await page.getByLabel('아이디', { exact: true }).getAttribute('autocomplete'), 'username');
     assert.equal(await page.getByLabel('비밀번호', { exact: true }).getAttribute('type'), 'password');
     assert.equal(await page.getByRole('heading', { name: '정책 검수 관리' }).count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('youth-kkultong:admin:review-list:v1')), null);
     await page.screenshot({ path: '/tmp/mvp2-step29-login.png', fullPage: true });
   });
 });
@@ -110,10 +111,11 @@ test('보호 화면은 창 복귀 시 인증을 다시 확인하고 다른 탭�
     await page.waitForURL('**/admin/login');
     await page.getByRole('heading', { name: '관리자 로그인', exact: true }).waitFor();
     assert.equal(await page.getByRole('heading', { name: '정책 검수 관리' }).count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('youth-kkultong:admin:review-list:v1')), null);
   });
 });
 
-test('실제 로그인과 새로고침 및 공통 메뉴와 로그아웃이 동작하고 브라우저 저장소를 사용하지 않는다', async () => {
+test('실제 로그인과 새로고침 및 공통 메뉴와 로그아웃이 동작하고 인증값을 브라우저 저장소에 남기지 않는다', async () => {
   await withPage(false, async (page, context) => {
     const unexpected = [];
     // 목록 메뉴 이동만으로 검수 상세 API를 호출하지 않는지 확인
@@ -132,7 +134,9 @@ test('실제 로그인과 새로고침 및 공통 메뉴와 로그아웃이 동�
     assert.equal(cookie?.sameSite, 'Strict');
     assert.equal(await page.evaluate(() => document.cookie.includes('youth_admin_auth')), false);
     const stored = await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length }));
-    assert.deepEqual(stored, { local: 0, session: 0 });
+    assert.deepEqual(stored, { local: 0, session: 1 });
+    assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.getItem('youth-kkultong:admin:review-list:v1'))),
+      { version: 1, keyword: '', kind: null, importance: null, sort: 'IMPORTANCE', limit: 20, page: 1 });
     await page.getByRole('link', { name: '처리 이력', exact: true }).click();
     await page.getByRole('heading', { name: '처리 이력', exact: true }).waitFor();
     await page.getByRole('link', { name: '누락 정책', exact: true }).click();
@@ -145,6 +149,7 @@ test('실제 로그인과 새로고침 및 공통 메뉴와 로그아웃이 동�
     await page.waitForURL('**/admin/login');
     await page.getByRole('heading', { name: '관리자 로그인' }).waitFor();
     assert.equal((await context.cookies()).some((cookie) => cookie.name === 'youth_admin_auth'), false);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('youth-kkultong:admin:review-list:v1')), null);
     await page.goto(`${baseUrl}/admin/reviews`);
     await page.waitForURL('**/admin/login');
   });
@@ -175,6 +180,7 @@ test('인증 서버 오류를 로그인 실패로 단정하지 않고 재시도�
     await page.goto(`${baseUrl}/admin/reviews`);
     await page.getByRole('alert').filter({ hasText: '인증 상태를 확인하지 못했습니다.' }).waitFor();
     assert.equal(await page.getByRole('heading', { name: '정책 검수 관리' }).count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('youth-kkultong:admin:review-list:v1')), null);
     await page.unroute('**/api/v1/admin/auth/me');
     await page.getByRole('button', { name: '다시 시도', exact: true }).click();
     await page.waitForURL('**/admin/login');
@@ -191,6 +197,7 @@ test('401 응답이면 기존 보호 화면을 감추고 로그인으로 이동�
     await page.waitForURL('**/admin/login');
     await page.getByRole('heading', { name: '관리자 로그인' }).waitFor();
     assert.equal(await page.getByRole('heading', { name: '정책 검수 관리' }).count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('youth-kkultong:admin:review-list:v1')), null);
   });
 });
 
@@ -207,6 +214,7 @@ test('만료 시각이 되면 화면과 관리자 정보를 지우고 재로그�
     await page.waitForURL('**/admin/login');
     await page.getByRole('status').filter({ hasText: '로그인이 만료되었습니다.' }).waitFor();
     assert.equal(await page.getByRole('heading', { name: '정책 검수 관리' }).count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('youth-kkultong:admin:review-list:v1')), null);
   });
 });
 
@@ -258,6 +266,7 @@ async function rememberWorkspace(page) {
   await page.getByLabel('정책 제목', { exact: true }).fill('아직 검색하지 않은 입력');
   await page.locator('.admin-review-summary').waitFor();
   await page.evaluate(() => {
+    window.savedBeforeCheck = sessionStorage.getItem('youth-kkultong:admin:review-list:v1');
     window.workspaceBeforeCheck = document.querySelector('.admin-reviews');
     window.rowsBeforeCheck = document.querySelectorAll('.admin-review-row').length;
   });
@@ -266,11 +275,12 @@ async function rememberWorkspace(page) {
 /** 인증 재확인 동안 보호 화면의 해제와 재생성이 없는지 확인 */
 async function assertWorkspaceKept(page) {
   assert.deepEqual(await page.evaluate(() => ({
+    stored: sessionStorage.getItem('youth-kkultong:admin:review-list:v1') === window.savedBeforeCheck,
     same: document.querySelector('.admin-reviews') === window.workspaceBeforeCheck,
     draft: document.querySelector('#review-keyword')?.value,
     rows: document.querySelectorAll('.admin-review-row').length === window.rowsBeforeCheck,
     checking: document.querySelector('main')?.textContent.includes('관리자 인증을 확인하고 있습니다.'),
-  })), { same: true, draft: '아직 검색하지 않은 입력', rows: true, checking: false });
+  })), { stored: true, same: true, draft: '아직 검색하지 않은 입력', rows: true, checking: false });
 }
 
 test('창 복귀의 인증 요청을 합치고 대기와 성공 중 같은 목록 및 입력을 유지한다', async () => {
@@ -340,5 +350,23 @@ test('인증 재확인의 429는 Retry-After 동안 추가 조회를 막고 목�
     await page.getByRole('button', { name: '인증 다시 확인', exact: true }).click();
     await page.locator('.admin-auth-notice').waitFor({ state: 'detached' });
     await assertWorkspaceKept(page);
+  });
+});
+
+test('로그아웃 실패와 재확인 성공은 탐색 조건을 유지하고 성공한 로그아웃만 삭제한다', async () => {
+  await withPage(true, async (page) => {
+    await page.goto(`${baseUrl}/admin/reviews`);
+    await page.locator('.admin-review-summary').waitFor();
+    await rememberWorkspace(page);
+    await page.route('**/api/v1/admin/auth/logout', (route) => route.fulfill({ status: 503, json: {} }));
+    const checked = page.waitForResponse('**/api/v1/admin/auth/me');
+    await page.getByRole('button', { name: '로그아웃', exact: true }).click();
+    await checked;
+    await page.getByRole('alert').filter({ hasText: '로그아웃을 확인하지 못했습니다.' }).waitFor();
+    await assertWorkspaceKept(page);
+    await page.unroute('**/api/v1/admin/auth/logout');
+    await page.getByRole('button', { name: '로그아웃', exact: true }).click();
+    await page.waitForURL('**/admin/login');
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('youth-kkultong:admin:review-list:v1')), null);
   });
 });

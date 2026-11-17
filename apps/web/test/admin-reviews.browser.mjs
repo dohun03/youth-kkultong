@@ -83,7 +83,7 @@ async function waitForTitles(page, rows) {
   }, rows.map((row) => row.title));
 }
 
-test('실제 인증과 웹 프록시로 받은 DB 목록 및 기본 query와 브라우저 저장소 비사용을 확인한다', async () => {
+test('실제 인증과 웹 프록시로 받은 DB 목록 및 기본 query와 탐색 조건만 저장을 확인한다', async () => {
   await withPage(async (page, context) => {
     const response = page.waitForResponse(listPath);
     await page.goto(`${baseUrl}/admin/reviews`);
@@ -97,7 +97,8 @@ test('실제 인증과 웹 프록시로 받은 DB 목록 및 기본 query와 브
     await waitForTitles(page, expected.items);
     assert.ok((await page.locator('.admin-review-summary').textContent()).includes(`${expected.pagination.total.toLocaleString('ko-KR')}건`));
     if (expected.pagination.total === 0) await page.getByRole('heading', { name: '검수 대기 정책이 없습니다.', exact: true }).waitFor();
-    assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    assert.deepEqual(await page.evaluate(() => ({ local: localStorage.length, saved: JSON.parse(sessionStorage.getItem('youth-kkultong:admin:review-list:v1')) })),
+      { local: 0, saved: { version: 1, keyword: '', kind: null, importance: null, sort: 'IMPORTANCE', limit: 20, page: 1 } });
     assert.ok((await context.cookies()).some((cookie) => cookie.name === 'youth_admin_auth' && cookie.httpOnly));
     await page.screenshot({ path: '/tmp/mvp2-step30-actual.png', fullPage: true });
   });
@@ -336,5 +337,140 @@ test('데스크톱 목록은 열 제목과 일정한 행 높이를 가진 표로
     assert.ok(heights[0] <= 52);
     assert.ok((await table.boundingBox()).y < 510);
     await page.screenshot({ path: '/tmp/admin-ux-desktop.png', fullPage: true });
+  });
+});
+
+const sessionKey = 'youth-kkultong:admin:review-list:v1';
+const defaultSaved = { version: 1, keyword: '', kind: null, importance: null, sort: 'IMPORTANCE', limit: 20, page: 1 };
+
+/** 저장 조건에 맞춘 첫 요청과 화면의 검색 입력 및 선택값을 함께 확인 */
+async function assertRestored(page, requests, saved) {
+  await page.locator('.admin-review-summary').waitFor();
+  assert.equal(requests.length, 1, '복원한 조건으로 최초 한 번만 조회');
+  for (const name of ['keyword', 'kind', 'importance', 'sort', 'page', 'limit']) {
+    assert.equal(requests[0].get(name), saved[name] === null || saved[name] === '' ? null : String(saved[name]), name);
+  }
+  assert.equal(await page.getByLabel('정책 제목', { exact: true }).inputValue(), saved.keyword);
+  for (const [label, name] of [['유형', 'kind'], ['변경 중요도', 'importance'], ['정렬', 'sort'], ['표시 개수', 'limit']]) {
+    assert.equal(await page.getByLabel(label, { exact: true }).inputValue(), String(saved[name] ?? ''));
+  }
+  assert.deepEqual(await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)), sessionKey), saved);
+}
+
+test('탐색 조건은 상세 링크 복귀, 뒤로 가기와 새로고침 전에 복원하고 검색 초안은 저장하지 않는다', async () => {
+  await withPage(async (page) => {
+    const rows = Array.from({ length: 244 }, (_, index) => ({ ...fixtures()[index % 61],
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}` }));
+    const requests = [];
+    await mockList(page, requests, rows);
+    await page.route(/\/api\/v1\/admin\/reviews\/[0-9a-f-]+$/, (route) => route.fulfill({ status: 404, json: {} }));
+    await page.goto(`${baseUrl}/admin/reviews`);
+    await page.locator('.admin-review-summary').waitFor();
+    await page.getByLabel('정책 제목', { exact: true }).fill('청년');
+    await page.getByRole('button', { name: '검색', exact: true }).click();
+    await page.locator('.admin-review-summary').waitFor();
+    for (const [label, value] of [['유형', 'CHANGED'], ['변경 중요도', 'NORMAL'], ['정렬', 'OLDEST'], ['표시 개수', '50']]) {
+      await page.getByLabel(label, { exact: true }).selectOption(value);
+      await page.locator('.admin-review-summary').waitFor();
+    }
+    await page.getByRole('button', { name: '다음', exact: true }).click();
+    await page.locator('.admin-review-summary').waitFor();
+    const saved = { ...defaultSaved, keyword: '청년', kind: 'CHANGED', importance: 'NORMAL', sort: 'OLDEST', limit: 50, page: 2 };
+    await page.getByLabel('정책 제목', { exact: true }).fill('저장하지 않을 초안');
+    assert.deepEqual(await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)), sessionKey), saved);
+    for (const back of ['link', 'history']) {
+      await page.locator('.admin-review-title a').first().click();
+      await page.getByRole('heading', { name: '검수 후보가 없습니다', exact: true }).waitFor();
+      requests.length = 0;
+      if (back === 'link') await page.getByRole('link', { name: '← 검수 대기 목록으로', exact: true }).click();
+      else await page.goBack();
+      await assertRestored(page, requests, saved);
+    }
+    requests.length = 0;
+    await page.reload();
+    await assertRestored(page, requests, saved);
+    await page.getByRole('button', { name: '새로고침', exact: true }).click();
+    await page.locator('.admin-review-summary').waitFor();
+    assert.equal(requests.at(-1).get('page'), '2');
+    await page.getByLabel('정렬', { exact: true }).selectOption('NEWEST');
+    await page.locator('.admin-review-summary').waitFor();
+    assert.equal(requests.at(-1).get('page'), '1');
+  });
+});
+
+for (const [name, stored, expected] of [
+  ['손상 JSON', '{', defaultSaved], ['다른 버전', { ...defaultSaved, version: 2 }, defaultSaved],
+  ['누락 필드', { version: 1 }, defaultSaved], ['문자열 페이지', { ...defaultSaved, page: '2' }, defaultSaved],
+  ['소수 페이지', { ...defaultSaved, page: 1.5 }, defaultSaved], ['0 페이지', { ...defaultSaved, page: 0 }, defaultSaved],
+  ['범위 초과 페이지', { ...defaultSaved, page: Number.MAX_SAFE_INTEGER }, defaultSaved],
+  ['긴 검색어', { ...defaultSaved, keyword: '가'.repeat(101) }, defaultSaved],
+  ['잘못된 유형', { ...defaultSaved, kind: '' }, defaultSaved],
+  ['잘못된 중요도', { ...defaultSaved, importance: 'NONE' }, defaultSaved],
+  ['잘못된 정렬', { ...defaultSaved, sort: 'oldest' }, defaultSaved],
+  ['잘못된 개수', { ...defaultSaved, limit: 10 }, defaultSaved],
+  ['신규와 중요도', { ...defaultSaved, kind: 'NEW', importance: 'HIGH' }, { ...defaultSaved, kind: 'NEW' }],
+]) {
+  test(`저장값 ${name}: 기본값 또는 정리된 조합으로 첫 조회한다`, async () => {
+    await withPage(async (page) => {
+      await page.addInitScript(({ key, value }) => sessionStorage.setItem(key, value),
+        { key: sessionKey, value: typeof stored === 'string' ? stored : JSON.stringify(stored) });
+      const requests = [];
+      await mockList(page, requests);
+      await page.goto(`${baseUrl}/admin/reviews`);
+      await assertRestored(page, requests, expected);
+    });
+  });
+}
+
+for (const methods of [['getItem'], ['setItem'], ['getItem', 'setItem', 'removeItem']]) {
+  test(`저장소 ${methods.join('/')} 실패에도 검색과 페이지 및 인증 종료를 계속한다`, async () => {
+    await withPage(async (page) => {
+      await page.addInitScript((names) => {
+        for (const name of names) Storage.prototype[name] = () => { throw new DOMException('차단', 'SecurityError'); };
+      }, methods);
+      const requests = [];
+      await mockList(page, requests);
+      await page.goto(`${baseUrl}/admin/reviews`);
+      await page.locator('.admin-review-summary').waitFor();
+      await page.getByRole('button', { name: '다음', exact: true }).click();
+      await page.locator('.admin-review-summary').waitFor();
+      assert.equal(requests.at(-1).get('page'), '2');
+      await page.getByLabel('정책 제목', { exact: true }).fill('정책');
+      await page.getByRole('button', { name: '검색', exact: true }).click();
+      await page.locator('.admin-review-summary').waitFor();
+      assert.equal(requests.at(-1).get('keyword'), '정책');
+      assert.equal(requests.at(-1).get('page'), '1');
+      await page.route('**/api/v1/admin/auth/me', (route) => route.fulfill({ status: 401, json: {} }));
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await page.waitForURL('**/admin/login');
+      assert.equal(await page.locator('.admin-reviews').count(), 0);
+    });
+  });
+}
+
+test('실제 목록 API의 정렬과 페이지는 실제 상세에서 복귀하고 새로고침해도 동일하다', async () => {
+  await withPage(async (page) => {
+    await page.goto(`${baseUrl}/admin/reviews`);
+    await page.locator('.admin-review-summary').waitFor();
+    await page.getByLabel('정렬', { exact: true }).selectOption('OLDEST');
+    await page.locator('.admin-review-summary').waitFor();
+    if (await page.getByRole('button', { name: '다음', exact: true }).isEnabled()) {
+      await page.getByRole('button', { name: '다음', exact: true }).click();
+      await page.locator('.admin-review-summary').waitFor();
+    }
+    const saved = await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)), sessionKey);
+    const titles = await page.locator('.admin-review-title a').allTextContents();
+    assert.ok(titles.length > 0, '실제 DB의 검수 대기 후보 필요');
+    await page.locator('.admin-review-title a').first().click();
+    await page.locator('.review-detail-heading h3').waitFor();
+    await page.getByRole('link', { name: '← 검수 대기 목록으로', exact: true }).click();
+    await page.locator('.admin-review-summary').waitFor();
+    assert.deepEqual(await page.locator('.admin-review-title a').allTextContents(), titles);
+    const requests = [];
+    page.on('request', (request) => { if (listPath.test(request.url())) requests.push(new URL(request.url()).searchParams); });
+    await page.reload();
+    await assertRestored(page, requests, saved);
+    assert.deepEqual(await page.locator('.admin-review-title a').allTextContents(), titles);
+    await page.screenshot({ path: '/tmp/mvp3-step6-restored.png', fullPage: true });
   });
 });

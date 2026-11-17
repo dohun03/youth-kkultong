@@ -7,13 +7,9 @@ import { adminReviewIdSchema } from '@youth-kkultong/shared';
 import type { ReviewImportance, ReviewKind, ReviewListResponse, ReviewSort } from '@youth-kkultong/shared';
 import { useAdminSession } from '../admin-session';
 import { AdminListActions, AdminListIcon } from '../admin-list-actions';
+import { defaultReviewQuery, restoreReviewQuery, saveReviewQuery } from './review-list-session';
+import type { ReviewQuery } from './review-list-session';
 import { isReviewClassification, ReviewImportanceBadge } from './review-classification';
-
-/** 서버에 적용한 제목 및 종류와 페이지 조건 */
-interface ReviewQuery {
-  keyword: string; kind: ReviewKind | ''; importance: ReviewImportance | '';
-  sort: ReviewSort; page: number; limit: number;
-}
 
 /** 조회 대기와 실패 및 정상 결과를 구분해 통신 실패를 빈 목록으로 표시하지 않음 */
 type ListState = { status: 'loading' } | { status: 'error'; message: string }
@@ -52,7 +48,8 @@ function isReviewList(value: unknown, query: ReviewQuery): value is ReviewListRe
 /** 실제 검수 대기를 제목과 종류로 조회하고 선택한 후보의 상세 경로로 연결 */
 export default function ReviewsPage() {
   const { requireLogin } = useAdminSession();
-  const [query, setQuery] = useState<ReviewQuery>({ keyword: '', kind: '', importance: '', sort: 'IMPORTANCE', page: 1, limit: 20 });
+  const [query, setQuery] = useState<ReviewQuery>(defaultReviewQuery);
+  const [restored, setRestored] = useState(false);
   const [keywordInput, setKeywordInput] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<ListState>({ status: 'loading' });
@@ -63,11 +60,24 @@ export default function ReviewsPage() {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
+    // 저장 조건을 먼저 확정해 기본 조건으로 불필요한 첫 조회가 나가지 않도록 대기
+    const saved = restoreReviewQuery();
+    setQuery(saved);
+    setKeywordInput(saved.keyword);
+    setRestored(true);
+  }, []);
+
+  useEffect(() => {
+    if (restored) saveReviewQuery(query);
+  }, [query, restored]);
+
+  useEffect(() => {
     const interval = setInterval(() => setNow(Date.now()), 60000);
     return () => clearInterval(interval);
   }, []);
 
   useEffect(() => {
+    if (!restored) return;
     const controller = new AbortController();
     let active = true;
     const timeout = setTimeout(() => controller.abort(), 15000);
@@ -111,7 +121,7 @@ export default function ReviewsPage() {
     }
     void load();
     return () => { active = false; clearTimeout(timeout); controller.abort(); };
-  }, [query, attempt, requireLogin]);
+  }, [query, attempt, requireLogin, restored]);
 
   useEffect(() => {
     // 페이지 및 재시도 버튼이 사라져도 결과나 오류 안내로 키보드 초점을 연결
