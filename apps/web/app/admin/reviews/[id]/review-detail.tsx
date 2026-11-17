@@ -8,6 +8,7 @@ import { useAdminSession } from '../../admin-session';
 import { CurrentPublishedSnapshot, ReviewComparison } from './review-comparison';
 import { ReviewActions } from './review-actions';
 import { ReviewHistory } from './review-history';
+import { isReviewClassification, ReviewImportanceBadge } from '../review-classification';
 
 /** 상세 조회의 진행과 오류 및 스냅샷 결과 */
 type DetailState = { status: 'loading' } | { status: 'error'; notFound: boolean; message: string }
@@ -45,6 +46,7 @@ function isReviewDetail(value: unknown, id: string): value is AdminReviewDetail 
   const source = value.latestSource;
   const published = value.currentPublished;
   return review.id === id && isUuid(review.sourcePolicyId) && typeof review.title === 'string' && typeof review.externalId === 'string'
+    && isReviewClassification(review)
     && typeof review.kind === 'string' && ['NEW', 'CHANGED'].includes(review.kind)
     && typeof review.status === 'string' && Object.hasOwn(statusLabels, review.status) && isDate(review.createdAt)
     && (review.closedAt === null || isDate(review.closedAt)) && (review.reviewedBy === null || typeof review.reviewedBy === 'string')
@@ -131,7 +133,7 @@ export function ReviewDetail({ id }: { id: string }) {
         focusAfterLoad.current = true; setAttempt((value) => value + 1);
       }}>다시 시도</button>}</div>}
     {detail && <>
-      <header className="review-detail-heading"><div className="review-detail-badges"><span className={`admin-review-kind ${detail.review.kind === 'NEW' ? 'is-new' : 'is-changed'}`}>{detail.review.kind === 'NEW' ? '신규' : '변경'}</span>
+      <header className="review-detail-heading"><div className="review-detail-badges"><ReviewImportanceBadge importance={detail.review.importance} />
         <span className="admin-badge">{statusLabels[detail.review.status]}</span><span className={`review-eligibility${detail.canReview ? ' can-review' : ''}`}>{detail.canReview ? '검수 가능' : '검수 불가'}</span></div>
         <h3>{detail.review.title}</h3><dl className="review-facts"><div><dt>외부 ID</dt><dd>{detail.review.externalId}</dd></div>
           <div><dt>후보 등록 시각 (한국)</dt><dd><time dateTime={detail.review.createdAt}>{dateTime.format(new Date(detail.review.createdAt))}</time></dd></div>
@@ -143,6 +145,13 @@ export function ReviewDetail({ id }: { id: string }) {
         </dl>
       </header>
       <div className="review-notices">
+        {detail.review.unclassifiedFields.length > 0 && <div className="review-warning">
+          <strong>미분류 필드가 있어 중요로 분류했습니다.</strong>
+          <p>미분류 필드: {detail.review.unclassifiedFields.join(', ')}</p>
+        </div>}
+        {detail.review.classificationWarning && <p className="review-warning">
+          분류 확인 필요: 비교 자료가 올바르지 않거나 변경 내용이 없어 중요로 표시했습니다. 검수 당시 기준본과 변경본을 확인해 주세요.
+        </p>}
         {detail.review.status !== 'PENDING' && <p className="review-info">{detail.review.status === 'SUPERSEDED' ? '새 후보나 현재 상태로 대체된 검수 이력입니다.' : `처리가 끝난 검수 이력입니다. 상태: ${statusLabels[detail.review.status]}`}</p>}
         {sourceChanged && <p className="review-warning">이후 수집된 원본 내용이 달라졌습니다. 이 후보는 최신 원본과 다릅니다.</p>}
         {publicChanged && <p className="review-warning">검수 당시와 현재 공개본이 달라졌습니다. 아래 현재 공개본을 확인해 주세요.</p>}

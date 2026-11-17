@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-09, 상태: Step 1~4 완료, Step 5~35 미착수
+수정일: 2026-11-09, 상태: Step 1~5 완료, Step 6~35 미착수
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -285,3 +285,73 @@ Step 4 변경은 미커밋 상태다. 다음 요청 대상은 **Step 5: 중요�
 핵심 코드 읽는 순서: shared `admin.ts`와 `admin.schema.ts` → `policy-reviews-read.service.ts`의 대기 및 이력 분기와 상세 분류 → `policy-review.repository.ts`의 이력 스냅샷 조회 → HTTP 통합 테스트.
 
 추천 커밋: `feat: 검수 조회 API에 중요도 필터와 분류 계약 연결`.
+
+## 10. Step 5 중요도 표시와 목록 조작 화면 (2026-11-09)
+
+사용자가 확인한 Step 4의 구현, 테스트와 문서 10개 파일을 `7f0ac4c`(`feat: 검수 조회 API에 중요도 필터와 분류 계약 연결`)로 커밋한 뒤 Step 5를 진행했다. PLAN Step 5, SPEC 2~3장과 8.1절 및 기존 목록과 상세 화면을 대조했다. Sites의 로컬 미리보기 절차를 적용했으며 기존 저장소와 Docker 환경을 사용했다.
+
+### 구현과 파일 배치
+
+- `reviews/page.tsx`에 유형, 변경 중요도, 세 정렬과 20/50/100건 선택을 연결했다. 기본은 중요도순과 20건이다. 검색과 조건 변경은 1페이지부터 조회하고 신규 선택 시 중요도를 전체로 정리해 비활성화한다. 조건 초기화는 검색어, 유형과 중요도 및 정렬을 기본값으로 돌린다.
+- 대기 기간은 생성 시각으로 계산하고 미래 시각을 0으로 보정한다. 1분 미만은 방금, 이후 분, 시간과 일 단위로 내림 표시하며 1분마다 갱신한다. 기존 한국 등록 시각도 함께 유지한다.
+- 초과 페이지이고 total이 양수면 마지막 유효 페이지로 한 번만 이동한다. 그 재조회에서도 페이지가 줄면 오류와 수동 재시도로 이어가며 자동 복구를 반복하지 않는다. 이전 응답은 현재 화면을 갱신하지 않는다.
+- 같은 폴더의 `review-classification.tsx`에 목록과 상세가 공유하는 분류 배지 및 응답 형식 검사를 뒀다. 신규, 변경 [중요], 변경 [일반]과 변경 [경미]를 표시하고 잘못된 분류 응답은 정상 목록이나 상세로 표시하지 않는다.
+- `reviews/[id]/review-detail.tsx`에 미분류 필드와 스냅샷 분류 경고를 추가했다. 필드명은 React 텍스트로 렌더링하며 기존 검수 가능 여부, 원문 비교와 승인 및 거절 동작을 유지한다.
+- `admin.css`에 중요도별 색상과 대기 기간 강조, 비활성 선택 표시를 추가했다. 모바일은 선택 상자가 최소 120px을 확보하며 두 열로 배치되고 더 좁으면 줄을 바꾼다.
+
+체크박스, 세션 저장과 복원 및 인증 재확인 동작은 이번에 확장하지 않았다. 각각 계획된 담당 Step에서 연결한다. API, DB 스키마와 Migration 및 패키지 의존성 변경은 없다.
+
+### 브라우저 검증과 보완
+
+새 `apps/web/test/admin-importance.live.mjs`는 PostgreSQL 17.11의 격리 스키마, 실제 NestJS와 별도 Next.js 프로덕션 프록시 및 Chromium을 준비한다. 합성 계정과 대기 105건을 사용한다. 기존 목록, 상세와 접근성 테스트 세 파일의 고정 자료도 새 분류 계약과 표시 문구에 맞췄다.
+
+| 검증 | 실제 확인 |
+| --- | --- |
+| 목록 조작 | API의 총 105건과 항목 순서가 화면에 일치. 20/50/100건, 중요도와 유형, 세 정렬, 빈 결과와 초기화 확인 |
+| 신규와 중요도 조합 | 중요 선택 후 신규로 전환하면 중요도가 전체로 정리되고 비활성화. 실제 API가 200으로 신규 34건 반환 |
+| 상세 분류 | 네 분류, 미분류 키와 스냅샷 경고 표시. `<script>` 형태의 필드명도 텍스트로 표시하고 script 요소 0개 |
+| 초과 페이지 | 축소 응답을 모의로 주입해 1 → 6 → 2페이지 요청과 마지막 유효 페이지 복구 확인. 재차 축소돼도 추가 자동 요청 없이 오류 표시 |
+| 대기 기간 | 고정 시계에서 미래, 1분 미만, 분, 시간과 일 표시 및 1분 경과 후 갱신 확인. 이 항목의 시간과 페이지 축소 응답은 모의 자료이며 실제 외부 호출 근거와 구분 |
+| 모바일 | 390px 화면의 100건 조회, 상세 경고와 가로 넘침 없음. 선택 상자 최소 너비 및 최종 실제 사이트 스크린샷 확인 |
+| 기존 화면 | 목록, 상세와 접근성 **72개 테스트 통과**. 로딩, 연결 오류와 429, 손상 응답, 재시도, 인증 종료, 늦은 응답, 키보드와 모바일 및 기존 개별 검수 확인 |
+
+최종 결과는 **기존 72개와 신규 화면 5개, 총 77개 고유 시나리오 확인**이다. 새 실행기의 기존 회귀 호출은 집계용 상위 테스트이므로 별도 시나리오로 더하지 않았다. 타입 검사와 API 빌드 및 Docker의 API와 웹 프로덕션 빌드도 통과했다.
+
+최초 실행에서는 검증기의 페이지 선택자가 관리자 메뉴의 aria-current까지 선택했고, 하위 Node 테스트가 부모 실행 표시를 물려받아 실제 회귀를 건너뛰는 문제가 있었다. 페이지 선택자를 페이지 영역으로 한정하고 하위 실행 환경을 분리했으며 실제 실행 건수도 검사한다. 이후 기존 테스트 한 개의 query 기대값에 새 sort 조건을 반영하고 기존 72개를 재검증했다. 통과한 새 화면 5개는 유지하며 범위별 결과를 합산했다.
+
+실제 사이트의 모바일 이미지를 확인하면서 선택 값이 좁게 잘리는 점을 발견했다. 최소 너비와 두 열 배치로 수정한 뒤 해당 모바일 시나리오를 격리 실제 API에서 다시 통과했고 웹만 최종 빌드로 재생성했다.
+
+실행 명령:
+
+```bash
+npm run typecheck
+npm run build --workspace apps/api
+# apps/web에서 격리 DB URL, 합성 API 키, Playwright와 임시 브라우저 라이브러리를 환경변수로 전달
+node --test test/admin-importance.live.mjs
+node --test --test-name-pattern='기존 목록' test/admin-importance.live.mjs
+node --test --test-name-pattern='모바일에서' test/admin-importance.live.mjs
+docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml build api web
+node /tmp/mvp3-step5-preview.cjs
+docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml build web
+docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml up -d --no-deps --no-build --wait --wait-timeout 90 web
+node /tmp/mvp3-step5-site-check.mjs
+git diff --check
+```
+
+기존 Playwright 1.64.0과 Chromium을 사용했다. 누락 시스템 라이브러리는 `/tmp/mvp3-step5-browser/`에만 추출하고 한국어 화면 확인에는 Windows의 기존 맑은 고딕을 연결했다. 테스트용 합성 로그인 자료는 임시 파일로 전달하고 검증 후 제거했다. 운영 인증값은 출력하거나 새 파일에 저장하지 않았다.
+
+### 로컬 사이트 반영과 최종 상태
+
+이번 세션에서는 Docker 엔진 접근이 복구됐다. 기존 DB 컨테이너와 볼륨을 유지한 채 시작하고, 실제 사이트에 Step 4 API가 적용되도록 API와 웹을 새 이미지로 재생성했다. `.env`는 수정하지 않았으며 관리자 자격, DB 연결, Origin과 자동 수집 설정을 전후 대조해 동일함을 확인했다. Compose JSON의 해시 달러 이스케이프는 출력 형식 차이로 확인한 뒤 정규화하고 실제 컨테이너 환경변수까지 대조했다.
+
+반영 전후 공개 3,391건, 원본 3,963건, 검수 1,056건, 지역 537건과 Migration 3개의 전체 행 체크섬 및 수집 파일 로그 해시가 모두 동일하다. 실제 `http://localhost:3000`에서 로그인, 대기 1,054건, 기본 중요도 정렬과 표시 개수, 목록과 상세 배지 일치 및 모바일을 확인했다. 실제 사이트의 승인과 거절 POST는 0회이며 수집도 실행하지 않았다. API, 웹과 DB는 모두 healthy로 계속 실행한다.
+
+테스트의 잔여 스키마, Advisory Lock과 별도 DB가 각각 0개임을 확인하고 임시 PostgreSQL 컨테이너와 전용 볼륨을 제거했다. 실제 API 회귀는 Step 4의 전체 2,540개 통과 근거를 유지하고 이번에는 화면 영향 범위를 검증했다.
+
+근거는 `/tmp/mvp3-step5-` 접두사의 `typecheck.log`, `api-build.log`, `browser.second.log`, `browser-final.log`, `existing-browser.log`, `mobile-final.log`, `compose-build.log`, `web-final-build.log`, `preview.json`, `site-check.json`, `test-cleanup.json`이다. 최종 실제 사이트의 이미지는 `site-desktop.png`, `site-detail.png`, `site-mobile.png`에 보관했다.
+
+Step 5 변경은 미커밋 상태다. 다음 요청 대상은 **Step 6: 검수 목록의 탐색 상태 복원과 인증 재확인**이며 이번 작업은 Step 5에서 중단한다. 전체 목록 5,000건의 성능 측정과 목록 기능 인수는 Step 7에 남긴다.
+
+핵심 코드 읽는 순서: `reviews/page.tsx`의 조회 조건과 페이지 복구 → `review-classification.tsx`의 배지와 검증 → `reviews/[id]/review-detail.tsx`의 분류 안내 → `admin-importance.live.mjs`의 실제 API 연결과 오류 재현.
+
+추천 커밋: `feat: 검수 목록 중요도 필터와 상세 분류 화면 연결`.

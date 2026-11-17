@@ -52,6 +52,10 @@
 .admin-review-kind { flex: 0 0 auto; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 650; }
 .admin-review-kind.is-new { background: #ecfdf5; color: #047857; }
 .admin-review-kind.is-changed { background: var(--tint); color: var(--primary-strong); }
+.admin-review-kind.is-high { background: #fef2f2; color: #991b1b; }
+.admin-review-kind.is-low { background: #f1f5f9; color: #475569; }
+.admin-reviews .admin-review-filters select:disabled { color: #64748b; background: #f1f5f9; cursor: not-allowed; }
+.admin-review-waiting { font-weight: 650; }
 .admin-review-meta { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin: 0; font-size: 13px; }
 .admin-review-meta dt { color: var(--muted); }
 .admin-review-meta dd { margin: 4px 0 0; overflow-wrap: anywhere; }
@@ -135,6 +139,7 @@
   .admin-review-filters { padding: 16px; gap: 12px; }
   .admin-review-filters select { width: 100%; }
   .admin-review-filters > div:not(.admin-keyword-field) { flex: 1; }
+  .admin-reviews .admin-review-filters > div:not(.admin-keyword-field) { flex: 1 1 120px; min-width: 120px; }
   .admin-review-meta { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .admin-pagination { gap: 4px; }
   .admin-pagination button { min-width: 32px; padding: 7px 8px; }

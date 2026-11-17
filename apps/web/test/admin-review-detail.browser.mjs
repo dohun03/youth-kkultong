@@ -61,7 +61,8 @@ function fixture() {
     review: { id: reviewId, sourcePolicyId: '00000000-0000-4000-8000-000000000034', source: 'youthcenter',
       externalId: 'detail-external', title: target.raw.plcyNm, kind: 'CHANGED', status: 'PENDING',
       contentHash: target.contentHash, baseContentHash: base.contentHash, createdAt: '2026-11-04T05:05:00.000Z',
-      closedAt: null, reviewedBy: null, rejectionReason: null, supersededReason: null },
+      closedAt: null, reviewedBy: null, rejectionReason: null, supersededReason: null,
+      importance: 'HIGH', unclassifiedFields: ['unknownAdded', 'unknownNested', 'unknownRemoved'], classificationWarning: null },
     base, target, currentPublished: { ...structuredClone(base), id: publicId, viewCount: 80 },
     latestSource: { contentHash: target.contentHash, viewCount: 99, lastCollectedAt: '2026-11-04T05:10:00.000Z', missingCount: 0 },
     changedFields: [], latestPendingReviewId: reviewId, canReview: true,
@@ -158,6 +159,7 @@ test('신규는 기준본 없음과 모든 항목 추가를 표시하고 승인 
     value.base = null;
     value.currentPublished = null;
     value.review.kind = 'NEW';
+    Object.assign(value.review, { importance: null, unclassifiedFields: [], classificationWarning: null });
     value.review.baseContentHash = null;
     value.changedFields = Object.keys(value.target.raw).filter((key) => key !== 'inqCnt').map((key) => field(value, key));
     let posts = 0;
@@ -179,6 +181,7 @@ test('신규 승인 이력은 당시 기준본 없음과 현재 공개본을 별
     const value = fixture();
     value.base = null;
     value.review.kind = 'NEW';
+    Object.assign(value.review, { importance: null, unclassifiedFields: [], classificationWarning: null });
     value.review.baseContentHash = null;
     value.review.status = 'APPROVED';
     value.review.closedAt = '2026-11-04T06:00:00.000Z';
@@ -251,7 +254,7 @@ test('공개 해시가 같아도 서버의 canReview=false를 따르고 누락�
     value.latestSource.lastCollectedAt = null;
     value.latestSource.viewCount = null;
     await showDetail(page, value);
-    assert.ok((await page.locator('.review-warning').textContent()).includes('최근 정상 수집에서 3회 연속 확인되지 않았습니다.'));
+    assert.ok((await page.locator('.review-warning').filter({ hasText: '최근 정상 수집에서 3회 연속' }).textContent()).includes('최근 정상 수집에서 3회 연속 확인되지 않았습니다.'));
     assert.ok((await page.locator('.review-facts').textContent()).includes('아직 실제 수집 기록 없음'));
     assert.ok((await page.locator('.review-facts').textContent()).includes('확인되지 않음'));
     assert.equal(await page.getByRole('button', { name: '승인', exact: true }).isEnabled(), true);
@@ -413,7 +416,7 @@ for (const kind of ['CHANGED', 'NEW']) {
   test(`${kind} 승인은 확인 후 두 해시를 전송하고 상세를 다시 조회한다`, async () => {
     await withPage(async (page) => {
       const value = fixture();
-      if (kind === 'NEW') { value.review.kind = kind; value.base = null; value.currentPublished = null; value.review.baseContentHash = null; }
+      if (kind === 'NEW') { value.review.kind = kind; Object.assign(value.review, { importance: null, unclassifiedFields: [], classificationWarning: null }); value.base = null; value.currentPublished = null; value.review.baseContentHash = null; }
       const calls = await actionScenario(page, value, async (route, current) => {
         closeReview(current, 'APPROVED');
         await route.fulfill({ json: { reviewId, status: 'APPROVED', policyId: publicId, closedAt: current.review.closedAt } });
@@ -574,6 +577,7 @@ test('모바일 신규 거절은 기준 해시 null을 보내고 공개본 없�
   await withPage(async (page) => {
     const value = fixture();
     value.review.kind = 'NEW';
+    Object.assign(value.review, { importance: null, unclassifiedFields: [], classificationWarning: null });
     value.base = null;
     value.currentPublished = null;
     value.review.baseContentHash = null;

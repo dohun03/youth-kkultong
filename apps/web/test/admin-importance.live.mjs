@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { spawn } from 'node:child_process';
+import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { paceBrowserContext } from './api-pacing.mjs';
+
+const require = createRequire(import.meta.url);
+const database = require('../../api/dist/database/data-source.js');
+const { loadEnvironment } = require('../../api/dist/common/environment.js');
+const { createApplication } = require('../../api/dist/main.js');
+const { Logger } = require('@nestjs/common');
+const { Policy } = require('../../api/dist/modules/policies/entities/policy.entity.js');
+const { SourcePolicy } = require('../../api/dist/modules/policies/entities/source-policy.entity.js');
+const { PolicyReview } = require('../../api/dist/modules/policies/entities/policy-review.entity.js');
+const { PolicyRepository } = require('../../api/dist/modules/policies/repositories/policy.repository.js');
+const { PolicyReviewRepository } = require('../../api/dist/modules/policies/repositories/policy-review.repository.js');
+const { PolicyReviewsWriteService } = require('../../api/dist/modules/policies/services/reviews/policy-reviews-write.service.js');
+const { transformYouthCenterPolicy: transform } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.transform.js');
+const { createYouthCenterPolicyContentHash: hash } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.hash.js');
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
+const schema = `mvp3_step5_test_${randomUUID().replaceAll('-', '')}`;
+const username = 'importance-reviewer';
+const password = randomBytes(24).toString('base64url');
+const listPath = /\/api\/v1\/admin\/reviews\?/;
+const fixtures = {};
+let admin, connection, app, child, regressionChild, project, browser, origin, cookies, created = false;
+
+/** 실제 웹과 검증용 API가 사용할 임의의 로컬 포트를 확보 */
+async function freePort() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+/** 실제 스냅샷과 해시를 가진 후보를 준비하며 경고 자료만 SQL로 차이 없음 상태를 재현 */
+async function prepare(group, index) {
+  const base = { plcyNo: `importance-${group}-${index}`, plcyNm: `대기 검증 ${group} ${String(index).padStart(3, '0')}`,
+    plcyExplnCn: '기존 설명', plcySprtCn: '기존 지원', plcyKywdNm: '기존 키워드', inqCnt: '10' };
+  const field = { HIGH: 'plcySprtCn', NORMAL: 'plcyExplnCn', LOW: 'plcyKywdNm', NEW: 'plcySprtCn',
+    UNKNOWN: '<script>미분류</script>', WARNING: 'plcySprtCn' }[group];
+  const raw = { ...base, [field]: '변경 내용' };
+  return connection.transaction(async (manager) => {
+    let published = null;
+    if (group !== 'NEW') {
+      const id = await new PolicyRepository().saveApprovedPolicy(manager, { ...transform(base), contentHash: hash(base) }, null);
+      published = await manager.getRepository(Policy).findOneByOrFail({ id });
+    }
+    const source = await manager.getRepository(SourcePolicy).save({ source: 'youthcenter', externalId: raw.plcyNo,
+      title: raw.plcyNm, rawJson: raw, contentHash: hash(raw), viewCount: 10,
+      firstCollectedAt: new Date(), lastCollectedAt: new Date(), lastCollectionResult: 'NEW', missingCount: 0 });
+    await new PolicyReviewsWriteService(new PolicyReviewRepository(loadEnvironment()))
+      .saveReviewChanges(manager, [], [{ sourcePolicy: source, basePolicy: published }], new Date());
+    const review = await manager.getRepository(PolicyReview).findOneByOrFail({ sourcePolicyId: source.id });
+    await manager.query(`UPDATE "${schema}".policy_reviews SET created_at = $1 WHERE id = $2`,
+      [new Date(Date.now() - (index + 2) * 60000), review.id]);
+    if (group === 'WARNING') await manager.query(`UPDATE "${schema}".policy_reviews SET base_raw_snapshot = raw_snapshot WHERE id = $1`, [review.id]);
+    return { id: review.id, title: raw.plcyNm };
+  });
+}
+
+/** 격리 DB와 실제 NestJS 및 Next.js 프로덕션 프록시를 준비하고 합성 계정으로 로그인 */
+before(async () => {
+  assert.ok(process.env.DATABASE_URL, '격리 테스트 DB 연결이 필요합니다.');
+  Logger.overrideLogger(false);
+  admin = database.createDataSource(loadEnvironment()).setOptions({ entities: [], migrations: [] });
+  await admin.initialize();
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  created = true;
+  connection = database.createDataSource(loadEnvironment()).setOptions({ schema,
+    extra: { options: `-c timezone=Asia/Seoul -c search_path=${schema}` } });
+  origin = `http://127.0.0.1:${await freePort()}`;
+  const salt = randomBytes(16);
+  const factory = database.createDataSource;
+  database.createDataSource = () => connection;
+  try {
+    app = await createApplication({ ADMIN_USERNAME: username,
+      ADMIN_PASSWORD_HASH: `scrypt$16384$8$1$${salt.toString('base64')}$${scryptSync(password, salt, 64).toString('base64')}`,
+      ADMIN_AUTH_SECRET: randomBytes(32).toString('base64'), ADMIN_WEB_ORIGIN: origin, POLICY_SCHEDULE_ENABLED: 'false' });
+  } finally { database.createDataSource = factory; }
+  await connection.runMigrations();
+  for (const [group, count] of [['HIGH', 2], ['NEW', 34], ['NORMAL', 34], ['LOW', 33], ['UNKNOWN', 1], ['WARNING', 1]]) {
+    for (let index = 0; index < count; index++) fixtures[`${group}-${index}`] = await prepare(group, index);
+  }
+  await app.listen(0, '127.0.0.1');
+  const webEnv = { ...process.env };
+  for (const key of Object.keys(webEnv)) if (/PASSWORD|SECRET|TOKEN|KEY|DATABASE_URL/.test(key)) delete webEnv[key];
+  child = spawn(process.execPath, [resolve('../api/test/fixtures/admin-proxy.cjs')], {
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env: { ...webEnv, NODE_OPTIONS: '', NEXT_TELEMETRY_DISABLED: '1',
+      API_INTERNAL_URL: await app.getUrl(), PROXY_TEST_PORT: new URL(origin).port },
+  });
+  child.stdout.resume(); child.stderr.resume();
+  await new Promise((resolve, reject) => {
+    child.on('message', (message) => {
+      if (message.event === 'PROJECT') project = message.path;
+      if (message.event === 'READY') resolve();
+    });
+    child.once('error', reject);
+    child.once('exit', () => reject(new Error('검증용 웹 준비 실패')));
+  });
+  browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(`${origin}/admin/login`);
+    await page.getByLabel('아이디', { exact: true }).fill(username);
+    await page.getByLabel('비밀번호', { exact: true }).fill(password);
+    await page.getByRole('button', { name: '로그인', exact: true }).click();
+    await page.getByRole('heading', { name: '검수 대기', exact: true }).waitFor();
+    cookies = await context.cookies();
+  } finally { await context.close(); }
+}, { timeout: 180000 });
+
+/** 이번 테스트가 만든 브라우저, 웹, API와 스키마를 실패 후에도 정리 */
+after(async () => {
+  try { await browser?.close(); } finally {
+    try {
+      for (const ownedChild of [regressionChild, child]) {
+        if (ownedChild && ownedChild.exitCode === null && ownedChild.signalCode === null) {
+          await new Promise((resolve) => {
+            const timer = setTimeout(() => ownedChild.kill('SIGKILL'), 10000);
+            ownedChild.once('exit', () => { clearTimeout(timer); resolve(); }); ownedChild.kill('SIGTERM');
+          });
+        }
+      }
+      if (project?.startsWith(resolve('.next/admin-proxy-test-'))) await rm(project, { recursive: true, force: true, maxRetries: 3 });
+    } finally {
+      try { await app?.close(); } finally {
+        try { if (connection?.isInitialized) await connection.destroy(); } finally {
+          try { if (created && admin?.isInitialized) await admin.query(`DROP SCHEMA "${schema}" CASCADE`); }
+          finally { if (admin?.isInitialized) await admin.destroy(); }
+        }
+      }
+    }
+  }
+});
+
+/** 테스트마다 브라우저 상태를 분리하고 실제 API 응답을 화면과 대조 */
+async function withPage(run, viewport = { width: 1280, height: 900 }) {
+  const context = await browser.newContext({ viewport });
+  await paceBrowserContext(context);
+  await context.addCookies(cookies);
+  const page = await context.newPage();
+  try { await run(page, context); } finally { await context.close(); }
+}
+
+/** 조작으로 발생한 실제 API 응답과 화면의 전체 제목 순서를 대조 */
+async function listAfter(page, action) {
+  const pending = page.waitForResponse(listPath);
+  await action();
+  const response = await pending;
+  assert.equal(response.status(), 200);
+  const value = await response.json();
+  await page.waitForFunction((titles) => JSON.stringify([...document.querySelectorAll('.admin-review-title h3')].map((el) => el.textContent))
+    === JSON.stringify(titles), value.items.map((row) => row.title));
+  return value;
+}
+
+test('기존 목록, 상세와 접근성 브라우저 회귀도 새 계약으로 통과한다', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mvp3-step5-credentials-'));
+  try {
+    const file = join(directory, 'synthetic.txt');
+    await writeFile(file, `아이디: ${username}\n비밀번호: ${password}\n`, { mode: 0o600 });
+    const output = [];
+    const existingEnv = { ...process.env, WEB_TEST_URL: origin, ADMIN_TEST_CREDENTIALS_FILE: file };
+    // 부모 테스트의 표시를 넘기면 Node가 재귀 실행으로 판단하므로 독립 실행 환경으로 분리
+    delete existingEnv.NODE_TEST_CONTEXT;
+    const check = spawn(process.execPath, ['--test', '--test-reporter=spec', '--test-concurrency=1', 'test/admin-reviews.browser.mjs',
+      'test/admin-review-detail.browser.mjs', 'test/admin-accessibility.browser.mjs'], {
+      env: existingEnv, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    regressionChild = check;
+    check.stdout.on('data', (chunk) => output.push(chunk)); check.stderr.on('data', (chunk) => output.push(chunk));
+    const code = await new Promise((resolve, reject) => { check.once('error', reject); check.once('close', resolve); });
+    const report = Buffer.concat(output).toString('utf8');
+    await writeFile('/tmp/mvp3-step5-existing-browser.log', report);
+    assert.ok(Number(/ℹ tests (\d+)/.exec(report)?.[1]) > 0, '기존 회귀 테스트가 실제 실행되어야 합니다.');
+    assert.equal(code, 0, '기존 화면 회귀 실패: /tmp/mvp3-step5-existing-browser.log 확인');
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}, { timeout: 300000 });
+
+test('실제 API의 105건을 중요도, 유형, 세 정렬과 20/50/100건 조건으로 탐색한다', async () => {
+  await withPage(async (page) => {
+    let value = await listAfter(page, () => page.goto(`${origin}/admin/reviews`));
+    assert.equal(value.pagination.total, 105);
+    assert.equal(new URL(page.url()).pathname, '/admin/reviews');
+    assert.equal(await page.getByLabel('정렬', { exact: true }).inputValue(), 'IMPORTANCE');
+    for (const limit of [100, 50, 20]) {
+      value = await listAfter(page, () => page.getByLabel('표시 개수', { exact: true }).selectOption(String(limit)));
+      assert.equal(value.items.length, limit);
+      assert.equal(value.pagination.total, 105);
+    }
+    value = await listAfter(page, () => page.getByLabel('변경 중요도', { exact: true }).selectOption('HIGH'));
+    assert.equal(value.pagination.total, 4);
+    assert.ok((await page.locator('.admin-review-kind').allTextContents()).every((label) => label.trim() === '변경 [중요]'));
+    value = await listAfter(page, () => page.getByLabel('유형', { exact: true }).selectOption('NEW'));
+    assert.equal(value.pagination.total, 34);
+    assert.equal(await page.getByLabel('변경 중요도', { exact: true }).inputValue(), '');
+    assert.equal(await page.getByLabel('변경 중요도', { exact: true }).isDisabled(), true);
+    await listAfter(page, () => page.getByLabel('유형', { exact: true }).selectOption('CHANGED'));
+    await listAfter(page, () => page.getByLabel('변경 중요도', { exact: true }).selectOption('NORMAL'));
+    for (const sort of ['OLDEST', 'NEWEST']) {
+      value = await listAfter(page, () => page.getByLabel('정렬', { exact: true }).selectOption(sort));
+      assert.equal(value.pagination.total, 34);
+      assert.ok(value.items.every((row) => row.importance === 'NORMAL'));
+    }
+    await page.getByLabel('정책 제목', { exact: true }).fill('없는 제목');
+    value = await listAfter(page, () => page.getByRole('button', { name: '검색', exact: true }).click());
+    assert.equal(value.pagination.total, 0);
+    await page.getByRole('heading', { name: '검색 조건에 맞는 검수 대기 정책이 없습니다.', exact: true }).waitFor();
+    await listAfter(page, () => page.getByRole('button', { name: '조건 초기화', exact: true }).click());
+    await page.screenshot({ path: '/tmp/mvp3-step5-list.png', fullPage: true });
+  });
+});
+
+test('상세에 네 분류와 안전한 미분류 키 및 손상 스냅샷 경고를 표시한다', async () => {
+  await withPage(async (page) => {
+    for (const [group, label] of [['NEW', '신규'], ['HIGH', '변경 [중요]'], ['NORMAL', '변경 [일반]'], ['LOW', '변경 [경미]']]) {
+      await page.goto(`${origin}/admin/reviews/${fixtures[`${group}-0`].id}`);
+      await page.locator('.review-detail-heading').waitFor();
+      assert.equal((await page.locator('.review-detail-badges .admin-review-kind').textContent()).trim(), label);
+    }
+    await page.goto(`${origin}/admin/reviews/${fixtures['UNKNOWN-0'].id}`);
+    await page.getByText('미분류 필드가 있어 중요로 분류했습니다.', { exact: true }).waitFor();
+    assert.ok((await page.locator('.review-notices').textContent()).includes('<script>미분류</script>'));
+    assert.equal(await page.locator('.review-notices script').count(), 0);
+    await page.screenshot({ path: '/tmp/mvp3-step5-detail.png', fullPage: true });
+    await page.goto(`${origin}/admin/reviews/${fixtures['WARNING-0'].id}`);
+    await page.getByText(/분류 확인 필요: 비교 자료/).waitFor();
+  });
+});
+
+test('초과 페이지는 마지막 유효 페이지로 한 번 복구하고 재차 감소하면 반복 요청 대신 오류를 표시한다', async () => {
+  for (const repeat of [false, true]) await withPage(async (page) => {
+    const pages = [];
+    let recovering = false;
+    await page.route(listPath, async (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const current = Number(query.get('page')); pages.push(current);
+      if (current === 6) { recovering = true; return route.fulfill({ json: { items: [], pagination: { page: 6, limit: 20, total: 21, totalPages: 2 } } }); }
+      if (recovering && current === 2) {
+        if (repeat) return route.fulfill({ json: { items: [], pagination: { page: 2, limit: 20, total: 1, totalPages: 1 } } });
+        const actual = await route.fetch(); const value = await actual.json();
+        return route.fulfill({ json: { items: value.items.slice(0, 1), pagination: { page: 2, limit: 20, total: 21, totalPages: 2 } } });
+      }
+      return route.continue();
+    });
+    await listAfter(page, () => page.goto(`${origin}/admin/reviews`));
+    await page.getByRole('button', { name: '마지막', exact: true }).click();
+    if (repeat) await page.getByRole('heading', { name: '목록을 불러오지 못했습니다', exact: true }).waitFor();
+    else await page.waitForFunction(() => document.querySelector('.admin-pagination [aria-current="page"]')?.textContent === '2');
+    assert.deepEqual(pages, [1, 6, 2]);
+  });
+});
+
+test('대기 기간은 미래 시각, 분과 시간 및 일을 표시하고 분 단위로 갱신한다', async () => {
+  await withPage(async (page, context) => {
+    const response = await context.request.get(`${origin}/api/v1/admin/reviews`);
+    const actual = await response.json();
+    const now = Date.now();
+    await page.clock.install({ time: new Date(now) });
+    const ages = [-60000, 30000, 3.6 * 60000, 2.5 * 3600000, 3.5 * 86400000];
+    await page.route(listPath, (route) => route.fulfill({ json: {
+      items: ages.map((age, index) => ({ ...actual.items[index], createdAt: new Date(now - age).toISOString() })),
+      pagination: { page: 1, limit: 20, total: 5, totalPages: 1 },
+    } }));
+    await page.goto(`${origin}/admin/reviews`);
+    await page.locator('.admin-review-waiting').first().waitFor();
+    assert.deepEqual(await page.locator('.admin-review-waiting').allTextContents(), ['방금', '방금', '3분', '2시간', '3일']);
+    await page.clock.runFor(60000);
+    assert.deepEqual(await page.locator('.admin-review-waiting').allTextContents(), ['방금', '1분', '4분', '2시간', '3일']);
+  });
+});
+
+test('모바일에서 필터와 100건 선택 및 상세 안내에 가로 넘침이 없다', async () => {
+  await withPage(async (page) => {
+    await listAfter(page, () => page.goto(`${origin}/admin/reviews`));
+    await listAfter(page, () => page.getByLabel('표시 개수', { exact: true }).selectOption('100'));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    for (const label of ['유형', '변경 중요도', '정렬', '표시 개수']) {
+      assert.ok(await page.getByLabel(label, { exact: true }).evaluate((element) => element.getBoundingClientRect().width >= 120));
+    }
+    await page.screenshot({ path: '/tmp/mvp3-step5-mobile.png', fullPage: true });
+    await page.goto(`${origin}/admin/reviews/${fixtures['UNKNOWN-0'].id}`);
+    await page.getByText('미분류 필드가 있어 중요로 분류했습니다.', { exact: true }).waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  }, { width: 390, height: 844 });
+});

@@ -46,6 +46,7 @@ function fixtures() {
     id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
     sourcePolicyId: '00000000-0000-4000-8001-000000000001', source: 'youthcenter', externalId: `external-${index + 1}`,
     title: `청년 검수 정책 ${String(index + 1).padStart(2, '0')}`, kind: index % 2 === 0 ? 'NEW' : 'CHANGED', status: 'PENDING',
+    importance: index % 2 === 0 ? null : 'NORMAL', unclassifiedFields: [], classificationWarning: null,
     contentHash: 'a'.repeat(64), baseContentHash: index % 2 === 0 ? null : 'b'.repeat(64),
     createdAt: '2026-11-04T05:05:00.000Z', closedAt: null,
     reviewedBy: null, rejectionReason: null, supersededReason: null,
@@ -112,7 +113,7 @@ test('제목과 외부 ID 및 신규/변경과 한국 등록 시각을 서버 �
     const first = page.locator('.admin-review-row').first();
     assert.ok((await first.textContent()).includes(rows[0].externalId));
     assert.equal(await first.locator('.admin-review-kind').textContent(), '신규');
-    assert.equal(await page.locator('.admin-review-kind').nth(1).textContent(), '변경');
+    assert.equal((await page.locator('.admin-review-kind').nth(1).textContent()).trim(), '변경 [일반]');
     assert.equal(await first.locator('time').getAttribute('datetime'), rows[0].createdAt);
     assert.ok((await first.locator('time').textContent()).includes('14:05'));
     assert.equal(await page.getByRole('button', { name: '처음', exact: true }).isDisabled(), true);
@@ -160,7 +161,7 @@ test('검색 초안은 전송하지 않고 제출 시 공백 제거와 1페이�
   });
 });
 
-test('종류와 10/20/50개 변경은 1페이지로 돌아가며 다른 적용 조건을 유지한다', async () => {
+test('유형과 20/50/100개 변경은 1페이지로 돌아가며 다른 적용 조건을 유지한다', async () => {
   await withPage(async (page) => {
     const requests = [];
     const changed = fixtures().filter((row) => row.kind === 'CHANGED');
@@ -169,12 +170,12 @@ test('종류와 10/20/50개 변경은 1페이지로 돌아가며 다른 적용 �
     await waitForTitles(page, fixtures().slice(0, 20));
     await page.getByRole('button', { name: '다음', exact: true }).click();
     await waitForTitles(page, fixtures().slice(20, 40));
-    await page.getByLabel('종류', { exact: true }).selectOption('CHANGED');
+    await page.getByLabel('유형', { exact: true }).selectOption('CHANGED');
     await waitForTitles(page, changed.slice(0, 20));
     assert.equal(requests.at(-1).get('page'), '1');
     await page.getByRole('button', { name: '다음', exact: true }).click();
     await waitForTitles(page, changed.slice(20));
-    for (const limit of [10, 50, 20]) {
+    for (const limit of [100, 50, 20]) {
       await page.getByLabel('표시 개수', { exact: true }).selectOption(String(limit));
       await waitForTitles(page, changed.slice(0, limit));
       assert.equal(requests.at(-1).get('limit'), String(limit));
@@ -196,7 +197,8 @@ test('한글과 %, _, &, ?가 들어간 검색어를 query 문자열에 안전�
     await page.getByRole('heading', { name: '검색 조건에 맞는 검수 대기 정책이 없습니다.', exact: true }).waitFor();
     assert.equal(requests.at(-1).get('keyword'), keyword);
     assert.equal(requests.at(-1).get('status'), 'PENDING');
-    assert.deepEqual([...requests.at(-1).keys()].sort(), ['keyword', 'limit', 'page', 'status']);
+    assert.equal(requests.at(-1).get('sort'), 'IMPORTANCE');
+    assert.deepEqual([...requests.at(-1).keys()].sort(), ['keyword', 'limit', 'page', 'sort', 'status']);
   });
 });
 
