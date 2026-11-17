@@ -297,3 +297,37 @@ test('모바일에서 필터와 100건 선택 및 상세 안내에 가로 넘침
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   }, { width: 390, height: 844 });
 });
+
+test('실제 검색과 중요도 조건 및 페이지는 상세 복귀와 새로고침 후 첫 요청부터 복원한다 (T3-14)', async () => {
+  await withPage(async (page) => {
+    await listAfter(page, () => page.goto(`${origin}/admin/reviews`));
+    await page.getByLabel('정책 제목', { exact: true }).fill('대기 검증');
+    await listAfter(page, () => page.getByRole('button', { name: '검색', exact: true }).click());
+    await listAfter(page, () => page.getByLabel('유형', { exact: true }).selectOption('CHANGED'));
+    await listAfter(page, () => page.getByLabel('변경 중요도', { exact: true }).selectOption('NORMAL'));
+    await listAfter(page, () => page.getByLabel('정렬', { exact: true }).selectOption('NEWEST'));
+    const expected = await listAfter(page, () => page.getByRole('button', { name: '다음', exact: true }).click());
+    assert.deepEqual(expected.pagination, { page: 2, limit: 20, total: 34, totalPages: 2 });
+    assert.ok(expected.items.every((row) => row.kind === 'CHANGED' && row.importance === 'NORMAL'));
+    const requests = [];
+    page.on('request', (request) => { if (listPath.test(request.url())) requests.push(new URL(request.url()).searchParams); });
+    await page.getByLabel('정책 제목', { exact: true }).fill('제출하지 않은 검색어');
+    await page.locator('.admin-review-title a').first().click();
+    await page.locator('.review-detail-heading h3').waitFor();
+    assert.equal(await page.locator('.review-detail-badges .admin-review-kind').textContent(), '변경 [일반]');
+    const returned = await listAfter(page, () => page.getByRole('link', { name: '← 검수 대기 목록으로', exact: true }).click());
+    assert.deepEqual(returned, expected);
+    assert.equal(requests.length, 1);
+    requests.length = 0;
+    const reloaded = await listAfter(page, () => page.reload());
+    assert.deepEqual(reloaded, expected);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(Object.fromEntries(requests[0]), { status: 'PENDING', page: '2', limit: '20', sort: 'NEWEST',
+      keyword: '대기 검증', kind: 'CHANGED', importance: 'NORMAL' });
+    assert.equal(await page.getByLabel('정책 제목', { exact: true }).inputValue(), '대기 검증');
+    await listAfter(page, () => page.getByLabel('표시 개수', { exact: true }).selectOption('50'));
+    const resized = await listAfter(page, () => page.reload());
+    assert.deepEqual(resized.pagination, { page: 1, limit: 50, total: 34, totalPages: 1 });
+    assert.equal(resized.items.length, 34);
+  });
+});

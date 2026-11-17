@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-17, 상태: Step 1~6 완료, 별도 관리자 UX 개선
+수정일: 2026-11-17, 상태: Step 1~7 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -511,3 +511,61 @@ API 계약, DB, Migration, 의존성과 환경 파일 변경은 없다. SPEC의 
 핵심 코드 읽는 순서: `review-list-session.ts`의 검증과 저장 형식 → `page.tsx`의 복원 대기와 조회 → `admin-session.tsx`의 인증 종료 정리 → `admin-reviews.browser.mjs`와 `admin-auth.browser.mjs`의 복원 및 인증 검증.
 
 추천 커밋: `feat: 검수 목록 탐색 조건 복원과 인증 종료 시 정리`.
+
+
+## 18. Step 7 검수 목록 기능 인수 (2026-11-17)
+
+### 선행 커밋과 범위
+
+사용자 확인과 커밋 요청에 따라 Step 6을 `6c53001` (`feat: 검수 목록 탐색 조건 복원과 인증 종료 시 정리`)로 커밋했다. 그다음 요청된 Step 7만 진행했다. PLAN, SPEC 3.2절과 8.1절, Step 6 완료 기록 및 실제 목록, 상세와 인증 코드를 대조했고 설계 충돌은 없었다.
+
+제품 코드를 수정하지 않고 성능 통합 테스트와 실제 API 연결 브라우저 검증을 보강했다. `apps/api/test/admin-review-list-performance.integration.spec.ts`는 기존 API 통합 테스트와 같은 위치에서 격리 스키마, 실제 NestJS HTTP 및 PostgreSQL을 사용한다. 웹은 기존 `apps/web/test/admin-importance.live.mjs`에 전체 탐색 조건의 상세 복귀 및 새로고침 검증을 추가했다.
+
+### 5,000건 성능과 메모리 (T3-13)
+
+일회용 PostgreSQL 17.11에 원본 5,000건과 대기 5,000건을 준비했다. 중요, 일반과 경미 변경 및 신규를 각각 1,250건씩 만들고 변경 후보의 공개 기준본 3,750건은 실제 외래키와 내용 해시를 사용한다. 원문은 SPEC 분류표의 60개 필드와 긴 설명, 혜택, 신청 방법 및 제출 서류를 포함하며 JSON 크기는 12,245~12,251바이트(평균 12,251바이트)다. 원문 수집 API는 호출하지 않았다.
+
+Node v24.18.0, Linux x64, AMD Ryzen 5 3600과 실행 환경에 노출된 CPU 2개에서 각 정렬을 준비 호출 1회 후 순차 20회 측정했다. limit은 최대 100건으로 두고 인증, 실제 DB 조회, 중요도 계산, 정렬 및 JSON 수신까지 HTTP 왕복 시간을 측정했다. p95는 20개 시간을 오름차순으로 정렬한 19번째 값이다.
+
+| 정렬 | p95 | 최솟값~최댓값 | 요청당 SELECT | 판정 |
+| --- | --- | --- | --- | --- |
+| IMPORTANCE | 1,418ms | 823~1,617ms | 1회 | 2초 이내 통과 |
+| OLDEST | 1,593ms | 867~1,794ms | 1회 | 2초 이내 통과 |
+| NEWEST | 1,029ms | 781~1,101ms | 1회 | 2초 이내 통과 |
+
+모든 호출에서 total=5,000, totalPages=50과 100개 응답, 반복 조회의 동일한 행 순서 및 원문 스냅샷 미포함을 확인했다. SQL은 한 번의 전체 SELECT이고 DB 페이지 분리나 쓰기 잠금은 없다.
+
+메모리는 NestJS와 Jest가 공유하는 Node 프로세스 기준이며 DB와 브라우저는 제외한다. 측정 전/후 RSS는 439.0/648.9MiB, heapUsed는 203.8/280.7MiB다. 반복 호출 후 관측된 heapUsed 범위는 178.5~400.0MiB, OS가 기록한 프로세스 최대 RSS는 655.6MiB였다. 각 호출 후 rss, heapTotal, heapUsed, external과 arrayBuffers 및 원시 시간 표본을 보고서에 남겼다. 이 값은 테스트 실행기와 자료 준비를 포함하므로 운영 API 단독 메모리나 장기 누수 검증 결과로 해석하지 않는다. 기준을 충족해 조회 방식과 캐시 구조는 변경하지 않았다.
+
+### 실제 API와 브라우저 인수
+
+| 요구사항 | 검증 근거 |
+| --- | --- |
+| T3-07~08 | 실제 목록/상세의 분류 일치, 과거 스냅샷 유지, 검색 조합과 잘못된 query 및 인증 선검사 API 통과 |
+| T3-09~10 | 세 정렬의 시간/UUID 동률 순서, 뒤쪽 중요 후보의 전체 분류 및 필터 후 페이지 분리 통과 |
+| T3-11 | 0건과 초과 페이지, 처리 후 건수 감소 및 화면의 마지막 유효 페이지 단일 복구와 반복 복구 차단 통과 |
+| T3-12 | 검수 대기와 이력 및 누락의 20/50/100건, 이력 정렬과 누락 계약 유지 통과 |
+| T3-14 | 실제 검색어, CHANGED, NORMAL, NEWEST와 2페이지에서 상세 복귀 및 새로고침 후 동일 응답 확인. 복원한 조건으로 최초 GET 1회, 검색 초안 제외, 50건 변경 후 1페이지 및 재복원 통과 |
+| T3-15 | 손상된 저장값과 잘못된 타입/범위, 신규+중요도 정리 및 저장소 접근 실패 회귀 통과 |
+| 공통 인증과 좁은 화면 | 최초 보호, 재확인 중 같은 DOM/입력/저장값 유지, 오류/429와 실제 만료/401/로그아웃 구분, 키보드와 좁은 화면의 세로 표시 및 넘침 없음 통과 |
+
+격리 API와 별도 Next.js 프로덕션 빌드 및 실제 rewrites 프록시를 사용했다. 기존 여섯 브라우저 파일의 회귀 149개와 직접 API 연결 시나리오 6개, 총 155개가 통과했다. 상위의 회귀 실행 래퍼는 중복 집계하지 않았다. 정상 탐색, 분류, 상세 복원은 실제 API 응답으로 검증했고 통신 오류, 손상 응답과 초과 페이지 감소 주입 등은 기존 모의 응답 테스트로 별도 검증했다.
+
+### 실행과 정리
+
+- `npm run typecheck`: shared, API와 web 통과.
+- `npm run build --workspace apps/api`: 통과.
+- API의 `admin-review-list-performance.integration.spec.ts`, `admin-reviews.integration.spec.ts`, `policy-review-pending-list.integration.spec.ts`, `admin-missing-policies.integration.spec.ts`: **4개 suite, 121개 테스트 통과**.
+- 웹의 `node --test test/admin-importance.live.mjs`: **총 155개 시나리오 통과**, 검증용 Next.js 프로덕션 빌드 통과. 기존 Playwright 1.64.0과 Chromium 및 임시 시스템 라이브러리/한국어 글꼴 설정을 재사용했다.
+- 테스트 스키마 잔여 0개 확인 후 이번 일회용 PostgreSQL 컨테이너를 제거했다. 임시 Next.js 프로젝트와 서버, 합성 계정 파일도 정리했다.
+- `git diff --check` 통과. 실제 API, 웹과 DB는 모두 healthy로 유지한다. 화면과 제품 코드가 바뀌지 않아 기존 웹 빌드를 유지했고 실제 DB와 환경 파일은 수정하지 않았다.
+
+API 명령은 저장소 루트에서 `npm run test --workspace apps/api -- --runTestsByPath` 뒤에 위 네 테스트의 `test/` 상대 경로를 전달했다. 웹 명령은 `apps/web`에서 실행했다. 두 실행 모두 이번 일회용 DB의 DATABASE_URL과 자동 수집 비활성화를 주입했고 브라우저에는 기존 실행 경로와 라이브러리 경로를 전달했다.
+
+성능 표본과 장비/메모리 정보는 `/tmp/mvp3-step7-performance.json`, 로그는 같은 접두사의 `typecheck.log`, `api-build.log`, `api.log`, `browser.log`와 `existing-browser.log`에 남겼다. 격리 API 연결의 목록, 상세와 모바일 화면도 같은 접두사의 `list.png`, `detail.png`와 `mobile.png`로 보관했으며 모바일 화면을 직접 확인했다.
+
+API 계약, DB 스키마, Migration, 의존성과 SPEC 의미의 변경은 없다. PLAN과 이 SUMMARY만 완료 상태로 맞췄고 SPEC 및 SPEC_SUMMARY는 유지한다. 이번 검증 범위의 남은 오류는 없다. Step 8의 일괄 검수 입력과 결과 타입은 다음 요청 대상으로 남기고 진행하지 않았다. Step 7의 테스트와 문서 변경은 미커밋 상태다.
+
+핵심 코드 읽는 순서: `admin-review-list-performance.integration.spec.ts`의 자료 준비와 HTTP 측정 → `admin-importance.live.mjs` 마지막의 실제 조건 복원 → 기존 `policy-reviews-read.service.ts`의 전체 분류와 마지막 페이지 분리.
+
+추천 커밋: `test: 검수 목록 5000건 성능과 실제 탐색 흐름 인수`.
