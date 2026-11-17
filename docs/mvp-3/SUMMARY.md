@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-17, 상태: Step 1~8 완료, 별도 관리자 UX 개선
+수정일: 2026-11-17, 상태: Step 1~9 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -600,3 +600,39 @@ T3-18의 입력 계약 범위에서 0/1/100/101건, 동일 ID와 대소문자 �
 핵심 코드 읽는 순서: `admin.ts`의 일괄 요청과 결과 타입 → `admin.schema.ts`의 UUID 정규화와 중복 및 본문 검증 → `admin-batch-validation.spec.ts`의 경계와 오류 위치 검증.
 
 추천 커밋: `feat: 일괄 검수 요청과 결과 계약 및 입력 검증 추가`.
+
+
+## 20. Step 9 일괄 API의 본문 한도 (2026-11-17)
+
+사용자 요청으로 Step 8을 `c39eba6` (`feat: 일괄 검수 요청과 결과 계약 및 입력 검증 추가`)로 커밋하고 Step 9만 진행했다. PLAN과 SPEC 7.3절을 실제 공통 설정, 요청 보호와 오류 필터에 대조했고 설계 충돌은 없었다.
+
+### 구현
+
+- `apps/api/src/common/request-protection.ts`에 `isBatchReviewRequest`를 추가했다. 세 일괄 POST의 정확한 경로만 일치시키고 query는 분리한다. 실제 Express 라우터처럼 경로 대소문자와 단일 끝 슬래시를 허용한다.
+- `apps/api/src/main.ts`에서 해당 경로의 64KiB JSON 파서를 먼저 등록하고 기존 16KiB 파서를 뒤에 유지한다. 앞 파서가 읽기를 마친 본문은 기본 파서가 건너뛰므로 다시 작은 한도를 적용하지 않는다. 두 파서 모두 inflate=false와 실제 JSON 본문 존재 표시를 유지한다.
+- 기존 본문 파서가 Content-Length와 실제 수신 바이트를 검사하도록 그대로 사용했다. 별도 버퍼 수집이나 외부 패키지는 추가하지 않았다.
+- HTTP 통합 검증은 기존 요청 보호 테스트와 같은 API test 폴더의 `request-body-limits.spec.ts`에 배치했다. 운영 공통 설정과 실제 Express 라우터를 쓰는 DB 없는 테스트 컨트롤러에서 파서만 검증한다. Step 8 테스트 파일 끝의 불필요한 빈 줄 한 줄도 정리했다.
+
+### 검증과 반영
+
+| 명령 또는 확인 | 결과 |
+| --- | --- |
+| `npm run typecheck` | shared, API와 web 통과 |
+| `npm run test --workspace apps/api -- --runTestsByPath test/request-body-limits.spec.ts test/request-protection.spec.ts test/request-validation.spec.ts test/admin-auth.spec.ts test/admin-batch-validation.spec.ts` | 5개 suite, 161개 테스트 통과. 신규 본문 한도 27개와 기존 요청 보호, 입력 오류 및 인증 회귀 포함 |
+| Docker API 빌드 및 `up -d --no-deps --no-build --wait --wait-timeout 90 api` | 새 API 이미지 반영 통과. 웹과 DB의 전후 컨테이너 ID 동일, 세 서비스 healthy |
+| 반영된 실제 API | 세 일괄 경로의 20,000바이트 요청은 본문 파서를 통과해 미등록 경로의 404 반환, 65,537바이트는 413. 로그인과 공개 검색은 16,385바이트에서 413. health와 정상 공개 POST 검색은 200 |
+| `git diff --check` | 통과 |
+
+T3-26의 현재 범위에서 세 경로 각각 16KiB 초과, 정확히 64KiB 및 1바이트 초과를 검사했다. UTF-8 한글 본문으로 문자 수가 아닌 바이트 수를 확인했고, Content-Length 없는 실제 HTTP chunked 전송에서도 같은 경계를 검증했다. 기존 공개 검색, 로그인, 로그아웃과 개별 승인 경로는 16KiB를 유지한다.
+
+대문자 경로, 끝 슬래시와 query 조합이 정상 라우팅되는 것, 유사 접미사/하위 경로/이중 슬래시/인코딩한 리터럴 경로는 실제 라우터에서 404이고 16KiB 한도인 것을 확인했다. 같은 일괄 경로의 GET에도 기본 한도를 적용한다. gzip 거부, JSON 구문과 미디어 형식 오류, 빈 본문 표시 및 최대 길이 사유를 포함한 유효한 100건 거절 요청 수신도 통과했다.
+
+최초 sandbox 실행은 로컬 포트의 EPERM으로 실패해 성공 근거에서 제외하고, 같은 테스트를 로컬 HTTP 실행 권한으로 다시 수행해 위 결과를 얻었다. 실제 사이트 확인 스크립트는 공개 목록의 실제 POST 경로로 맞춘 최종 실행 결과를 기록했다. 실제 사이트에서는 검수 쓰기와 수집을 실행하지 않았다.
+
+로그는 `/tmp/mvp3-step9-` 접두사의 `typecheck.log`, `tests.log`, `build.log`, `up.log`와 `site-check.log`다. 웹/DB 보존 근거는 같은 접두사의 `preserve-before.txt`, `preserve-after.txt`다.
+
+일괄 API는 아직 미등록이며 이번 단계는 요청을 받을 본문 파서 준비만 완료했다. 실제 컨트롤러와 Origin/인증을 결합한 검증은 Step 12에 남긴다. DB, Migration, 의존성, 환경 파일 및 SPEC 의미 변경은 없고 PLAN과 SUMMARY를 완료 상태로 갱신했다. 화면 변경이 없어 웹은 재생성하지 않았다. Step 10은 진행하지 않았으며 이번 변경은 미커밋 상태다.
+
+핵심 코드 읽는 순서: `request-protection.ts`의 일괄 경로 판정 → `main.ts`의 파서 순서와 한도 → `request-body-limits.spec.ts`의 실제 HTTP 경계 및 라우터 검증.
+
+추천 커밋: `feat: 일괄 검수 요청 본문 한도를 64KiB로 적용`.

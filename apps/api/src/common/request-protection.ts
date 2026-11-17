@@ -1,5 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+/** 허용할 요청 경로 확인 (method: POST, url: /api/v1/admin/reviews/batch-(approve|reject|status)) */
+export function isBatchReviewRequest(req: Pick<IncomingMessage, 'method' | 'url'>): boolean {
+  const path = req.url?.split('?')[0] ?? '';
+  return req.method === 'POST' && /^\/api\/v1\/admin\/reviews\/batch-(approve|reject|status)\/?$/i.test(path);
+}
+
 /** API 프로세스가 접속 주소별로 기억하는 1분간의 요청 횟수. */
 interface RequestWindow { count: number; expiresAt: number }
 
