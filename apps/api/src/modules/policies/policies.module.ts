@@ -12,6 +12,7 @@ import { PolicyCollectionWriteService } from './services/collection/policy-colle
 import { PolicyReviewsReadService } from './services/reviews/policy-reviews-read.service';
 import { MissingPoliciesReadService } from './services/collection/missing-policies-read.service';
 import { PolicyReviewApprovalService } from './services/reviews/policy-review-approval.service';
+import { PolicyReviewsBatchService } from './services/reviews/policy-reviews-batch.service';
 import { PolicyReviewRejectionService } from './services/reviews/policy-review-rejection.service';
 
 /** 공개 정책 조회와 원본 저장에 필요한 저장소와 서비스를 등록하는 모듈 */
@@ -24,12 +25,14 @@ import { PolicyReviewRejectionService } from './services/reviews/policy-review-r
     PolicyReviewsWriteService, PolicyCollectionWriteService, PoliciesSearchService, PoliciesDetailService, PolicyReviewsReadService, MissingPoliciesReadService,
     PolicyReviewApprovalService,
     PolicyReviewRejectionService,
+    PolicyReviewsBatchService,
   ],
   exports: [
     PolicyRepository, SourcePolicyRepository, PolicyReviewRepository,
     PolicyReviewsWriteService, PolicyCollectionWriteService, PolicyReviewsReadService, MissingPoliciesReadService,
     PolicyReviewApprovalService,
     PolicyReviewRejectionService,
+    PolicyReviewsBatchService,
   ],
 })
 export class PoliciesModule {}

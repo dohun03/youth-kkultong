@@ -2,7 +2,7 @@
 
 > 저장 위치: `docs/mvp-3/PLAN.md`  
 > 기준: PRD v0.14, ARCHITECTURE v0.9, MVP3 SPEC v0.3
-> 작성일: 2026-11-08, 수정일: 2026-11-17, 상태: Step 1~10 완료, 별도 관리자 UX 개선
+> 작성일: 2026-11-08, 수정일: 2026-11-18, 상태: Step 1~11 완료, 별도 관리자 UX 개선
 
 이 문서는 작업 순서와 Step별 완료 조건을 관리한다. 기능, DB, API와 예외의 세부 기준은 [SPEC](SPEC.md), 공통 작업 규칙은 [AGENT_RULES](../AGENT_RULES.md)를 따른다.
 
@@ -166,8 +166,8 @@
 
 **설명:** 선택한 리뷰를 하나씩 처리하고 각 결과를 모아 돌려준다.
 
-- [ ] `PolicyReviewsBatchService`에서 기존 승인 또는 거절 서비스를 순서대로 호출하고 항목별 결과와 집계를 조립한다.
-- [ ] 공통 사유 저장, 부분 성공, 오류 이후 다음 후보 처리와 결과 순서를 검증한다.
+- [x] `PolicyReviewsBatchService`에서 기존 승인 또는 거절 서비스를 순서대로 호출하고 항목별 결과와 집계를 조립한다.
+- [x] 공통 사유 저장, 부분 성공, 오류 이후 다음 후보 처리와 결과 순서를 검증한다.
 
 **주요 위치:** `policies/services/reviews/policy-reviews-batch.service.ts`, `policies.module.ts`.
 **완료 조건:** 한 후보의 실패가 이미 성공한 후보를 취소하지 않고 집계 합계가 요청 건수와 일치한다.

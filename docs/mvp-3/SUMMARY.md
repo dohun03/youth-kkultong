@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-18, 상태: Step 1~10 완료, 별도 관리자 UX 개선
+수정일: 2026-11-18, 상태: Step 1~11 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -703,3 +703,40 @@ API 계약, DB 스키마, Migration, 의존성, 환경 파일과 SPEC 의미의 
 검증은 위 Step 10과 같은 7개 suite를 일회용 PostgreSQL 17.11에서 재실행해 **204개 모두 통과**했다. `npm run typecheck`, Docker API 빌드와 `git diff --check`도 통과했다. API만 새 이미지로 반영하고 health, 공개 검색과 웹 `/policies`의 200 응답을 확인했으며, 웹과 DB의 컨테이너 ID 및 healthy 상태는 보존했다. 테스트 스키마 잔여 0개 확인 후 일회용 DB를 제거했다. 로그는 `/tmp/mvp3-step10-refactor-` 접두사의 `typecheck.log`, `tests.log`, `build.log`, `up.log`와 `site.log`다.
 
 HTTP 계약, DB 스키마, 의존성과 SPEC 의미의 변경은 없다. 다음 Step은 진행하지 않았으며 Step 10과 이번 리팩토링 변경은 미커밋 상태다. 첫 저장 전 표시 함수 호출과 드라이버 내부 폐기 기능에 의존하는 기존 특성은 유지한다.
+
+
+## 22. Step 11 후보별 일괄 처리 서비스 (2026-11-18)
+
+사용자 요청으로 Step 10과 가독성 리팩토링을 `aca1d3c` (`feat: 일괄 검수 실행 제한과 반영 여부 판정 추가`)로 커밋하고 Step 11만 진행했다. 사용자 설명 주석을 보존했으며 커밋 검사에서 발견한 줄 끝 공백 한 곳을 정리했다. PLAN, SPEC 4.1~4.2절과 기존 공용 계약 및 Step 10 실행 오류 타입을 대조했고 충돌은 없었다.
+
+### 구현
+
+- `policies/services/reviews/policy-reviews-batch.service.ts`에 `PolicyReviewsBatchService`를 추가하고 PoliciesModule의 providers와 exports에 등록했다. 다른 모듈 책임이나 의존 패키지를 추가하지 않았다.
+- `approve`와 `reject`가 기존 승인 또는 거절 공개 메서드를 `{ batch: true }`로 호출한다. 두 해시와 인증된 처리자, 거절의 공통 사유를 전달하고 기존 서비스가 잠금, 조건 검사, 저장과 트랜잭션을 담당한다.
+- 공통 `run`의 `for...of` 안에서 각 호출을 await한다. 앞 후보의 확정과 연결 정리가 끝나야 다음 후보를 시작하며 각 결과를 같은 순서로 추가한다. 한 후보의 오류는 해당 항목에 담고 나머지 후보를 계속 처리한다. 전체를 묶는 트랜잭션이나 병렬 처리는 추가하지 않았다.
+- 성공은 기존 `ReviewActionResponse`를 담는다. 실패 변환은 먼저 내부 `commitOutcome`을 확인한다. UNKNOWN은 원인이 HTTP 오류여도 `REVIEW_OUTCOME_UNKNOWN`으로 유지하고, 미반영이 확인되면 허용된 기존 409 세 코드, `REVIEW_NOT_FOUND`, 입력 오류와 일반 내부 오류를 구분한다. 허용되지 않은 충돌 코드와 내부 원문은 내보내지 않는다.
+- 실행 정보 없이 발생한 예외는 반영 여부를 증명할 수 없어 UNKNOWN으로 보수적으로 분류한다. 오류 메시지는 고정 안내만 사용하고 SQL, 원본 예외와 거절 사유를 결과에 복사하지 않는다. 네 결과별 건수를 누적해 합계가 요청 건수와 일치하도록 조립한다.
+
+공용 입력 스키마는 Step 8의 계약을 유지하고 이 서비스는 검증된 요청을 받는다. 전체 입력 검증, 인증과 Origin 및 HTTP 경로 연결은 Step 12에서 담당한다. 현재 서비스 자체는 HTTP 연결 종료 신호에 의존하지 않는다.
+
+### 검증
+
+- `npm run typecheck`: shared, API와 web 통과.
+- `npm run test --workspace apps/api -- --runTestsByPath`에 아래 9개 파일을 전달해 **9개 suite, 240개 테스트 통과**. 일회용 PostgreSQL 17.11의 격리 스키마와 자동 수집 비활성화 설정을 사용했다.
+  - 신규 `test/policy-reviews-batch.spec.ts` 28개, `test/policy-reviews-batch.integration.spec.ts` 8개.
+  - 기존 `test/policy-review-transaction.spec.ts`, `test/policy-review-batch-execution.integration.spec.ts`, `test/policy-review-retry.integration.spec.ts`, `test/policy-review-approval.integration.spec.ts`, `test/policy-review-rejection.integration.spec.ts`, `test/policy-review-concurrency.integration.spec.ts`, `test/admin-review-actions.integration.spec.ts` 204개.
+- 신규 단위 테스트에서 100건의 순서와 합계, 앞 후보 완료 전 다음 호출 차단, 처리자와 두 해시 및 옵션, 혼합 결과와 전체 실패, 409 코드 허용 목록 및 원문 차단을 승인과 거절 모두 검증했다. UNKNOWN에 HTTP 원인이 있어도 불명 판정을 유지하며, 반영 근거 없는 예외도 UNKNOWN으로 처리하고 다음 후보를 실행한다.
+- 신규 실제 DB 테스트에서 공개 UUID와 조회수 보존, 공통 사유 trim 저장과 처리 이력, 동일 해시 재수집 시 후보 중복 방지를 확인했다. 정상, 이미 종료, 오래된 해시, 없는 후보와 저장 오류가 섞인 요청의 결과 순서와 부분 성공 및 롤백도 검증했다.
+- COMMIT은 실제 수행한 뒤 응답 오류를 주입했다. 해당 항목은 DB에 반영돼도 UNKNOWN으로 남고 다음 후보는 성공한다. 실제 다른 연결의 원본 잠금은 2초 제한으로 취소돼 FAILED가 되고 뒤 후보는 성공한다. 응답 무응답 및 늦은 응답 차단은 Step 10 테스트를 함께 재실행했다.
+
+로그는 `/tmp/mvp3-step11-` 접두사의 `typecheck.log`, `unit.log`, `tests.log`, `build.log`, `up.log`다. T3-19~21 및 T3-23~24의 서비스 범위를 검증했으며 실제 일괄 HTTP와 프록시 연결 종료 검증은 후속 단계에 남긴다.
+
+### 로컬 반영과 완료 상태
+
+`docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml build api`는 통과했다. 최초 API 실행은 DB 호스트 이름 조회에 실패했고, 기존 web과 db가 작업 전부터 종료 상태였음을 확인했다. 기존 DB와 웹을 같은 컨테이너로 다시 시작하고 API를 재실행한 최종 확인에서는 세 서비스 모두 healthy이며 health, 공개 검색과 웹 `/policies`가 200이었다. 웹과 DB의 컨테이너 ID 및 기존 데이터를 보존했고 실제 검수나 수집 요청을 실행하지 않았다. 전후 근거와 최종 응답은 같은 로그 접두사의 `preserve-before.txt`, `preserve-after.txt`, `site.log`에 남겼다.
+
+테스트 스키마 잔여 0개를 확인하고 일회용 DB를 제거했다. `git diff --check`도 통과했다. DB 스키마, Migration, HTTP 계약, 의존성과 환경 파일 및 SPEC 의미 변경은 없다. PLAN과 SUMMARY를 완료 상태로 갱신했다. 이번 범위의 남은 오류는 없으며 일괄 HTTP 및 상태 재조회 연결은 Step 12에 남긴다. Step 11 변경은 미커밋 상태다.
+
+핵심 코드 읽는 순서: `policy-reviews-batch.service.ts`의 approve/reject 진입점 → run의 순차 호출과 결과 집계 → failureResult의 안전한 오류 변환 → 기존 개별 승인/거절 서비스와 Step 10 실행 함수. 신규 단위 테스트에서 순서를, 통합 테스트에서 실제 DB 반영과 롤백을 확인할 수 있다.
+
+추천 커밋: `feat: 후보별 일괄 검수 처리와 결과 집계 추가`.
