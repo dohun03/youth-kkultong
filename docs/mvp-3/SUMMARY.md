@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-17, 상태: Step 1~9 완료, 별도 관리자 UX 개선
+수정일: 2026-11-18, 상태: Step 1~10 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -636,3 +636,70 @@ T3-26의 현재 범위에서 세 경로 각각 16KiB 초과, 정확히 64KiB 및
 핵심 코드 읽는 순서: `request-protection.ts`의 일괄 경로 판정 → `main.ts`의 파서 순서와 한도 → `request-body-limits.spec.ts`의 실제 HTTP 경계 및 라우터 검증.
 
 추천 커밋: `feat: 일괄 검수 요청 본문 한도를 64KiB로 적용`.
+
+
+## 21. Step 10 개별 검수 서비스의 실행 결과 구분 (2026-11-17)
+
+사용자 요청으로 Step 9를 `8df34b2` (`feat: 일괄 검수 요청 본문 한도를 64KiB로 적용`)로 커밋하고 Step 10만 진행했다. PLAN과 SPEC 4.2절, 6.6절을 기존 승인, 거절, Repository 잠금과 재시도 구현에 대조했고 설계 충돌은 없었다.
+
+### 구현
+
+- 기존 승인과 거절 공개 메서드의 마지막 인수에 선택적인 `{ batch: true }`를 추가했다. 이를 생략하는 개별 HTTP 요청은 기존 `READ COMMITTED` 트랜잭션과 HTTP 오류 및 재시도를 유지한다. 원본 → 후보 → 공개본 잠금과 두 해시 검사는 기존 Repository와 서비스 흐름을 그대로 사용한다.
+- 두 서비스가 함께 쓰는 실행 함수는 같은 `policies/services/reviews/`의 `policy-review-transaction.ts`에 배치했다. 일괄 옵션에서만 전용 QueryRunner를 사용하고 `SET LOCAL lock_timeout='2s'`, `statement_timeout='5s'`를 적용한다. 연결 확보는 5초, SQL과 COMMIT 응답은 호출당 10초, ROLLBACK과 연결 반환 및 폐기는 작업당 5초다.
+- `policies/types/policy-review-execution.types.ts`의 `ReviewExecutionError`는 실패 단계, `NOT_COMMITTED` 또는 `UNKNOWN`, 안전한 원인과 롤백 확인 여부를 전달한다. 기존 HTTP 예외와 DB 오류는 내부 cause에 보존해 후속 일괄 서비스가 허용한 코드만 선택할 수 있게 했다. 업무 쓰기 직전에 상태를 표시해 쓰기 전 실패와 쓰기 이후의 불확실성을 구분한다.
+- ROLLBACK을 확인한 실패는 미반영으로 처리한다. COMMIT 응답 유실 뒤 ROLLBACK 성공은 미반영의 증거로 삼지 않는다. DB가 반환한 `40P01` 또는 `40001`이고 롤백까지 확인한 경우에만 새 트랜잭션으로 한 번 재시도한다.
+- 시간 초과는 해당 실행의 후속 SQL과 COMMIT을 차단하고 소켓 종료와 풀에서 연결 제거를 시도한다. 늦게 확보한 연결도 폐기하며 늦은 성공 또는 실패는 확정된 결과를 바꾸지 않는다. 소켓 종료 시도 자체를 서버의 롤백 완료로 판정하지 않는다.
+- COMMIT 성공 뒤 연결 반환 실패나 무응답은 성공을 유지한다. 실행 시간 초과와 정리 오류는 단계 및 안전한 원인만 기록하고, 로거 실패와 무관하게 정리를 계속한다.
+
+연결 폐기는 현재 설치된 TypeORM 1.1.2의 `releasePostgresConnection(error)`와 pg 8.23.1의 `connection.stream.destroy()`를 좁은 내부 타입으로 사용한다. 오류를 전달한 풀 반환이 연결을 재사용하지 않고 QueryRunner 등록도 정리하는 실제 구현을 확인했다. 이 드라이버 내부 경로는 의존성 업그레이드 때 이번 연결 폐기 통합 테스트로 다시 확인해야 한다. 새 패키지나 모듈 의존성은 추가하지 않았다.
+
+### 검증과 반영
+
+| 명령 또는 확인 | 결과 |
+| --- | --- |
+| `npm run typecheck` | shared, API와 web 통과 |
+| 아래 API 테스트 명령 | 7개 suite, 204개 테스트 통과. 신규 가상 시계 13개와 실제 DB 30개, 기존 개별 검수 회귀 161개 |
+| Docker API 빌드 및 `up -d --no-deps --no-build --wait --wait-timeout 90 api` | 새 API 이미지 반영 통과. 기존 웹과 DB의 전후 컨테이너 ID 동일, 모두 healthy |
+| 반영된 실제 사이트 | API health, 공개 POST 검색과 웹 `/policies` 모두 200 |
+| `git diff --check` | 통과 |
+
+```sh
+npm run test --workspace apps/api -- --runTestsByPath \
+  test/policy-review-transaction.spec.ts \
+  test/policy-review-batch-execution.integration.spec.ts \
+  test/policy-review-retry.integration.spec.ts \
+  test/policy-review-approval.integration.spec.ts \
+  test/policy-review-rejection.integration.spec.ts \
+  test/policy-review-concurrency.integration.spec.ts \
+  test/admin-review-actions.integration.spec.ts
+```
+
+위 명령은 자동 수집을 비활성화하고, 실제 DB와 분리한 일회용 PostgreSQL 17.11 및 테스트 스키마에 연결해 실행했다. Docker 명령에는 `docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml`을 사용했다.
+
+- 가상 시계 테스트는 풀 확보 5초, SQL과 COMMIT 10초, ROLLBACK과 반환 및 폐기 5초의 경계를 검증했다. 늦은 연결 확보, 늦은 SQL 성공과 실패, COMMIT 성공 응답, 로거 오류와 반환 무응답에도 후속 실행과 결과 변경이 없는지 확인했다. 롤백을 확인하지 못한 교착 및 직렬화 실패는 재시도하지 않는다.
+- 실제 DB 테스트는 승인과 거절 모두 SQL 설정의 적용과 종료 후 복원, 1회 재시도, 롤백 후 공개본과 PENDING 보존, 원본 잠금 경합 2초 취소와 긴 SQL의 5초 취소를 확인했다. `40P01`과 `40001`은 DB에서 해당 SQLSTATE를 발생시켜 검증했고, 실제 경쟁 회귀도 함께 실행했다.
+- 실제 저장 후 응답만 지연시키는 테스트에서는 쓰기 이후 SQL과 COMMIT을 각각 10초 동안 보류했다. 결과는 UNKNOWN이며 늦은 응답으로 추가 SQL이나 COMMIT이 발생하지 않고 새 연결의 backend PID가 달라진다. 별도 연결에서 쓰기 중단 사례의 공개본 및 PENDING 보존, COMMIT 완료 사례의 최종 승인 또는 거절 상태를 각각 확인했다. 이는 실제 저장과 드라이버 응답 지연 주입의 결합 검증이며 네트워크 프록시 장애 검증은 아니다.
+- 확정 후 반환 실패는 SUCCESS를 유지하고 해당 연결을 재사용하지 않는다. 기존 개별 HTTP 오류, UUID와 최신 조회수, 원자적 저장, 충돌과 잠금 순서 및 재시도 회귀도 통과했다.
+
+테스트 스키마 잔여 0개 확인 후 일회용 DB 컨테이너를 제거했다. 로그는 `/tmp/mvp3-step10-` 접두사의 `typecheck.log`, `tests.log`, `build.log`, `up.log`와 `site-check.log`다. 웹과 DB 보존 근거는 같은 접두사의 `preserve-before.txt`, `preserve-after.txt`다. 실제 정책 데이터에 검수나 수집을 실행하지 않았다.
+
+API 계약, DB 스키마, Migration, 의존성, 환경 파일과 SPEC 의미의 변경은 없다. PLAN과 SUMMARY를 완료 상태로 갱신했으며 화면 변경이 없어 웹은 재생성하지 않았다. 이번 단계의 남은 오류는 없다. Step 11의 후보별 일괄 처리와 안전한 결과 변환, Step 12의 HTTP 연결 및 후속 프록시 검증은 해당 단계에 남긴다. Step 10 변경은 미커밋 상태다.
+
+핵심 코드 읽는 순서: `policy-review-execution.types.ts`의 실행 옵션과 오류 정보 → 기존 승인과 거절 서비스의 선택 인수 및 쓰기 시작 표시 → `policy-review-transaction.ts`의 대기 상한과 반영 판정 → 두 신규 테스트의 응답 지연 및 실제 DB 검증.
+
+추천 커밋: `feat: 일괄 검수 실행 제한과 반영 여부 판정 추가`.
+
+### Step 10 가독성 리팩토링 (2026-11-18)
+
+사용자의 코드 검토 후 요청에 따라 일반 함수 구조를 유지하며 실행 흐름의 표현을 정리했다.
+
+- 콜백의 위치 인수 `(manager, beforeWrite)`를 `ReviewTransactionContext` 타입의 `{ manager, markWriteStarted }` 객체로 바꿨다. 실행 함수가 제공하는 값과 업무 함수가 받는 값의 이름을 맞췄으며 첫 저장 직전에 표시 함수를 호출하는 계약을 타입 주석에 기록했다. 기존 오류 타입에 사용자가 추가한 설명은 보존했다.
+- 일괄 실행 안에서 `markWriteStarted`를 이름 있는 함수로 정의한 뒤 업무 콜백에 전달한다. 이 함수는 DB 저장 자체를 수행하지 않고 쓰기 시작과 WRITE 단계를 기록한다. 일반 개별 검수에는 기존과 같이 같은 트랜잭션의 manager와 아무 동작도 하지 않는 표시 함수를 전달한다.
+- 미반영 판정을 쓰기 전 실패, COMMIT 전 실패와 롤백 확인, DB가 취소를 확정한 충돌과 롤백 확인의 세 분기로 풀었다. 나머지는 UNKNOWN을 유지한다. 일반/일괄 선택과 재시도 검사도 순서대로 읽을 수 있게 분리했다.
+- 두 곳의 충돌 코드 검사를 `isRetryableConflict`로 통일하고 연결 확보, SQL 응답과 정리의 대기 시간을 역할별 상수로 정리했다. 전용 QueryRunner의 query를 감싸는 범위와 드라이버 내부 연결 제거 기능을 주석으로 설명했다.
+
+핵심 읽는 순서: 승인 서비스의 `approve`가 작업 함수를 전달 → `runReviewTransaction`이 일반/일괄 실행 선택 → 일괄이면 `runBatchReviewOnce`가 연결과 트랜잭션 및 시간제한 준비 → `work({ manager, markWriteStarted })`가 승인 작업 실행 → 업무 함수가 조회와 검사 후 `markWriteStarted()` 및 저장 실행 → COMMIT 확인 → 연결 정리. 오류는 롤백 또는 연결 폐기 후 내부 오류로 전달하고, 바깥 함수가 허용된 충돌만 한 번 재시도한다.
+
+검증은 위 Step 10과 같은 7개 suite를 일회용 PostgreSQL 17.11에서 재실행해 **204개 모두 통과**했다. `npm run typecheck`, Docker API 빌드와 `git diff --check`도 통과했다. API만 새 이미지로 반영하고 health, 공개 검색과 웹 `/policies`의 200 응답을 확인했으며, 웹과 DB의 컨테이너 ID 및 healthy 상태는 보존했다. 테스트 스키마 잔여 0개 확인 후 일회용 DB를 제거했다. 로그는 `/tmp/mvp3-step10-refactor-` 접두사의 `typecheck.log`, `tests.log`, `build.log`, `up.log`와 `site.log`다.
+
+HTTP 계약, DB 스키마, 의존성과 SPEC 의미의 변경은 없다. 다음 Step은 진행하지 않았으며 Step 10과 이번 리팩토링 변경은 미커밋 상태다. 첫 저장 전 표시 함수 호출과 드라이버 내부 폐기 기능에 의존하는 기존 특성은 유지한다.
