@@ -91,7 +91,7 @@ export function ReviewActions({ detail, onProcessing, onRefresh }: {
     <p className="admin-description" id="review-actions-notice">승인하면 검수한 변경본이 공개됩니다. 거절하면 현재 공개본을 유지합니다.</p>
     <div><button ref={approveButton} type="button" className="admin-search-button" disabled={!detail.canReview || submitting}
       aria-describedby="review-actions-notice" onClick={() => { setAction('approve'); setError(''); }}>승인</button>
-      <button ref={rejectButton} type="button" className="admin-secondary" disabled={!detail.canReview || submitting}
+      <button ref={rejectButton} type="button" className="admin-secondary admin-batch-reject" disabled={!detail.canReview || submitting}
         aria-describedby="review-actions-notice" onClick={() => { setAction('reject'); setError(''); }}>거절</button></div>
     {action && <form className="review-action-form" aria-label={action === 'approve' ? '승인 확인' : '거절 확인'}
       onKeyDown={(event) => {
@@ -106,7 +106,7 @@ export function ReviewActions({ detail, onProcessing, onRefresh }: {
             aria-invalid={Boolean(error)} onChange={(event) => { setReason(event.target.value); setError(''); }} />
           <p id="review-reason-count">앞뒤 공백 제외 {reason.trim().length.toLocaleString('ko-KR')} / 1,000자</p></>}
         {error && <p id="review-action-error" role="alert">{error}</p>}
-        <div><button ref={confirmButton} type="submit" className="admin-search-button">{action === 'approve' ? '승인 확정' : '거절 확정'}</button>
+        <div><button ref={confirmButton} type="submit" className={`admin-search-button${action === 'reject' ? ' admin-batch-reject' : ''}`}>{action === 'approve' ? '승인 확정' : '거절 확정'}</button>
           <button type="button" className="admin-secondary" onClick={() => { setAction(null); setError(''); }}>취소</button></div>
       </fieldset>
     </form>}

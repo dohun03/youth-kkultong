@@ -217,6 +217,47 @@ body:has(.admin-page) .header-content { min-height: 64px; width: min(100% - 40px
 .admin-review-selection input, .admin-review-select input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
 .admin-review-selection input:focus-visible, .admin-review-select input:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
 .admin-review-select-all:has(input:disabled) { color: var(--muted); cursor: default; }
+/* 모달은 브라우저의 최상위 레이어에 배치하고 좁은 화면에서도 내부 스크롤로 조작 */
+.admin-batch-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-review-selection > .admin-batch-buttons { margin-left: auto; }
+.admin-review-selection > .admin-batch-buttons button { padding: 4px 12px; }
+.admin-batch-buttons button:disabled { opacity: .5; cursor: default; }
+.admin-batch-dialog { width: min(540px, calc(100% - 32px)); max-height: calc(100dvh - 48px); padding: 24px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--surface); overflow-y: auto; font-size: 14px; }
+.admin-batch-dialog::backdrop { background: #0f172a80; }
+.admin-batch-dialog h3 { margin: 0 0 16px; font-size: 19px; }
+.admin-batch-dialog fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.admin-batch-dialog label { display: block; margin: 16px 0 8px; font-weight: 650; }
+.admin-batch-dialog textarea { width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: 4px; color: var(--text); background: var(--surface); font: inherit; resize: vertical; }
+.admin-batch-dialog textarea:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.admin-batch-dialog .admin-batch-buttons { margin-top: 20px; }
+.admin-batch-result { flex-basis: 100%; min-width: 0; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 4px; background: #f8fafc; font-size: 13px; overflow-wrap: anywhere; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.admin-batch-result > p { flex: 1; min-width: 180px; margin: 0; }
+.admin-batch-result-dialog { width: min(680px, calc(100% - 32px)); overflow-wrap: anywhere; }
+.admin-batch-result-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.admin-batch-result-heading h3 { margin: 0; }
+/* 상태 이름과 건수를 함께 표시해 색상을 구분하기 어려운 경우에도 결과를 식별 */
+.admin-batch-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-weight: 500; }
+.admin-batch-action-label { color: #334155; font-weight: 700; margin-right: 4px; }
+.admin-batch-total { color: #475569; padding-right: 6px; }
+.admin-batch-count { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; }
+.admin-batch-count strong { font-weight: 750; }
+.admin-batch-count.is-success { color: #047857; background: #ecfdf5; }
+.admin-batch-count.is-conflict { color: #6b21a8; background: #f3e8ff; }
+.admin-batch-count.is-failed { color: #991b1b; background: #fef2f2; }
+.admin-batch-count.is-unknown { color: #92400e; background: #fffbeb; }
+.admin-batch-reject, .admin-batch-reject:hover { color: #fff; background: #b91c1c; border-color: #b91c1c; }
+.admin-batch-reject:hover:not(:disabled) { background: #991b1b; border-color: #991b1b; }
+.admin-batch-view { color: #fff; background: #4338ca; border-color: #4338ca; }
+.admin-batch-view:hover { background: #3730a3; border-color: #3730a3; }
+.admin-batch-view:disabled { opacity: .5; cursor: default; }
+.admin-batch-result-list { padding: 0; margin: 16px 0 0; list-style: none; }
+.admin-batch-result-list li { padding: 12px 0; border-top: 1px solid var(--border); }
+.admin-batch-result-list li > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.admin-batch-result-list p { margin: 8px 0; }
+.admin-batch-result-list .is-success { color: #047857; background: #ecfdf5; }
+.admin-batch-result-list .is-conflict { color: #6b21a8; background: #f3e8ff; }
+.admin-batch-result-list .is-unknown { color: #92400e; background: #fffbeb; }
+.admin-batch-result-list .is-failed { color: #991b1b; background: #fef2f2; }
 /* ID와 시각 및 배지는 정해진 폭을 확보하고 제목과 사유가 남은 공간을 나눠 사용 */
 .admin-history-table { min-width: 0; }
 .admin-history-table thead th:nth-child(1) { width: 82px; }

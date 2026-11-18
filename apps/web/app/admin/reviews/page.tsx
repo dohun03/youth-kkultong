@@ -3,13 +3,14 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import Link from 'next/link';
-import { adminReviewIdSchema } from '@youth-kkultong/shared';
+import { adminReviewIdSchema, reviewActionSchema } from '@youth-kkultong/shared';
 import type { ReviewImportance, ReviewKind, ReviewListResponse, ReviewSort } from '@youth-kkultong/shared';
 import { useAdminSession } from '../admin-session';
 import { AdminListActions, AdminListIcon } from '../admin-list-actions';
 import { defaultReviewQuery, restoreReviewQuery, saveReviewQuery } from './review-list-session';
 import type { ReviewQuery } from './review-list-session';
 import { isReviewClassification, ReviewImportanceBadge } from './review-classification';
+import { ReviewBatchActions } from './review-batch-actions';
 
 /** 조회 대기와 실패 및 정상 결과를 구분해 통신 실패를 빈 목록으로 표시하지 않음 */
 type ListState = { status: 'loading' } | { status: 'error'; message: string }
@@ -39,6 +40,7 @@ function isReviewList(value: unknown, query: ReviewQuery): value is ReviewListRe
     && Number.isSafeInteger(pagination.totalPages) && pagination.totalPages >= 0
     && pagination.totalPages === Math.ceil(pagination.total / query.limit)
     && result.items.every((item) => item && adminReviewIdSchema.safeParse(item.id).success
+      && reviewActionSchema.safeParse({ contentHash: item.contentHash, baseContentHash: item.baseContentHash }).success
       && item.status === 'PENDING' && ['NEW', 'CHANGED'].includes(item.kind)
       && isReviewClassification(item)
       && typeof item.title === 'string' && typeof item.externalId === 'string'
@@ -218,6 +220,14 @@ export default function ReviewsPage() {
         현재 페이지 전체 선택
       </label>
       <p role="status" aria-atomic="true">선택 <strong>{selectedCount.toLocaleString('ko-KR')}건</strong></p>
+      <ReviewBatchActions selectedItems={response?.items.filter((item) => selectedIds.includes(item.id)) ?? []}
+        onComplete={() => {
+          // 결과 요약의 초점을 유지하며 최신 대기 목록과 선택만 갱신
+          setSelectedIds([]);
+          recoveringPage.current = false;
+          focusAfterLoad.current = false;
+          setAttempt((value) => value + 1);
+        }} />
     </div>
     <div className="admin-review-results" aria-busy={state.status === 'loading'}>
       {state.status === 'loading' && <p role="status" className="admin-list-state">검수 대기 목록을 불러오고 있습니다.</p>}

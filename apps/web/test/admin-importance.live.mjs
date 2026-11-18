@@ -167,7 +167,8 @@ async function listAfter(page, action) {
   return value;
 }
 
-test('기존 목록, 상세와 접근성 브라우저 회귀도 새 계약으로 통과한다', async () => {
+/** 격리 서버의 합성 계정으로 지정한 브라우저 파일을 실행하고 개별 결과를 보관 */
+async function runBrowserTests(files, logPath) {
   const directory = await mkdtemp(join(tmpdir(), 'mvp3-step5-credentials-'));
   try {
     const file = join(directory, 'synthetic.txt');
@@ -176,18 +177,24 @@ test('기존 목록, 상세와 접근성 브라우저 회귀도 새 계약으로
     const existingEnv = { ...process.env, WEB_TEST_URL: origin, ADMIN_TEST_CREDENTIALS_FILE: file };
     // 부모 테스트의 표시를 넘기면 Node가 재귀 실행으로 판단하므로 독립 실행 환경으로 분리
     delete existingEnv.NODE_TEST_CONTEXT;
-    const check = spawn(process.execPath, ['--test', '--test-reporter=spec', '--test-concurrency=1', 'test/admin-reviews.browser.mjs',
-      'test/admin-review-detail.browser.mjs', 'test/admin-accessibility.browser.mjs', 'test/admin-history.browser.mjs', 'test/admin-missing.browser.mjs', 'test/admin-auth.browser.mjs'], {
+    const check = spawn(process.execPath, ['--test', '--test-reporter=spec', '--test-concurrency=1', ...files], {
       env: existingEnv, stdio: ['ignore', 'pipe', 'pipe'],
     });
     regressionChild = check;
-    check.stdout.on('data', (chunk) => output.push(chunk)); check.stderr.on('data', (chunk) => output.push(chunk));
+    check.stdout.on('data', (chunk) => { output.push(chunk); process.stdout.write(chunk); });
+    check.stderr.on('data', (chunk) => { output.push(chunk); process.stderr.write(chunk); });
     const code = await new Promise((resolve, reject) => { check.once('error', reject); check.once('close', resolve); });
     const report = Buffer.concat(output).toString('utf8');
-    await writeFile('/tmp/mvp3-step5-existing-browser.log', report);
+    await writeFile(logPath, report);
     assert.ok(Number(/ℹ tests (\d+)/.exec(report)?.[1]) > 0, '기존 회귀 테스트가 실제 실행되어야 합니다.');
-    assert.equal(code, 0, '기존 화면 회귀 실패: /tmp/mvp3-step5-existing-browser.log 확인');
+    assert.equal(code, 0, `브라우저 회귀 실패: ${logPath} 확인`);
   } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+test('기존 목록, 상세와 접근성 브라우저 회귀도 새 계약으로 통과한다', async () => {
+  await runBrowserTests(['test/admin-reviews.browser.mjs', 'test/admin-review-detail.browser.mjs',
+    'test/admin-accessibility.browser.mjs', 'test/admin-history.browser.mjs', 'test/admin-missing.browser.mjs', 'test/admin-auth.browser.mjs'],
+  '/tmp/mvp3-step5-existing-browser.log');
 }, { timeout: 600000 });
 
 test('실제 API의 105건을 중요도, 유형, 세 정렬과 20/50/100건 조건으로 탐색한다', async () => {
@@ -349,5 +356,88 @@ test('실제 API 목록의 현재 페이지 선택을 표시하고 재조회 및
     await all.check();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({ path: '/tmp/mvp3-step13-live-mobile.png', fullPage: true });
+  });
+});
+
+test('Step 14 확인 모달과 결과 및 기존 선택 브라우저 회귀를 격리 서버에서 검증한다', async () => {
+  await runBrowserTests(['test/admin-batch-reviews.browser.mjs', 'test/admin-reviews.browser.mjs'], '/tmp/mvp3-step14-browser.log');
+}, { timeout: 600000 });
+
+test('Step 14 실제 일괄 승인에서 성공, 다른 요청의 처리 충돌과 없는 후보를 구분하고 결과를 유지한다', async () => {
+  const targets = [];
+  for (const index of [2001, 2002, 2003, 2004]) targets.push(await prepare('NEW', index));
+  await withPage(async (page, context) => {
+    await listAfter(page, () => page.goto(`${origin}/admin/reviews`));
+    await page.getByLabel('정책 제목', { exact: true }).fill('대기 검증 NEW 200');
+    const snapshot = await listAfter(page, () => page.getByRole('button', { name: '검색', exact: true }).click());
+    assert.equal(snapshot.items.length, 4);
+    // 화면이 읽은 뒤 별도 실제 요청이 먼저 한 후보를 확정하고, 다른 후보는 격리 DB에서 삭제
+    const previous = snapshot.items[0];
+    const earlier = await context.request.post(`${origin}/api/v1/admin/reviews/batch-approve`, {
+      headers: { Origin: origin }, data: { items: [{ id: previous.id, contentHash: previous.contentHash, baseContentHash: previous.baseContentHash }] },
+    });
+    assert.equal(earlier.status(), 200);
+    assert.equal((await earlier.json()).items[0].outcome, 'SUCCESS');
+    await connection.getRepository(PolicyReview).delete(snapshot.items[1].id);
+    await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
+    await page.getByRole('button', { name: '선택 승인', exact: true }).click();
+    const response = page.waitForResponse('**/api/v1/admin/reviews/batch-approve');
+    await page.getByRole('button', { name: '승인 확정', exact: true }).click();
+    const http = await response;
+    assert.equal(http.status(), 200);
+    const value = await http.json();
+    assert.deepEqual(value.summary, { total: 4, success: 2, conflict: 1, failed: 1, unknown: 0 });
+    assert.deepEqual(value.items.map((item) => item.outcome), ['CONFLICT', 'FAILED', 'SUCCESS', 'SUCCESS']);
+    await page.getByRole('heading', { name: '검색 조건에 맞는 검수 대기 정책이 없습니다.', exact: true }).waitFor();
+    assert.equal(await page.locator('.admin-batch-result-list').count(), 0);
+    await page.getByRole('button', { name: '결과 보기', exact: true }).click();
+    await page.locator('.admin-batch-result-list li').last().waitFor();
+    assert.deepEqual(await page.locator('.admin-batch-result-list strong').allTextContents(), snapshot.items.map((item) => item.title));
+    for (const item of value.items.filter((item) => item.outcome === 'SUCCESS')) {
+      const saved = await connection.getRepository(PolicyReview).findOneByOrFail({ id: item.id });
+      assert.equal(saved.status, 'APPROVED');
+      assert.equal(saved.reviewedBy, username);
+      const published = await connection.getRepository(Policy).findOneByOrFail({ id: item.result.policyId });
+      assert.equal(published.contentHash, saved.contentHash);
+      assert.equal(published.viewCount, 10);
+    }
+    await page.getByRole('button', { name: '닫기', exact: true }).click();
+    await listAfter(page, () => page.getByRole('button', { name: '새로고침', exact: true }).click());
+    await page.getByRole('button', { name: '결과 보기', exact: true }).click();
+    assert.equal(await page.locator('.admin-batch-result-list li').count(), 4);
+    await page.screenshot({ path: '/tmp/mvp3-step14-live-approve.png', fullPage: true });
+  });
+});
+
+test('Step 14 실제 일괄 거절은 trim한 공통 사유를 저장하고 기존 공개 UUID와 내용을 유지한다', async () => {
+  const targets = [await prepare('HIGH', 3001), await prepare('HIGH', 3002)];
+  const beforePolicies = await connection.getRepository(Policy).findBy(targets.map(({ title }) => ({ title })));
+  assert.equal(beforePolicies.length, 2);
+  await withPage(async (page) => {
+    await listAfter(page, () => page.goto(`${origin}/admin/reviews`));
+    await page.getByLabel('정책 제목', { exact: true }).fill('대기 검증 HIGH 300');
+    const snapshot = await listAfter(page, () => page.getByRole('button', { name: '검색', exact: true }).click());
+    assert.equal(snapshot.items.length, 2);
+    await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
+    await page.getByRole('button', { name: '선택 거절', exact: true }).click();
+    await page.getByLabel('공통 거절 사유', { exact: false }).fill('  일괄 거절 검증 사유  ');
+    const response = page.waitForResponse('**/api/v1/admin/reviews/batch-reject');
+    await page.getByRole('button', { name: '거절 확정', exact: true }).click();
+    const http = await response;
+    assert.equal(http.status(), 200);
+    assert.deepEqual((await http.json()).summary, { total: 2, success: 2, conflict: 0, failed: 0, unknown: 0 });
+    await page.getByRole('heading', { name: '일괄 거절 결과', exact: true }).waitFor();
+    for (const { id } of targets) {
+      const saved = await connection.getRepository(PolicyReview).findOneByOrFail({ id });
+      assert.equal(saved.status, 'REJECTED');
+      assert.equal(saved.rejectionReason, '일괄 거절 검증 사유');
+      assert.equal(saved.reviewedBy, username);
+    }
+    const afterPolicies = await connection.getRepository(Policy).findBy(beforePolicies.map(({ id }) => ({ id })));
+    assert.deepEqual(afterPolicies, beforePolicies);
+    await page.getByRole('button', { name: '결과 보기', exact: true }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: '/tmp/mvp3-step14-live-reject-mobile.png', fullPage: true });
   });
 });

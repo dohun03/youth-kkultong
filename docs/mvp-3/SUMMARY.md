@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-18, 상태: Step 1~13 완료, 별도 관리자 UX 개선
+수정일: 2026-11-19, 상태: Step 1~14 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -835,3 +835,99 @@ API 계약, DB, Migration, 의존성, 환경 파일과 SPEC 의미의 변경은 
 핵심 코드 읽는 순서: `reviews/page.tsx`의 selectedIds와 조회 시작 시 초기화 → 선택 건수 및 전체/일부 선택 계산 → 전체 선택과 행 체크박스 → 상세 링크의 선택 해제 → `admin.css`의 선택 열과 모바일 배치. 검증은 기존 목록 브라우저 테스트 마지막의 선택 시나리오와 실제 API 연결 시나리오를 참고한다.
 
 추천 커밋: `feat: 검수 목록의 현재 페이지 체크박스 선택 추가`.
+
+
+## 25. Step 14 승인과 거절 확인 및 결과 화면 (2026-11-18)
+
+AGENT_RULES, PLAN Step 14, SPEC 4장, 7.3절과 8장의 공통 인증 및 8.2절, Step 13 완료 기록을 기존 목록, 인증과 일괄 API에 대조했다. 선행 기능은 구현돼 있었고 설계 충돌은 없었다. Step 14만 진행했으며 Git 커밋은 실행하지 않았다.
+
+### 구현과 파일 배치
+
+- 웹 `reviews/review-batch-actions.tsx`에 확인 모달, 제출과 마지막 결과 패널을 함께 배치했다. 검수 목록 소유의 컴포넌트이며 목록 조회와 탐색 상태는 기존 `page.tsx`에서 유지한다. 선택 승인과 선택 거절 버튼은 선택 건수와 같은 줄에 배치하고 좁은 화면에서는 줄바꿈한다. 버튼 여백을 조정해 기존 표의 시작 위치와 일정한 행 높이를 유지했다.
+- 모달을 열 때 선택한 후보의 ID, 제목과 두 해시를 복사한다. 승인은 선택 건수와 공개 반영 영향을 안내하고, 거절은 공통 사유와 SPEC의 동일 해시 재수집 안내를 표시한다. 공용 Zod 스키마로 사유의 trim 후 1~1000자 및 전체 항목을 검증하고, 제목은 본문에서 제외한다. 목록 응답의 두 해시도 확인해 손상된 응답은 목록 오류로 표시한다.
+- 기본 `dialog.showModal()`로 배경 접근을 막고, 열릴 때 승인 확정 또는 거절 사유로 초점을 이동한다. Tab과 Shift+Tab은 모달 안에서 순환한다. 취소와 Escape는 실행 버튼으로 초점을 반환한다. 제출 시 동기 ref로 연속 제출을 차단하고 폼과 취소를 잠그며 Escape도 막는다. 진행 중에는 대상 건수와 처리 안내를 제공한다.
+- 기존 `batch-approve`와 `batch-reject`에 확인한 대상을 한 번 전송한다. 브라우저 대기는 30초이며 프록시 설정은 유지한다. 정상 응답은 요청 순서, 항목 수, 성공 상태와 집계 합계를 검증한다. 네 결과를 성공, 충돌, 실패와 확인 필요로 표시하고 후보별 제목, 안전한 코드별 안내와 상세 링크를 제공한다. 서버 오류 메시지 원문을 화면에 복사하지 않는다.
+- 결과 패널을 목록 조회 상태와 분리해 목록 갱신, 필터 변경과 목록 오류에도 유지한다. 완료 후 선택만 비우고 현재 조건의 목록을 다시 읽으며 결과 제목으로 초점을 연결한다. 다음 실행은 갱신된 현재 목록에서 다시 선택하고 확인해야 한다. 사유와 결과 및 선택은 sessionStorage에 저장하지 않는다.
+- 전체 4xx 거부는 모달 오류로 표시하고 429에서는 Retry-After 동안 확정을 막는다. 401이면 기존 공통 인증으로 보호 화면을 제거한다. 연결 오류, 5xx, 시간 초과나 손상된 결과는 미반영 실패로 단정하지 않고 확인 필요로 보존한다. POST를 자동 반복하지 않으며 상태 재조회 연결은 Step 15에 남긴다. 기존 인증 재확인은 컴포넌트를 유지하므로 진행 대상과 결과도 보존한다.
+
+### 검증
+
+- `npm run typecheck`: shared, API와 web 통과. 격리 API 실행을 위한 `npm run build --workspace apps/api`도 통과했다.
+- 최종 격리 검증은 `apps/web`에서 `node --test --test-reporter=tap --test-name-pattern='Step 14' test/admin-importance.live.mjs`로 실행해 종료 코드 0을 확인했다. 내부 브라우저 **64개 모두 통과**했으며 신규 일괄 화면 15개와 기존 목록 49개다. 별도의 실제 승인과 거절 시나리오 2개도 모두 통과했다. 상위 실행 래퍼는 개별 시나리오 수에 중복 집계하지 않았다.
+- 신규 브라우저 검증은 초점 이동과 순환, 취소, 공백과 1001자 거부 및 1000자 trim, 연속 제출과 처리 중 닫기 차단, 탭 복귀 중 대상 보존과 인증 오류 후 결과 유지, 혼합 결과와 안전한 사유, 목록 재조회와 오류 후 패널 유지, 새로운 후보와 해시로 재선택을 포함한다. 연결 오류, 500과 손상 응답, 가상 시계의 30초 경계, 전체 400/403/429 및 401의 메모리 제거, 합성 100건과 긴 제목의 좁은 화면도 검증했다.
+- 실제 NestJS와 Next.js 프로덕션 프록시 및 일회용 PostgreSQL 17.11에서 승인 4건 중 성공 2건, 별도 요청이 먼저 처리한 충돌 1건과 삭제된 후보의 실패 1건을 확인했다. 요청 순서와 집계, 공개 해시와 조회수, 처리자 및 목록에서 사라진 뒤 결과 유지를 검증했다. 변경 후보 2건의 거절은 trim한 공통 사유와 처리자를 DB에서 확인하고 기존 공개 UUID와 전체 공개 내용을 보존했다.
+- 기존 관리자 6개 브라우저 파일의 회귀도 실행했다. 163개 중 표의 시작 위치 검사 한 건이 실패했고 나머지 162개는 통과했다. 버튼 여백 수정 후 위 최종 목록 49개 전체가 통과해 해당 실패를 해소했다. 기존 실제 API 연결 7개도 통과했다. 신규 15개, 기존 163개와 실제 API 9개를 합해 중복을 제외한 **187개 시나리오의 통과 근거**를 확보했다. 전체 회귀 래퍼의 최초 실패를 전체 성공으로 기록하지 않았다.
+- 최초 신규 검증의 오류 안내 두 사례는 Next.js 경로 안내 요소와 겹친 선택자를 모달 내부로 한정해 해결했다. 중간 웹 빌드 실행 하나는 종료 코드 143으로 끝나 성공 근거에서 제외했다. 최종 웹 빌드와 위 최종 격리 검증은 각각 종료 코드 0이다.
+
+브라우저는 기존 Playwright 1.64.0, Chromium과 `/tmp/mvp3-step13-browser`의 공유 라이브러리 및 한국어 글꼴을 재사용했다. 프로젝트 의존성과 시스템 패키지를 추가하지 않았다. 격리 DB 주소, 자동 수집 비활성화와 브라우저 경로는 환경변수로 지정했다. 합성 계정과 임시 웹 프로젝트는 검증 후 제거했고 테스트 스키마 잔여 0개 확인 후 이번 일회용 DB도 제거했다. 실제 온통청년 호출은 실행하지 않았다.
+
+### 로컬 반영과 완료 상태
+
+`docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml build web`와 `up -d --no-deps --no-build --wait --wait-timeout 90 web`가 통과했다. 기존 API와 DB의 컨테이너 ID 및 healthy 상태를 보존했다. `http://localhost:3000/admin/reviews`에서 최신 화면을 사용할 수 있고 웹 `/policies`, 관리자 화면과 API health는 200이다.
+
+최종 로컬 웹에서도 `node --test --test-reporter=tap test/admin-batch-reviews.browser.mjs`의 15개가 모두 통과했다. 로그인 정보는 로컬 파일 경로로만 전달하고 출력하지 않았다. 처리 API는 합성 응답으로 차단해 실제 정책의 검수 쓰기나 수집을 실행하지 않았다. 모바일 모달과 결과 화면도 직접 확인했다.
+
+로그는 `/tmp/mvp3-step14-` 접두사의 `typecheck.log`, `api-build.log`, `verified.log`, `browser.log`, `deployed.log`, `web-build-final.log`, `web-up.log`, `site.log`와 `cleanup.log`다. 최초 실패 근거는 `browser-initial.log`, `browser-layout.log`, `live-initial.log`와 `live-final.log`에 남겼다. API와 DB 보존 근거는 `preserve-before.txt`, `preserve-after.txt`이며 최종 화면은 `mobile-modal.png`, `mobile-result.png`, `live-approve.png`와 `live-reject-mobile.png`다.
+
+API 계약, DB 스키마와 Migration, 의존성, 환경 파일 및 SPEC 의미의 변경은 없다. PLAN과 SUMMARY를 Step 14 완료로 맞췄다. 응답 유실과 UNKNOWN의 자동 및 수동 batch-status 재조회는 Step 15, 실제 100건 처리의 프록시 30초 전후와 연결 종료 인수는 Step 16에 남긴다. 이번 범위의 남은 오류는 없으며 변경은 미커밋 상태다.
+
+핵심 코드 읽는 순서: `page.tsx`의 선택 대상과 onComplete → `review-batch-actions.tsx`의 open과 submit → 결과 검증과 결과 패널 → `admin.css`의 선택 영역, 모달과 결과 배치. 검증은 `admin-batch-reviews.browser.mjs`와 `admin-importance.live.mjs`의 Step 14 시나리오를 참고한다.
+
+추천 커밋: `feat: 일괄 검수 확인 모달과 후보별 결과 화면 추가`.
+
+
+## 26. 승인된 일괄 검수 결과 요약과 모달 개선 (2026-11-19)
+
+사용자가 Step 14의 결과 표시를 “모든 결과는 페이지에 한 줄 요약, 결과 보기에서 전체 처리 목록을 모달로 확인”으로 통일하도록 승인했다. AGENT_RULES, PLAN Step 14, SPEC 8.2절과 기존 구현 및 25절 완료 기록을 확인한 뒤 이 화면 변경만 진행했다. 이전 절의 전체 결과 패널은 당시 구현 이력이며 현재 기준은 수정한 SPEC 8.2절이다.
+
+### 구현과 문서
+
+- 기존 `reviews/review-batch-actions.tsx`에서 페이지의 전체 결과 목록을 짧은 집계와 결과 보기 버튼으로 바꿨다. 성공, 충돌, 실패와 확인 필요 모두 같은 흐름을 사용한다. 처리 후 확인 모달을 닫고 요약에 초점을 연결하며 결과 모달은 자동으로 열지 않는다. 좁은 화면의 요약은 가로 넘침 없이 줄바꿈한다.
+- 결과 보기에서 마지막 요청의 모든 후보를 요청 순서대로 표시한다. 제목, 결과, 안전한 사유와 상세 링크, 확인 필요 안내 및 처리 이력 링크를 모달 안에 유지한다. 기본 dialog를 사용하며 열릴 때 내부 초점 이동, Tab과 Shift+Tab 순환, 닫기와 Escape 시 결과 보기 버튼으로 초점 복귀를 구현했다. 확인과 결과 모달의 초점 순환 함수는 같은 파일에서 공유한다.
+- 모달을 닫고 다시 열거나 목록을 재조회해도 마지막 요약과 내역을 보관한다. 탭 복귀의 인증 재확인 중 열린 결과 모달도 유지한다. 100건은 모달 내부에서 스크롤하고 긴 제목은 줄바꿈한다. 현재 페이지의 선택 초기화, 요청 검증, 30초 대기와 자동 POST 반복 방지는 유지한다.
+- 제품 파일은 기존 컴포넌트, CSS와 목록의 주석을 수정했다. API와 DB 계약, 패키지, 모듈 구조와 환경 파일 변경은 없다. 승인된 표시 흐름을 PRD 3.4절, SPEC 8장의 공통 인증과 8.2절 및 T3-25, PLAN Step 14와 후속 인수의 상태 보존 표현에 반영했다. MVP3에는 SPEC_SUMMARY 파일이 없어 추가하지 않았다.
+
+### 검증과 로컬 반영
+
+- `npm run typecheck`: shared, API와 web 통과.
+- `apps/web`에서 `node --test --test-reporter=tap --test-name-pattern='Step 14' test/admin-importance.live.mjs`를 일회용 PostgreSQL 17.11, 합성 계정과 별도 Next.js 프로덕션 프록시로 실행했다. 브라우저 **66개 전부 통과**했으며 결과 화면 17개와 기존 목록 49개다. 실제 승인과 거절 시나리오 **2개도 통과**했고 상위 실행은 종료 코드 0이다. 실행 래퍼는 중복 집계하지 않았다.
+- 결과 화면은 자동 모달 열림 방지, 전체 성공 및 혼합 결과, 전체 실패와 확인 필요의 요약, 반복 열기와 닫기, Escape와 초점 복귀 및 순환, 상세 링크 이동, 목록 갱신과 조회 오류 뒤 내역 보존, 열린 모달의 인증 재확인 보존을 검증했다. 기존 사유 검증, 연속 제출 방지, 30초 경계, 4xx와 응답 유실, 100건과 좁은 화면도 통과했다. 실제 API 시나리오는 성공 2건, 충돌 1건과 없는 후보 1건의 집계 및 모달 결과, 거절의 공통 사유 저장과 공개본 보존을 확인했다.
+- 최종 Docker 웹 빌드와 `up -d --no-deps --no-build --wait --wait-timeout 90 web`가 종료 코드 0이며 웹은 healthy다. 기존 API와 DB의 컨테이너 ID 및 healthy 상태를 보존했다. `http://localhost:3000/admin/reviews`, `/policies`와 API health는 200이다.
+- 로컬 반영 후 `node --test --test-reporter=tap test/admin-batch-reviews.browser.mjs`의 **17개도 모두 통과**했다. 실제 로그인과 합성 목록 및 처리 응답으로 검증해 실제 정책에 검수 쓰기나 수집을 실행하지 않았다. 데스크톱 요약과 모바일 요약 및 결과 모달 화면을 직접 확인했다.
+
+기존 Playwright, Chromium과 임시 공유 라이브러리 및 한국어 글꼴을 재사용했다. 격리 테스트 스키마 잔여 0개를 확인하고 이번 일회용 DB, 합성 계정 파일과 임시 웹 프로젝트를 정리했다. `git diff --check`도 통과했다. 로그는 `/tmp/mvp3-result-modal-` 접두사의 `typecheck.log`, `live.log`, `deployed.log`, `build-final.log`, `up.log`, `site.log`, `before.txt`, `after.txt`, `schema-cleanup.log`와 `cleanup.log`다. 화면은 같은 접두사의 `summary.png`, `mobile-summary.png` 및 기존 `/tmp/mvp3-step14-mobile-result.png`를 확인한다.
+
+이번 변경의 남은 오류는 없다. 상태 재조회는 Step 15, 실제 100건의 프록시 연결 종료 인수는 Step 16에 남겨 두었으며 두 Step은 진행하지 않았다. 기존 Step 14 작업을 포함한 변경은 미커밋 상태다.
+
+핵심 코드 읽는 순서: `review-batch-actions.tsx`의 결과 요약 → showResult와 closeResult → 결과 모달과 공통 초점 순환 → `admin.css`의 요약과 결과 모달 배치.
+
+추천 커밋: `feat: 일괄 검수 결과를 요약과 상세 모달로 표시`.
+
+
+## 27. 일괄 검수 결과 가독성과 작업 버튼 개선 (2026-11-19)
+
+사용자 요청으로 Step 14 결과 요약과 모달 집계의 시각적 구분 및 작업 버튼을 개선했다. AGENT_RULES와 기존 Step 14 범위, SPEC 8.2절 및 26절 기록에 따라 처리 방식과 결과 보관은 유지했다.
+
+- `review-batch-actions.tsx`의 `BatchSummary`에서 전체 건수와 상태별 배지를 구분했다. 성공은 녹색, 충돌은 보라색, 실패는 빨간색, 확인 필요는 황색이며 명시적인 이름과 굵은 건수를 함께 표시한다. 모달의 항목 배지도 같은 색상 의미를 사용한다.
+- 승인과 거절 버튼에 각각 체크와 취소 선 아이콘을 추가했다. 거절 및 거절 확정은 빨간색 계열로, 결과 보기는 남색 계열의 채운 버튼과 문서 아이콘으로 구분했다. SVG는 같은 파일의 작은 컴포넌트로 관리하고 접근성 이름은 기존 텍스트를 사용한다. 새 패키지는 추가하지 않았다.
+- 기존 CSS에 배지와 버튼 스타일을 추가하고 SPEC 8.2절에 표시 기준을 반영했다. 결과 요약과 수동 결과 모달, 30초 대기, 입력 검증 및 API와 DB 계약은 유지한다.
+- 페이지 안의 새로고침은 부모 목록의 조회 상태만 갱신한다. 마지막 처리 결과는 자식 `ReviewBatchActions`의 `result` state에 별도로 보관하고 컴포넌트를 유지하므로 요약이 남는다. 브라우저 F5나 화면 이동으로 페이지가 새로 만들어지면 메모리 결과는 초기화되며, 실제 검수 이력은 기존 DB 조회에서 확인한다. 결과 자체를 브라우저 저장소에 저장하는 기능을 추가하지 않았다.
+
+검증: `npm run typecheck` 통과. 최종 웹 빌드와 웹만 재생성하는 Compose 실행이 종료 코드 0이며 기존 API와 DB의 컨테이너 ID 및 healthy 상태를 보존했다. 웹 관리자 화면, 공개 목록과 API health는 200이다. `apps/web`에서 `node --test --test-reporter=tap --test-concurrency=1 test/admin-batch-reviews.browser.mjs test/admin-reviews.browser.mjs`를 실행해 67개 중 66개가 통과했다. 시간 초과 사례는 새 요약 배지도 포함한 선택자가 5개를 세어 실패했으며 후보별 결과 목록으로 범위를 한정했다. 이후 `node --test --test-reporter=tap test/admin-batch-reviews.browser.mjs`의 18개 전체가 통과해 기존 목록 49개와 합한 67개의 통과 근거를 확보했다. 초기 실패 실행을 전체 통과로 기록하지 않았다.
+
+버튼의 SVG와 서로 다른 배경색, 흰색이 아닌 결과 보기 버튼 및 상태 배지 네 색상을 실제 브라우저에서 확인했다. 기존 키보드, 모달, 100건과 모바일 검증도 통과했고 데스크톱 및 좁은 화면을 직접 확인했다. 실제 로그인과 합성 검수 응답을 사용해 실제 정책의 검수 쓰기나 수집은 실행하지 않았다. `git diff --check` 통과. 로그는 `/tmp/mvp3-result-style-` 접두사의 `typecheck.log`, `build-final.log`, `up.log`, `browser.log`, `browser-final.log`, `before.txt`, `after.txt`와 `site.log`이며 화면은 `desktop.png`와 기존 `/tmp/mvp3-result-modal-mobile-summary.png`다.
+
+핵심 코드 읽는 순서: `ReviewActionIcon`과 `BatchSummary` → 페이지와 모달의 사용 위치 → `admin.css`의 상태 배지와 작업 버튼. 남은 오류는 없으며 Step 15는 진행하지 않았다. 변경은 미커밋 상태다.
+
+추천 커밋: `style: 일괄 검수 결과 가독성과 작업 버튼 구분 개선`.
+
+
+## 28. 거절 버튼 채움과 처리 내역 상세의 새 탭 이동 (2026-11-19)
+
+사용자 요청으로 목록과 일괄 확인 모달, 개별 상세 검수와 개별 확인 폼의 거절 버튼을 빨간색 배경과 흰 글자로 통일했다. 기존 공통 거절 스타일을 사용하고 hover에서는 더 어두운 빨간색을 표시한다. 처리 내역 모달의 후보별 상세 링크는 `target="_blank"`와 `rel="noopener noreferrer"`로 새 탭에서 열어 원래 목록과 열린 결과 모달을 유지한다. 새 탭 안내를 접근성 이름에도 포함했다. 표시와 링크 동작을 SPEC 8.2절에 반영했으며 API, DB, 의존성과 처리 규칙 변경은 없다.
+
+검증: `npm run typecheck`, Docker 웹 빌드 및 웹만 재생성하는 Compose 실행 통과. 기존 API와 DB의 컨테이너 ID 및 healthy 상태를 보존했다. `apps/web`에서 `node --test --test-reporter=tap --test-concurrency=1 --test-name-pattern='전체 FAILED|전체 UNKNOWN|작업 버튼|모바일 신규 거절' test/admin-batch-reviews.browser.mjs test/admin-review-detail.browser.mjs`의 4개가 모두 통과했다. 실제 CSS의 빨간 배경과 흰 글자, 개별 거절 처리 흐름, 새 탭의 상세 URL과 opener 차단 및 원래 목록과 모달 보존을 확인했다. 실제 로그인과 합성 검수 응답으로 검증해 실제 정책 검수나 수집은 실행하지 않았다. `git diff --check`도 통과했다.
+
+로그는 `/tmp/mvp3-reject-fill-` 접두사의 `typecheck.log`, `build.log`, `up.log`, `browser.log`, `before.txt`와 `after.txt`다. `http://localhost:3000/admin/reviews`에서 최신 화면을 확인할 수 있다. 핵심 코드 읽는 순서는 CSS의 `.admin-batch-reject` → 개별 `review-actions.tsx`의 거절 클래스 → `review-batch-actions.tsx`의 결과 상세 링크다. 남은 오류는 없으며 기존 미커밋 변경을 보존했다. 다음 Step은 진행하지 않았다.
+
+추천 커밋: `style: 거절 버튼 채움과 처리 내역 상세 새 탭 적용`.

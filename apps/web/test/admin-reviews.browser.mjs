@@ -335,7 +335,8 @@ test('데스크톱 목록은 열 제목과 일정한 행 높이를 가진 표로
     const heights = await table.locator('tbody tr').evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
     assert.equal(new Set(heights).size, 1, JSON.stringify(heights));
     assert.ok(heights[0] <= 52);
-    assert.ok((await table.boundingBox()).y < 510);
+    const bounds = await table.boundingBox();
+    assert.ok(bounds.y < 510, JSON.stringify(bounds));
     await page.screenshot({ path: '/tmp/admin-ux-desktop.png', fullPage: true });
   });
 });

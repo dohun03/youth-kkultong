@@ -585,7 +585,11 @@ test('모바일 신규 거절은 기준 해시 null을 보내고 공개본 없�
       closeReview(current, 'REJECTED', route.request().postDataJSON().reason);
       await route.fulfill({ json: { reviewId, status: 'REJECTED', policyId: null, closedAt: current.review.closedAt } });
     });
-    await page.getByRole('button', { name: '거절', exact: true }).click();
+    const reject = page.getByRole('button', { name: '거절', exact: true });
+    assert.equal(await reject.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(185, 28, 28)');
+    assert.equal(await reject.evaluate((el) => getComputedStyle(el).color), 'rgb(255, 255, 255)');
+    await reject.click();
+    assert.equal(await page.getByRole('button', { name: '거절 확정', exact: true }).evaluate((el) => getComputedStyle(el).color), 'rgb(255, 255, 255)');
     const input = page.getByLabel('거절 사유 (필수, 1~1000자)', { exact: true });
     await input.fill('신청 조건 확인 필요');
     assert.equal(await input.evaluate((element) => element === document.activeElement), true);
