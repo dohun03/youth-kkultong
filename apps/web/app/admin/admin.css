@@ -202,11 +202,21 @@ body:has(.admin-page) .header-content { min-height: 64px; width: min(100% - 40px
 .admin-table-date { white-space: nowrap; }
 .admin-table-id { overflow-wrap: anywhere; }
 .admin-table-number { text-align: right; font-variant-numeric: tabular-nums; }
-.admin-pending-table thead th:nth-child(1) { width: 120px; }
-.admin-pending-table thead th:nth-child(3) { width: 165px; }
-.admin-pending-table thead th:nth-child(4) { width: 90px; }
-.admin-pending-table thead th:nth-child(5) { width: 180px; }
-.admin-pending-table tr > :nth-child(1), .admin-pending-table tr > :nth-child(4) { text-align: center; }
+.admin-pending-table thead th:nth-child(1) { width: 52px; }
+.admin-pending-table thead th:nth-child(2) { width: 120px; }
+.admin-pending-table thead th:nth-child(4) { width: 165px; }
+.admin-pending-table thead th:nth-child(5) { width: 90px; }
+.admin-pending-table thead th:nth-child(6) { width: 180px; }
+.admin-pending-table tr > :nth-child(1), .admin-pending-table tr > :nth-child(2), .admin-pending-table tr > :nth-child(5) { text-align: center; }
+/* 전체 선택은 좁은 화면에서도 표 밖에 표시하고 행 선택은 라벨로 연결 */
+.admin-review-selection { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; margin: 16px 0; font-size: 13px; }
+.admin-review-selection p { margin: 0; }
+.admin-review-select-all, .admin-review-select label { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; cursor: pointer; }
+/* 체크박스의 줄 기준선 여백이 행 높이를 늘리지 않도록 블록 배치 */
+.admin-review-select label { display: flex; justify-content: center; }
+.admin-review-selection input, .admin-review-select input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
+.admin-review-selection input:focus-visible, .admin-review-select input:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+.admin-review-select-all:has(input:disabled) { color: var(--muted); cursor: default; }
 /* ID와 시각 및 배지는 정해진 폭을 확보하고 제목과 사유가 남은 공간을 나눠 사용 */
 .admin-history-table { min-width: 0; }
 .admin-history-table thead th:nth-child(1) { width: 82px; }
@@ -264,4 +274,5 @@ body:has(.admin-page) .header-content { min-height: 64px; width: min(100% - 40px
     white-space: normal; overflow-wrap: anywhere;
   }
   .admin-data-table .admin-current-row { grid-column: 2; }
+  .admin-review-select label { justify-content: flex-start; }
 }

@@ -53,6 +53,7 @@ export default function ReviewsPage() {
   const [keywordInput, setKeywordInput] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<ListState>({ status: 'loading' });
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const summaryRef = useRef<HTMLParagraphElement>(null);
   const errorRef = useRef<HTMLHeadingElement>(null);
   const focusAfterLoad = useRef(false);
@@ -82,6 +83,8 @@ export default function ReviewsPage() {
     let active = true;
     const timeout = setTimeout(() => controller.abort(), 15000);
     setState({ status: 'loading' });
+    // 새 목록을 읽을 때는 이전 페이지나 이전 응답의 선택을 모두 해제
+    setSelectedIds([]);
 
     /** 현재 필터로 같은 출처의 목록 API를 호출하고 인증 실패와 일반 오류를 구분 */
     async function load(): Promise<void> {
@@ -164,6 +167,16 @@ export default function ReviewsPage() {
   }
 
   const response = state.status === 'success' ? state.response : null;
+  const selectedCount = response ? selectedIds.length : 0;
+  const allSelected = Boolean(response?.items.length && selectedCount === response.items.length);
+  const partlySelected = selectedCount > 0 && !allSelected;
+
+  /** 현재 화면에 표시된 후보의 선택만 추가하거나 해제 */
+  function toggleReview(id: string): void {
+    setSelectedIds((previous) => previous.includes(id)
+      ? previous.filter((selected) => selected !== id) : [...previous, id]);
+  }
+
   const hasFilters = Boolean(query.keyword || query.kind || query.importance);
   const pagination = response?.pagination;
   const startPage = pagination ? Math.max(1, Math.min(query.page - 2, pagination.totalPages - 4)) : 1;
@@ -197,6 +210,15 @@ export default function ReviewsPage() {
         {[20, 50, 100].map((limit) => <option key={limit} value={limit}>{limit}개</option>)}</select></div>
 
     </form>
+    <div className="admin-review-selection">
+      <label className="admin-review-select-all">
+        <input type="checkbox" checked={allSelected} disabled={!response?.items.length}
+          ref={(input) => { if (input) input.indeterminate = partlySelected; }}
+          onChange={(event) => setSelectedIds(event.target.checked ? response!.items.map((item) => item.id) : [])} />
+        현재 페이지 전체 선택
+      </label>
+      <p role="status" aria-atomic="true">선택 <strong>{selectedCount.toLocaleString('ko-KR')}건</strong></p>
+    </div>
     <div className="admin-review-results" aria-busy={state.status === 'loading'}>
       {state.status === 'loading' && <p role="status" className="admin-list-state">검수 대기 목록을 불러오고 있습니다.</p>}
       {state.status === 'error' && <div role="alert" className="admin-list-state">
@@ -215,12 +237,17 @@ export default function ReviewsPage() {
         </div> : <div className="admin-table-scroll" role="region" aria-label="검수 대기 표">
           <table className="admin-data-table admin-pending-table" aria-label="검수 대기 정책">
             <caption className="admin-table-caption">검수 대기 정책 · 등록 시각은 한국 시간 기준</caption>
-            <thead><tr><th scope="col">유형 / 중요도</th><th scope="col">정책 제목</th><th scope="col">외부 ID</th>
+            <thead><tr><th scope="col">선택</th><th scope="col">유형 / 중요도</th><th scope="col">정책 제목</th><th scope="col">외부 ID</th>
               <th scope="col">대기 기간</th><th scope="col">등록 시각 (한국)</th></tr></thead>
             <tbody>{response.items.map((item) => <tr key={item.id} className="admin-review-row">
+              <td className="admin-review-select" data-label="선택">
+                <label><input type="checkbox" checked={selectedIds.includes(item.id)}
+                  onChange={() => toggleReview(item.id)} /><span className="admin-table-caption">{item.title} 선택</span></label>
+              </td>
               <td data-label="유형 / 중요도"><ReviewImportanceBadge importance={item.importance} /></td>
               <th scope="row" className="admin-review-title" data-label="정책 제목"><h3><Link title={item.title}
-                href={`/admin/reviews/${encodeURIComponent(item.id)}`} prefetch={false}>{item.title}</Link></h3></th>
+                href={`/admin/reviews/${encodeURIComponent(item.id)}`} prefetch={false}
+                onClick={() => setSelectedIds([])}>{item.title}</Link></h3></th>
               <td className="admin-table-id" title={item.externalId} data-label="외부 ID">{item.externalId}</td>
               <td className="admin-review-waiting" data-label="대기 기간">{formatWaitingTime(item.createdAt, now)}</td>
               <td className="admin-table-date" data-label="등록 시각 (한국)"><time dateTime={item.createdAt}>{registeredAt.format(new Date(item.createdAt))}</time></td>

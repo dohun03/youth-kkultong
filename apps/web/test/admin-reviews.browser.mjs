@@ -331,9 +331,9 @@ test('데스크톱 목록은 열 제목과 일정한 행 높이를 가진 표로
     await page.goto(`${baseUrl}/admin/reviews`);
     await waitForTitles(page, fixtures().slice(0, 20));
     const table = page.getByRole('table', { name: '검수 대기 정책', exact: true });
-    assert.deepEqual(await table.getByRole('columnheader').allTextContents(), ['유형 / 중요도', '정책 제목', '외부 ID', '대기 기간', '등록 시각 (한국)']);
+    assert.deepEqual(await table.getByRole('columnheader').allTextContents(), ['선택', '유형 / 중요도', '정책 제목', '외부 ID', '대기 기간', '등록 시각 (한국)']);
     const heights = await table.locator('tbody tr').evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
-    assert.equal(new Set(heights).size, 1);
+    assert.equal(new Set(heights).size, 1, JSON.stringify(heights));
     assert.ok(heights[0] <= 52);
     assert.ok((await table.boundingBox()).y < 510);
     await page.screenshot({ path: '/tmp/admin-ux-desktop.png', fullPage: true });
@@ -472,5 +472,151 @@ test('실제 목록 API의 정렬과 페이지는 실제 상세에서 복귀하�
     await assertRestored(page, requests, saved);
     assert.deepEqual(await page.locator('.admin-review-title a').allTextContents(), titles);
     await page.screenshot({ path: '/tmp/mvp3-step6-restored.png', fullPage: true });
+  });
+});
+
+/** 체크 상태와 선택 건수가 같은 화면 결과를 나타내는지 확인 */
+async function assertSelected(page, count) {
+  await page.waitForFunction((expected) => document.querySelector('.admin-review-selection p')?.textContent === `선택 ${expected}건`, count);
+  assert.equal(await page.locator('.admin-review-select input:checked').count(), count);
+}
+
+test('선택 0건, 개별 선택과 중간 상태 및 현재 페이지 전체 선택을 키보드로 조작한다', async () => {
+  await withPage(async (page) => {
+    await mockList(page);
+    await page.goto(`${baseUrl}/admin/reviews`);
+    await waitForTitles(page, fixtures().slice(0, 20));
+    const all = page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true });
+    const first = page.getByRole('checkbox', { name: `${fixtures()[0].title} 선택`, exact: true });
+    await assertSelected(page, 0);
+    await first.focus(); await page.keyboard.press('Space');
+    await assertSelected(page, 1);
+    assert.equal(await all.evaluate((input) => input.indeterminate), true);
+    await all.focus(); await page.keyboard.press('Space');
+    await assertSelected(page, 20); assert.equal(await all.isChecked(), true);
+    assert.equal(await all.evaluate((input) => input.indeterminate), false);
+    await first.uncheck(); await assertSelected(page, 19);
+    assert.equal(await all.evaluate((input) => input.indeterminate), true);
+    await all.check(); await assertSelected(page, 20);
+    await all.uncheck(); await assertSelected(page, 0);
+    assert.equal(await all.evaluate((input) => input.indeterminate), false);
+    assert.deepEqual(await page.evaluate(() => Object.keys(JSON.parse(sessionStorage.getItem('youth-kkultong:admin:review-list:v1'))).sort()),
+      ['version', 'keyword', 'kind', 'importance', 'sort', 'limit', 'page'].sort());
+  });
+});
+
+for (const change of ['검색', '유형', '변경 중요도', '정렬', '표시 개수', '페이지', '새로고침', '초기화']) {
+  test(`${change} 후 선택은 0건이고 이전 페이지 후보를 포함하지 않는다`, async () => {
+    await withPage(async (page) => {
+      await mockList(page);
+      await page.goto(`${baseUrl}/admin/reviews`);
+      await waitForTitles(page, fixtures().slice(0, 20));
+      if (change === '초기화') {
+        await page.getByLabel('유형', { exact: true }).selectOption('CHANGED');
+        await page.locator('.admin-review-summary').waitFor();
+      }
+      await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
+      const pending = page.waitForResponse(listPath);
+      if (change === '검색') {
+        await page.getByLabel('정책 제목', { exact: true }).fill('정책');
+        await page.getByRole('button', { name: '검색', exact: true }).click();
+      } else if (['유형', '변경 중요도', '정렬', '표시 개수'].includes(change)) {
+        const value = { 유형: 'CHANGED', '변경 중요도': 'NORMAL', 정렬: 'NEWEST', '표시 개수': '50' }[change];
+        await page.getByLabel(change, { exact: true }).selectOption(value);
+      } else {
+        await page.getByRole('button', { name: change === '페이지' ? '다음' : change === '초기화' ? '조건 초기화' : '새로고침', exact: true }).click();
+      }
+      await pending; await page.locator('.admin-review-summary').waitFor();
+      await assertSelected(page, 0);
+      const all = page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true });
+      await all.check();
+      const visible = await page.locator('.admin-review-row').count();
+      await assertSelected(page, visible);
+      assert.ok(visible <= (change === '표시 개수' ? 50 : 20));
+    });
+  });
+}
+
+test('상세 링크 복귀, 뒤로 가기와 새로고침은 탐색 조건만 복원하고 선택은 복원하지 않는다', async () => {
+  await withPage(async (page) => {
+    await mockList(page);
+    await page.route(/\/api\/v1\/admin\/reviews\/[0-9a-f-]+$/, (route) => route.fulfill({ status: 404, json: {} }));
+    await page.goto(`${baseUrl}/admin/reviews`);
+    await page.locator('.admin-review-summary').waitFor();
+    for (const back of ['link', 'history']) {
+      await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
+      await page.locator('.admin-review-title a').first().click();
+      await page.getByRole('heading', { name: '검수 후보가 없습니다', exact: true }).waitFor();
+      if (back === 'link') await page.getByRole('link', { name: '← 검수 대기 목록으로', exact: true }).click();
+      else await page.goBack();
+      await page.locator('.admin-review-summary').waitFor(); await assertSelected(page, 0);
+    }
+    await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
+    await page.reload(); await page.locator('.admin-review-summary').waitFor(); await assertSelected(page, 0);
+  });
+});
+
+test('빈 목록과 조회 실패도 선택 0건을 표시하고 전체 선택을 비활성화한다', async () => {
+  await withPage(async (page) => {
+    let fail = false;
+    await page.route(listPath, (route) => fail ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: listResponse(route.request().url(), []) }));
+    await page.goto(`${baseUrl}/admin/reviews`);
+    await page.locator('.admin-review-summary').waitFor(); await assertSelected(page, 0);
+    assert.equal(await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).isDisabled(), true);
+    fail = true; await page.getByRole('button', { name: '새로고침', exact: true }).click();
+    await page.getByRole('heading', { name: '목록을 불러오지 못했습니다', exact: true }).waitFor();
+    await assertSelected(page, 0);
+    assert.equal(await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).isDisabled(), true);
+  });
+});
+
+test('좁은 화면에서도 현재 페이지 전체 선택과 행 선택을 표시하고 가로 넘침이 없다', async () => {
+  await withPage(async (page) => {
+    await mockList(page);
+    await page.goto(`${baseUrl}/admin/reviews`);
+    await waitForTitles(page, fixtures().slice(0, 20));
+    await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
+    await assertSelected(page, 20);
+    assert.equal(await page.locator('.admin-review-select input').first().isVisible(), true);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: '/tmp/mvp3-step13-mobile.png', fullPage: true });
+  }, { width: 390, height: 844 });
+});
+
+test('100건 페이지의 전체 선택도 현재 페이지에 한정되고 다음 페이지에서는 새로 선택한다', async () => {
+  await withPage(async (page) => {
+    const rows = Array.from({ length: 105 }, (_, index) => ({ ...fixtures()[index % 61],
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}` }));
+    await mockList(page, [], rows);
+    await page.goto(`${baseUrl}/admin/reviews`);
+    await page.locator('.admin-review-summary').waitFor();
+    await page.getByLabel('표시 개수', { exact: true }).selectOption('100');
+    await page.locator('.admin-review-summary').waitFor();
+    const all = page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true });
+    await all.check(); await assertSelected(page, 100);
+    await page.getByRole('button', { name: '다음', exact: true }).click();
+    await page.locator('.admin-review-summary').waitFor(); await assertSelected(page, 0);
+    await all.check(); await assertSelected(page, 5);
+    await page.getByRole('button', { name: '이전', exact: true }).click();
+    await page.locator('.admin-review-summary').waitFor(); await assertSelected(page, 0);
+  });
+});
+
+test('인증 재확인 중 통신 오류는 선택을 유지하고 실제 401일 때만 보호 화면을 제거한다', async () => {
+  await withPage(async (page) => {
+    await mockList(page);
+    await page.goto(`${baseUrl}/admin/reviews`);
+    await page.locator('.admin-review-summary').waitFor();
+    await page.locator('.admin-review-select input').first().check(); await assertSelected(page, 1);
+    let expired = false;
+    await page.route('**/api/v1/admin/auth/me', (route) => route.fulfill({ status: expired ? 401 : 503, json: {} }));
+    const pending = page.waitForResponse('**/api/v1/admin/auth/me');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus'))); await pending;
+    await assertSelected(page, 1);
+    expired = true;
+    const denied = page.waitForResponse('**/api/v1/admin/auth/me');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus'))); await denied;
+    await page.waitForURL('**/admin/login');
+    assert.equal(await page.locator('.admin-review-selection').count(), 0);
   });
 });

@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-18, 상태: Step 1~12 완료, 별도 관리자 UX 개선
+수정일: 2026-11-18, 상태: Step 1~13 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -795,3 +795,43 @@ Docker API 빌드 및 `up -d --no-deps --no-build --wait --wait-timeout 90 api`�
 핵심 코드 읽는 순서: `admin-reviews.controller.ts`의 batch 세 경로와 입력 파이프 → 기존 `PolicyReviewsBatchService`의 실행 및 결과 → `policy-reviews-read.service.ts`의 findBatchStatus → `policy-review.repository.ts`의 단일 SELECT → 신규 HTTP 및 상태 조회 대기 테스트.
 
 추천 커밋: `feat: 관리자 일괄 검수와 상태 재조회 API 연결`.
+
+
+## 24. Step 13 현재 페이지의 체크박스 선택 (2026-11-18)
+
+사용자 요청으로 Step 12와 상태 조회 코드의 주석 및 줄바꿈 정리를 `e353bff` (`feat: 관리자 일괄 검수와 상태 재조회 API 연결`)로 커밋하고 Step 13만 진행했다. PLAN과 SPEC 8.1절을 기존 검수 목록, 조건 저장 및 인증 재확인 구조에 대조했고 충돌은 없었다.
+
+### 구현
+
+- `apps/web/app/admin/reviews/page.tsx`의 현재 화면 메모리에 선택 ID 배열을 추가했다. 개별 행 체크박스와 현재 페이지 전체 선택, 일부 선택의 indeterminate 상태 및 항상 보이는 선택 건수를 구현했다. 전체 선택은 현재 응답의 items만 사용한다.
+- 전체 선택과 선택 건수는 표 밖에 배치해 좁은 화면이나 0건 및 오류 화면에서도 안내를 유지한다. 로딩, 오류와 빈 결과에서는 0건을 표시하고 전체 선택을 비활성화한다. 행 체크박스는 정책 제목을 포함한 label을 제공하고 기본 체크박스의 키보드 Space 조작과 포커스 표시를 유지한다.
+- 목록 조회를 시작하면 선택 ID를 비우므로 검색, 유형과 중요도, 정렬과 표시 개수, 페이지 이동 및 새로고침에 같은 초기화가 적용된다. 상세 링크 진입에서도 선택을 지우고 복귀나 브라우저 새로고침은 새 화면 상태로 시작한다. 탐색 조건을 저장하는 기존 sessionStorage 형식은 유지하며 선택값을 추가하지 않았다.
+- `admin.css`에 선택 영역과 체크박스 스타일을 추가하고 선택 열을 포함한 기존 열 폭을 조정했다. 데스크톱은 표, 1000px 이하에서는 열 이름과 값의 세로 표시를 유지한다. 체크박스 라벨은 행 안에서 flex로 배치해 줄 기준선 여백이 행 높이를 늘리지 않도록 했다.
+- 제품 파일은 기존 page와 CSS 두 곳에서 처리하고 별도의 선택 관리 클래스나 훅을 추가하지 않았다. 승인과 거절 확인 모달 및 실행 버튼은 Step 14 범위에 남긴다.
+
+### 검증 준비와 확인 범위
+
+- `npm run typecheck`: shared, API와 web 통과. 격리 API를 실행하기 위한 `npm run build --workspace apps/api`도 통과했다.
+- `admin-reviews.browser.mjs`에 선택 전용 시나리오 14개를 추가했다. 기본/개별/전체 및 중간 상태, 키보드 Space, 100건과 뒤쪽 5건의 현재 페이지 범위, 검색과 필터 및 표시 개수와 페이지/재조회/초기화, 상세 링크와 뒤로 가기 및 새로고침, 저장소 분리, 빈 결과와 오류, 좁은 화면 및 인증 재확인과 실제 401을 검증한다. 기존 열 제목 기대값에는 선택 열을 추가했다.
+- `admin-importance.live.mjs`에는 격리 실제 API 응답의 선택, 페이지 변경과 재조회 초기화 및 모바일 선택 시나리오를 추가했다. 기존 검수 목록, 상세, 접근성, 이력, 누락과 인증의 브라우저 회귀도 함께 실행한다.
+- 최초 회귀에서 체크박스의 inline-flex 라벨이 만든 줄 기준선 여백으로 마지막 행 높이가 달라지는 실패를 확인했다. 라벨을 flex로 배치한 뒤 최종 로컬 웹의 일정한 행 높이, 모바일, 100건 및 인증 재확인 검증 4개가 통과했다. 최초 실패는 `/tmp/mvp3-step13-browser.log`, `browser-initial-regression.log`에 보관했다.
+
+브라우저는 기존 Playwright 1.64.0과 Chromium을 재사용했다. 부족한 공유 라이브러리와 한국어 글꼴만 `/tmp/mvp3-step13-browser`에 풀어 실행 환경에 지정했으며 프로젝트 의존성과 시스템 패키지는 바꾸지 않았다. 격리 검증에는 일회용 PostgreSQL 17.11, 별도 스키마와 합성 관리자 계정, 별도 Next.js 프로덕션 빌드 및 실제 rewrites 프록시를 사용한다. 최종 로컬 웹의 추가 검증은 실제 로그인 후 합성 목록을 표시하는 읽기 전용 테스트이며 실제 검수나 수집은 실행하지 않았다.
+
+### 최종 검증과 반영
+
+- 관리자 브라우저 회귀 6개 파일의 163개 중 162개가 통과했고, 남은 접근성 사례는 충돌 안내와 로딩 안내 두 status를 동시에 찾는 기존 선택자의 모호함으로 실패했다. `admin-accessibility.browser.mjs`에서 기대하는 충돌 안내 문구로만 선택하도록 좁힌 뒤 해당 사례를 단독 재실행해 통과했다. 원래 요구한 초점 이동과 최신 후보 이동 검사는 유지했다.
+- 최종 로컬 웹에서 검수 목록 파일의 **49개 전체가 별도 실행으로 통과**했다. 실제 API 연결의 **7개 시나리오도 통과**했다. 다른 관리자 회귀와 수정 후 개별 재검증을 합해 중복을 제외한 **170개 시나리오의 통과 근거**를 확보했다. 상위 실행 래퍼는 중복 집계하지 않았다.
+- 전체 재실행 한 번은 종료 코드 143으로 중단됐다. 이후 실행은 의도한 필터와 달리 상위 회귀도 포함했고 위 선택자 오류로 래퍼가 실패했다. 이 두 래퍼 실행을 전체 성공으로 기록하지 않았으며 최종 목록 49개, 실제 API 7개 및 선택자 수정 후 1개 등의 개별 결과를 근거로 삼았다.
+- `docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml build web`와 웹만 재생성하는 `up -d --no-deps --no-build --wait --wait-timeout 90 web`가 통과했다. 행 높이 수정까지 반영했고 `http://localhost:3000/admin/reviews`에서 사용할 수 있다. 기존 API와 DB의 컨테이너 ID 및 healthy 상태를 보존했다.
+- 데스크톱과 모바일 화면을 직접 확인했고 가로 넘침, 일정한 행 높이와 체크박스의 보임 및 키보드 동작을 검증했다. 실제 정책 데이터에 검수 쓰기나 수집을 실행하지 않았다. 중단된 실행의 잔여 스키마와 임시 Next 프로젝트 및 합성 계정 파일도 정리하고 테스트 스키마 잔여 0개 확인 후 일회용 DB를 제거했다.
+
+최종 실행 명령은 `apps/web`에서 `node --test test/admin-importance.live.mjs`, `node --test test/admin-reviews.browser.mjs`, `node --test --test-name-pattern='409로 대체된 후보' test/admin-accessibility.browser.mjs`를 사용했다. 실제 API 실행에는 격리 DATABASE_URL과 자동 수집 비활성화를 전달했고 브라우저에는 기존 Playwright 경로, 임시 공유 라이브러리 및 한국어 글꼴 설정을 지정했다. 로컬 검증의 로그인 파일은 환경변수로 경로만 전달하고 출력하지 않았다.
+
+로그는 `/tmp/mvp3-step13-` 접두사의 `typecheck.log`, `api-build.log`, `browser.log`, `browser-initial-regression.log`, `browser-final.log`, `live-final.log`, `reviews-final.log`, `focus-final.log`, `deployed-selection.log`, `web-build.log`, `web-up.log`, `site.log`다. API와 DB 보존 근거는 같은 접두사의 `preserve-before.txt`, `preserve-after.txt`이며 실제 API 연결 화면은 `desktop.png`, `live-mobile.png`다.
+
+API 계약, DB, Migration, 의존성, 환경 파일과 SPEC 의미의 변경은 없다. PLAN과 SUMMARY를 완료 상태로 맞췄으며 이번 범위의 남은 오류는 없다. Step 14의 확인 모달과 일괄 실행 UI는 진행하지 않았다. Step 13 변경은 미커밋 상태다.
+
+핵심 코드 읽는 순서: `reviews/page.tsx`의 selectedIds와 조회 시작 시 초기화 → 선택 건수 및 전체/일부 선택 계산 → 전체 선택과 행 체크박스 → 상세 링크의 선택 해제 → `admin.css`의 선택 열과 모바일 배치. 검증은 기존 목록 브라우저 테스트 마지막의 선택 시나리오와 실제 API 연결 시나리오를 참고한다.
+
+추천 커밋: `feat: 검수 목록의 현재 페이지 체크박스 선택 추가`.

@@ -269,7 +269,7 @@ test('409로 대체된 후보를 갱신하고 최신 후보 링크에서 다시 
     await page.getByRole('button', { name: '승인', exact: true }).click();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     await page.getByRole('status').filter({ hasText: '후보의 내용 또는 처리 상태가 변경되었습니다.' }).waitFor();
-    await expectFocus(page.locator('.admin-review-detail > [role="status"]'));
+    await expectFocus(page.locator('.admin-review-detail > [role="status"]').filter({ hasText: '후보의 내용 또는 처리 상태가 변경되었습니다.' }));
     const latestLink = page.getByRole('link', { name: '최신 검수 대기 후보 보기 →', exact: true });
     await latestLink.focus(); await page.keyboard.press('Enter');
     await page.waitForURL(`**/admin/reviews/${nextId}`);

@@ -331,3 +331,23 @@ test('실제 검색과 중요도 조건 및 페이지는 상세 복귀와 새로
     assert.equal(resized.items.length, 34);
   });
 });
+
+
+test('실제 API 목록의 현재 페이지 선택을 표시하고 재조회 및 페이지 변경에 초기화한다', async () => {
+  await withPage(async (page) => {
+    const value = await listAfter(page, () => page.goto(`${origin}/admin/reviews`));
+    const all = page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true });
+    await all.check();
+    assert.equal(await page.locator('.admin-review-select input:checked').count(), value.items.length);
+    await page.screenshot({ path: '/tmp/mvp3-step13-desktop.png', fullPage: true });
+    await listAfter(page, () => page.getByRole('button', { name: '다음', exact: true }).click());
+    assert.equal(await page.locator('.admin-review-select input:checked').count(), 0);
+    await all.check();
+    await listAfter(page, () => page.getByRole('button', { name: '새로고침', exact: true }).click());
+    assert.equal(await page.locator('.admin-review-select input:checked').count(), 0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await all.check();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: '/tmp/mvp3-step13-live-mobile.png', fullPage: true });
+  });
+});
