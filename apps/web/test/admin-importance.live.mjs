@@ -363,6 +363,83 @@ test('Step 14 확인 모달과 결과 및 기존 선택 브라우저 회귀를 �
   await runBrowserTests(['test/admin-batch-reviews.browser.mjs', 'test/admin-reviews.browser.mjs'], '/tmp/mvp3-step14-browser.log');
 }, { timeout: 600000 });
 
+test('Step 15 상태 재확인과 기존 일괄 및 목록 화면을 격리 서버에서 검증한다', async () => {
+  await runBrowserTests(['test/admin-batch-reviews.browser.mjs', 'test/admin-reviews.browser.mjs'], '/tmp/mvp3-step15-browser.log');
+}, { timeout: 600000 });
+
+for (const action of ['approve', 'reject']) {
+  test(`Step 15 실제 ${action} 저장 후 응답만 유실해도 batch-status로 확인하고 처리 POST를 반복하지 않는다`, async () => {
+    const target = await prepare(action === 'approve' ? 'NEW' : 'HIGH', action === 'approve' ? 4001 : 4002);
+    await withPage(async (page) => {
+      let writes = 0, queries = 0;
+      await listAfter(page, () => page.goto(`${origin}/admin/reviews`));
+      await page.getByLabel('정책 제목', { exact: true }).fill(target.title);
+      await listAfter(page, () => page.getByRole('button', { name: '검색', exact: true }).click());
+      await page.route(`**/api/v1/admin/reviews/batch-${action}`, async (route) => {
+        writes++;
+        // 실제 프록시와 API에서 COMMIT한 뒤 브라우저에 전달할 응답만 유실
+        const http = await route.fetch();
+        assert.equal(http.status(), 200);
+        assert.equal((await http.json()).items[0].outcome, 'SUCCESS');
+        await route.abort('failed');
+      });
+      await page.route('**/api/v1/admin/reviews/batch-status', async (route) => {
+        queries++;
+        assert.deepEqual(route.request().postDataJSON(), { ids: [target.id] });
+        const http = await route.fetch();
+        assert.equal(http.status(), 200);
+        await route.fulfill({ response: http });
+      });
+      const label = action === 'approve' ? '승인' : '거절';
+      await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
+      await page.getByRole('button', { name: `선택 ${label}`, exact: true }).click();
+      if (action === 'reject') await page.getByLabel('공통 거절 사유', { exact: false }).fill('  실제 응답 유실 검증  ');
+      await page.getByRole('button', { name: `${label} 확정`, exact: true }).click();
+      await page.getByRole('button', { name: '결과 보기', exact: true }).click();
+      await page.getByText(`현재 DB 상태: ${label} 상태 확인`, { exact: true }).waitFor();
+      assert.deepEqual(await page.locator('.admin-batch-result-list .admin-badge').allTextContents(), ['확인 필요']);
+      assert.deepEqual(await page.locator('.admin-batch-result-dialog .admin-batch-count').allTextContents(), ['성공 0건', '충돌 0건', '실패 0건', '확인 필요 1건']);
+      const saved = await connection.getRepository(PolicyReview).findOneByOrFail({ id: target.id });
+      assert.equal(saved.status, action === 'approve' ? 'APPROVED' : 'REJECTED');
+      assert.equal(saved.reviewedBy, username);
+      if (action === 'reject') {
+        assert.equal(saved.rejectionReason, '실제 응답 유실 검증');
+        await page.getByText('거절 사유: 실제 응답 유실 검증', { exact: true }).waitFor();
+      }
+      await page.screenshot({ path: `/tmp/mvp3-step15-live-${action}.png`, fullPage: true });
+      assert.equal(writes, 1);
+      assert.equal(queries, 1);
+    });
+  });
+}
+
+test('Step 15 실제 대기 조회 후 다른 요청이 거절해도 원래 요청의 성공으로 바꾸지 않는다', async () => {
+  const target = await prepare('HIGH', 4003);
+  await withPage(async (page, context) => {
+    let writes = 0;
+    await listAfter(page, () => page.goto(`${origin}/admin/reviews`));
+    await page.getByLabel('정책 제목', { exact: true }).fill(target.title);
+    const snapshot = await listAfter(page, () => page.getByRole('button', { name: '검색', exact: true }).click());
+    await page.route('**/api/v1/admin/reviews/batch-approve', (route) => { writes++; return route.abort('failed'); });
+    await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
+    await page.getByRole('button', { name: '선택 승인', exact: true }).click();
+    await page.getByRole('button', { name: '승인 확정', exact: true }).click();
+    await page.getByRole('button', { name: '결과 보기', exact: true }).click();
+    await page.getByText('현재 DB 상태: 아직 대기', { exact: true }).waitFor();
+    const { id, contentHash, baseContentHash } = snapshot.items[0];
+    const other = await context.request.post(`${origin}/api/v1/admin/reviews/batch-reject`, {
+      headers: { Origin: origin }, data: { items: [{ id, contentHash, baseContentHash }], reason: '다른 요청에서 거절' },
+    });
+    assert.equal(other.status(), 200);
+    assert.equal((await other.json()).items[0].outcome, 'SUCCESS');
+    await page.getByRole('dialog').getByRole('button', { name: '상태 다시 조회', exact: true }).click();
+    await page.getByText('현재 DB 상태: 거절 상태 확인', { exact: true }).waitFor();
+    await page.getByText('거절 사유: 다른 요청에서 거절', { exact: true }).waitFor();
+    assert.equal(await page.locator('.admin-batch-result-list .is-unknown').count(), 1);
+    assert.equal(writes, 1);
+  });
+});
+
 test('Step 14 실제 일괄 승인에서 성공, 다른 요청의 처리 충돌과 없는 후보를 구분하고 결과를 유지한다', async () => {
   const targets = [];
   for (const index of [2001, 2002, 2003, 2004]) targets.push(await prepare('NEW', index));

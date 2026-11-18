@@ -258,6 +258,11 @@ body:has(.admin-page) .header-content { min-height: 64px; width: min(100% - 40px
 .admin-batch-result-list .is-conflict { color: #6b21a8; background: #f3e8ff; }
 .admin-batch-result-list .is-unknown { color: #92400e; background: #fffbeb; }
 .admin-batch-result-list .is-failed { color: #991b1b; background: #fef2f2; }
+.admin-batch-status-controls { flex-basis: 100%; min-width: 0; }
+.admin-batch-status-controls p { margin: 6px 0; }
+.admin-batch-status-controls button { margin-top: 6px; }
+.admin-batch-observation { margin: 10px 0; padding: 8px 12px; border-left: 3px solid #d97706; background: #fffbeb; overflow-wrap: anywhere; }
+.admin-batch-rejection-reason { white-space: pre-wrap; }
 /* ID와 시각 및 배지는 정해진 폭을 확보하고 제목과 사유가 남은 공간을 나눠 사용 */
 .admin-history-table { min-width: 0; }
 .admin-history-table thead th:nth-child(1) { width: 82px; }

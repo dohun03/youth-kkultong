@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-19, 상태: Step 1~14 완료, 별도 관리자 UX 개선
+수정일: 2026-11-19, 상태: Step 1~15 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -931,3 +931,41 @@ API 계약, DB 스키마와 Migration, 의존성, 환경 파일 및 SPEC 의미�
 로그는 `/tmp/mvp3-reject-fill-` 접두사의 `typecheck.log`, `build.log`, `up.log`, `browser.log`, `before.txt`와 `after.txt`다. `http://localhost:3000/admin/reviews`에서 최신 화면을 확인할 수 있다. 핵심 코드 읽는 순서는 CSS의 `.admin-batch-reject` → 개별 `review-actions.tsx`의 거절 클래스 → `review-batch-actions.tsx`의 결과 상세 링크다. 남은 오류는 없으며 기존 미커밋 변경을 보존했다. 다음 Step은 진행하지 않았다.
 
 추천 커밋: `style: 거절 버튼 채움과 처리 내역 상세 새 탭 적용`.
+
+
+## 29. Step 15 완료 — 응답 유실 후 결과 재확인 화면 (2026-11-19)
+
+AGENT_RULES → PLAN Step 15 → SPEC 4.3절, 7.2~7.3절, 8.2절과 T3-24~25 → Step 14와 후속 화면 개선 기록 → 관련 소스를 확인했다. 기존 batch-status API와 공용 계약을 그대로 사용하며 이번 Step의 화면 처리만 구현했다.
+
+### 구현과 파일 배치
+
+- `apps/web/app/admin/reviews/review-batch-actions.tsx`에서 응답 유실, 5xx, 손상된 일괄 응답과 후보별 UNKNOWN을 재확인으로 연결했다. 성공, 충돌과 실패를 포함한 원래 응답과 집계는 유지하고 UNKNOWN 후보들의 현재 상태만 별도로 조회한다. 승인과 거절 POST를 자동으로 반복하는 경로는 없다.
+- 같은 폴더의 새 `review-batch-status.tsx`에 상태 조회 훅과 재확인 표시를 배치했다. 검수 화면 소유의 조회와 관측값 처리이며 기존 확인 모달, 원래 요청 집계 및 제출은 `review-batch-actions.tsx`에 유지한다. CSS는 기존 `admin.css`에 추가했다.
+- 자동 조회는 이전 읽기가 끝난 뒤 3초 간격으로 최대 20회다. 종료 상태를 확인한 후보는 자동 조회에서 빼고 PENDING, 없는 ID와 조회 실패는 미확정으로 남긴다. 상한 이후에는 수동으로 이어서 조회하며 수동 조회는 원래 UNKNOWN 후보 전체의 최신 상태를 확인한다. 수동 클릭으로 자동 조회 횟수를 초기화하지 않는다.
+- 페이지 요약과 결과 모달에 조회 진행과 `상태 다시 조회`를 제공한다. 모달에는 현재 DB 상태를 “승인 상태 확인”, “거절 상태 확인”, “대체됨”, “아직 대기”, “조회 불가”로 표시한다. 조회 시각, 기존 처리자와 종료 시각, 거절 사유와 대체 사유를 함께 표시하고 다른 요청이 처리했을 수 있음을 안내한다. PENDING을 미반영이나 실패로 확정하지 않는다.
+- 상태 응답의 ID 순서, 필수 필드, 해시와 시각을 검사한다. 실패한 읽기는 기존 관측값과 확인 시각을 보존하며 서버 오류 원문을 표시하지 않는다. 429는 초와 HTTP 날짜 형식의 Retry-After를 따르고 자동 조회와 수동 버튼을 함께 대기시킨다. 공통 규칙에 따라 권한과 입력 오류 또는 손상된 조회 응답은 자동 재시도를 중단하고 수동 확인으로 전환한다.
+- 읽기 대기는 30초로 제한하고 동시 조회를 막는다. 새 처리 결과, 화면 이동과 인증 종료에서 타이머와 연결을 정리하고 이전 실행의 늦은 응답을 차단한다. 탭 복귀와 백그라운드 인증 재확인 중에는 진행 대상, 관측값과 열린 모달 및 초점을 유지한다. 상태 API의 401은 기존 공통 인증으로 연결해 보호 화면과 메모리, 목록 저장값을 제거한다.
+
+### 검증
+
+- `npm run typecheck`: shared, API와 web 통과. `npm run build --workspace apps/api`와 최종 Docker 웹 빌드도 종료 코드 0이다.
+- `apps/web`에서 `node --test --test-reporter=tap --test-name-pattern='Step 15|Step 14 실제' test/admin-importance.live.mjs`를 일회용 PostgreSQL 17.11, 합성 관리자와 별도 Next.js 프로덕션 프록시로 실행했다. 최종 실행의 브라우저 **84개 모두 통과**했으며 일괄 화면 35개와 기존 목록 49개다. 실제 API와 DB 시나리오 **5개도 모두 통과**했다. 상위 실행 6개는 종료 코드 0이며 브라우저 실행 래퍼를 별도 시나리오로 중복 집계하지 않는다. 서로 다른 시나리오는 합계 **89개**다.
+- 브라우저 검증은 응답 유실과 30초 대기 후 조회 전환, 원래 집계 보존, 다섯 관측 상태, 미확정 후보만 다음 조회, 자동 20회 종료와 수동 재확인, 중복 읽기 차단, 통신과 5xx 및 손상 응답 뒤 마지막 관측값 보존을 포함한다. 403과 잘못된 응답의 자동 중단, 두 Retry-After 형식, 상태 조회 무응답, 인증 401, 이전 실행의 늦은 응답, 탭 복귀 중 인증 오류 및 모달 보존, 안전한 텍스트와 모바일 100건의 긴 사유도 통과했다.
+- 실제 API 검증은 승인과 거절을 각각 COMMIT한 뒤 브라우저 응답만 유실시켜 현재 DB 상태로 확인했다. 원래 결과는 확인 필요로 남고 처리 POST는 각각 한 번이었다. 실제 PENDING 조회 뒤 별도 요청이 거절한 상태와 사유도 원래 승인 요청의 성공으로 바꾸지 않았다. 기존 Step 14의 실제 혼합 결과 승인과 공통 사유 거절 검증도 통과했다.
+- 최초 브라우저 실행은 83개 중 81개 통과, 2개 실패였다. 프로그램으로 클릭한 버튼이 초점을 옮긴다는 잘못된 기대값과 실제 조작 시간까지 진행되는 가상 시계의 30초 경계를 보정했다. 다음 실행은 84개 중 83개 통과, 1개 실패였으며 같은 원인의 3초 경계였다. 가상 시계를 공통 함수에서 멈추고 필요한 시간만 직접 진행하도록 수정했다. 그다음 실행 래퍼는 도중 SIGTERM(143)으로 종료되어 전체 성공 근거에서 제외했다. 종료 코드를 별도 파일에 보관한 최종 실행에서 위 84개와 실제 API 5개가 모두 통과했다.
+
+Playwright 1.64.0 실행 모듈은 `/tmp/mvp3-step15-tools`에 준비하고 기존 Chromium, 임시 공유 라이브러리와 한국어 글꼴을 재사용했다. 프로젝트 의존성이나 시스템 패키지를 변경하지 않았다. 실제 온통청년 호출은 실행하지 않았다.
+
+### 로컬 반영과 정리
+
+`docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml build web`와 `up -d --no-deps --no-build --wait --wait-timeout 90 web`가 통과했다. 기존 API와 DB의 컨테이너 ID 및 healthy 상태를 유지했고 웹도 healthy다. `http://localhost:3000/admin/reviews`에서 최신 화면을 확인할 수 있다.
+
+로컬 반영 후 `apps/web`에서 `node --test --test-reporter=tap test/admin-batch-reviews.browser.mjs`의 **35개도 모두 통과**했다. 실제 로그인과 합성 목록, 처리 및 상태 응답을 사용해 개발 정책에 검수 쓰기나 수집을 실행하지 않았다. 데스크톱 관측 상태와 모바일 모달을 직접 확인했다. 최종 격리 실행의 합성 계정 파일, 임시 웹과 스키마를 정리했고 중단된 실행의 잔여 스키마 및 임시 웹도 제거했다. 테스트 스키마 잔여 0개 확인 후 이번 일회용 DB를 제거했다.
+
+로그는 `/tmp/mvp3-step15-` 접두사의 `typecheck-final.log`, `api-build.log`, `verified-complete.log`, `verified-exit.txt`, `browser.log`, `deployed.log`, `web-build-final.log`, `web-up.log`, `before.txt`, `after.txt`, `schema-cleanup.log`, `cleanup.log`와 `site.log`다. 최초 실패와 중단 근거는 `live-initial.log`, `live-final.log`와 `verified.log`에 남겼다. 화면은 `observation.png`, `mobile.png`, `live-approve.png`와 `live-reject.png`다.
+
+API 계약, DB 스키마와 Migration, 환경 파일 및 SPEC 의미의 변경은 없다. PLAN과 SUMMARY만 Step 15 완료로 맞췄다. 실제 100건의 프록시 30초 전후, 연결 종료 후 서버의 뒤 후보 처리 지속과 경쟁 인수는 계획대로 Step 16에 남긴다. 이번 Step의 남은 오류는 없으며 다음 Step은 진행하지 않았다.
+
+핵심 코드 읽는 순서: `review-batch-status.tsx`의 응답 검사 → 조회와 타이머 및 종료 정리 → 관측값 표시 → `review-batch-actions.tsx`의 연결과 원래 집계 보존. 검증은 `admin-batch-reviews.browser.mjs`의 Step 15 시나리오와 `admin-importance.live.mjs`의 실제 응답 유실 및 다른 요청 처리 시나리오를 참고한다.
+
+추천 커밋: `feat: 일괄 검수 응답 유실 후 상태 재확인 화면 추가`.

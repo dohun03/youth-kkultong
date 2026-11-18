@@ -6,6 +6,7 @@ import type { KeyboardEvent } from 'react';
 import { batchRejectSchema, batchReviewSchema } from '@youth-kkultong/shared';
 import type { BatchReviewItem, BatchReviewResponse, BatchReviewResult, ReviewListItem } from '@youth-kkultong/shared';
 import { useAdminSession } from '../admin-session';
+import { BatchStatusControls, BatchStatusObservation, useBatchReviewStatus } from './review-batch-status';
 
 /** 모달을 열 때 고정하는 처리 대상과 목록 갱신 뒤에도 표시할 제목 */
 type Target = BatchReviewItem & { title: string };
@@ -39,7 +40,7 @@ function BatchSummary({ summary }: { summary: BatchReviewResponse['summary'] }) 
 /** 서버 원문을 출력하지 않고 후보별 결과 코드에 맞는 안전한 안내를 제공 */
 function resultMessage(item: BatchReviewResult, action: Confirmation['action']): string {
   if (item.outcome === 'SUCCESS') return action === 'approve' ? '승인한 내용이 공개에 반영되었습니다.' : '공통 사유로 거절했습니다. 현재 공개본을 유지합니다.';
-  if (item.outcome === 'UNKNOWN') return '반영 여부를 확인하지 못했습니다. 처리 이력과 최신 상태를 확인해 주세요.';
+  if (item.outcome === 'UNKNOWN') return '원래 요청의 반영 여부를 확인하지 못했습니다. 아래 현재 DB 상태를 확인해 주세요.';
   if (item.outcome === 'CONFLICT') {
     if (item.code === 'REVIEW_NOT_PENDING') return '이미 처리되었거나 대체된 검수 후보입니다. 최신 상세를 확인해 주세요.';
     if (item.code === 'REVIEW_CONTENT_CONFLICT') return '검수 대상의 내용이 변경되었습니다. 최신 상세를 확인해 주세요.';
@@ -100,6 +101,7 @@ export function ReviewBatchActions({ selectedItems, onComplete }: {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<BatchResult | null>(null);
+  const status = useBatchReviewStatus(result?.response ?? null);
   const [showResult, setShowResult] = useState(false);
   const [retryAt, setRetryAt] = useState(0);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -267,6 +269,7 @@ export function ReviewBatchActions({ selectedItems, onComplete }: {
           <BatchSummary summary={result.response.summary} /></p>
         <button ref={resultButtonRef} type="button" className="admin-search-button admin-batch-view" disabled={submitting}
           aria-haspopup="dialog" onClick={() => setShowResult(true)}><ReviewActionIcon name="results" />결과 보기</button>
+        {result.response.summary.unknown > 0 && <BatchStatusControls status={status} />}
       </section>
       {showResult && <dialog ref={resultDialogRef} className="admin-batch-dialog admin-batch-result-dialog"
         aria-labelledby="batch-result-dialog-title" onKeyDown={trapDialogFocus}
@@ -274,11 +277,15 @@ export function ReviewBatchActions({ selectedItems, onComplete }: {
         <div className="admin-batch-result-heading"><h3 id="batch-result-dialog-title">일괄 {result.action === 'approve' ? '승인' : '거절'} 처리 내역</h3>
           <button ref={resultCloseRef} type="button" className="admin-secondary" onClick={closeResult}>닫기</button></div>
         <p className="admin-batch-summary"><BatchSummary summary={result.response.summary} /></p>
-        {result.response.summary.unknown > 0 && <p className="review-warning">확인 필요 항목은 서버에서 계속 처리 중일 수 있습니다. 처리 이력과 최신 상세를 확인해 주세요.</p>}
+        {result.response.summary.unknown > 0 && <>
+          <p className="review-warning">확인 필요는 원래 요청의 결과입니다. 현재 DB 상태는 다른 요청이 처리한 결과일 수도 있어 원래 요청의 성공으로 바꾸지 않습니다.</p>
+          <BatchStatusControls status={status} />
+        </>}
         <p className="admin-description">목록을 갱신해도 마지막 처리 결과는 유지됩니다. 화면 이동이나 새로고침 후에는 <Link href="/admin/history" prefetch={false}>처리 이력</Link>에서 확인할 수 있습니다.</p>
         <ul className="admin-batch-result-list">{result.response.items.map((item, index) => <li key={item.id}>
           <div><strong>{result.targets[index].title}</strong><span className={`admin-badge is-${item.outcome.toLowerCase()}`}>{outcomeLabels[item.outcome]}</span></div>
           <p>{resultMessage(item, result.action)}</p>
+          {item.outcome === 'UNKNOWN' && <BatchStatusObservation observation={status.observations[item.id]} failed={Boolean(status.error)} />}
           <Link href={`/admin/reviews/${encodeURIComponent(item.id)}`} prefetch={false} target="_blank" rel="noopener noreferrer" aria-label={`${result.targets[index].title} 상세 (새 탭)`}>상세 보기</Link>
         </li>)}</ul>
       </dialog>}

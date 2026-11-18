@@ -11,6 +11,7 @@ const username = /^아이디: (.+)$/m.exec(credentials)?.[1];
 const password = /^비밀번호: (.+)$/m.exec(credentials)?.[1];
 const listPath = /\/api\/v1\/admin\/reviews\?/;
 const batchPath = /\/api\/v1\/admin\/reviews\/batch-(approve|reject)$/;
+const statusPath = '**/api/v1/admin/reviews/batch-status';
 let browser, cookies;
 
 /** 실제 인증 쿠키를 준비하며 처리 API는 테스트별 합성 응답만 사용 */
@@ -58,6 +59,7 @@ async function withPage(run, count = 4) {
     posts.push(route.request().postDataJSON());
     return route.fulfill({ json: responseFor(route.request()) });
   });
+  await page.route(statusPath, (route) => route.fulfill({ json: statusFor(route.request()) }));
   try {
     await page.goto(`${origin}/admin/reviews`);
     await page.locator('.admin-review-summary').waitFor();
@@ -77,6 +79,33 @@ function responseFor(request, outcomes) {
   return { items, summary: { total: items.length, ...Object.fromEntries([
     ['success', 'SUCCESS'], ['conflict', 'CONFLICT'], ['failed', 'FAILED'], ['unknown', 'UNKNOWN'],
   ].map(([key, outcome]) => [key, items.filter((item) => item.outcome === outcome).length])) } };
+}
+
+/** 상태 재조회는 요청 순서의 현재 관측값을 반환하며 실제 정책과 분리 */
+function statusFor(request, statuses = []) {
+  return { checkedAt: '2026-11-19T01:00:00.000Z', items: request.postDataJSON().ids.map((id, index) => {
+    const status = statuses[index] ?? 'PENDING';
+    return status === 'MISSING' ? { id, found: false } : { id, found: true, status,
+      contentHash: 'a'.repeat(64), baseContentHash: null,
+      reviewedBy: ['APPROVED', 'REJECTED'].includes(status) ? '<script>다른 관리자</script>' : null,
+      closedAt: status === 'PENDING' ? null : '2026-11-19T00:59:00.000Z',
+      rejectionReason: status === 'REJECTED' ? '<script>거절 사유</script>\n다음 줄' : null,
+      supersededReason: status === 'SUPERSEDED' ? 'SOURCE_CHANGED' : null };
+  }) };
+}
+
+/** 실제 클릭 시간에 영향을 받지 않도록 가상 시계를 멈추고 경계값을 직접 진행 */
+async function installClock(page) {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
+}
+
+/** 다음 자동 조회의 요청과 완료를 가상 시계로 진행 */
+async function nextStatus(page, milliseconds = 3100) {
+  const response = page.waitForResponse(statusPath);
+  await page.clock.runFor(milliseconds);
+  await response;
+  await page.waitForFunction(() => ![...document.querySelectorAll('.admin-batch-status-controls button')].some((el) => el.disabled));
 }
 
 /** 현재 페이지를 선택하고 해당 확인 모달을 열기 */
@@ -248,7 +277,10 @@ test('처리 뒤 갱신된 현재 목록의 후보와 최신 해시만 다시 �
 for (const failure of ['network', '500', 'invalid', 'summary']) {
   test(`일괄 응답 ${failure}은 확인 필요로 보존하고 POST를 반복하지 않는다`, async () => {
     await withPage(async (page, data) => {
+      await installClock(page);
       let calls = 0;
+      const queries = [];
+      await page.route(statusPath, (route) => { queries.push(route.request().postDataJSON()); return route.fulfill({ json: statusFor(route.request()) }); });
       await page.route(batchPath, (route) => {
         calls++;
         const json = responseFor(route.request());
@@ -260,6 +292,9 @@ for (const failure of ['network', '500', 'invalid', 'summary']) {
       await page.getByRole('button', { name: '승인 확정' }).click();
       await page.locator('.admin-batch-result').waitFor();
       await showResults(page);
+      await nextStatus(page);
+      assert.deepEqual(queries, [{ ids: data.map(({ id }) => id) }]);
+      assert.equal(await page.getByText('현재 DB 상태: 아직 대기', { exact: true }).count(), data.length);
       assert.deepEqual(await page.locator('.admin-batch-result-list .admin-badge').allTextContents(), data.map(() => '확인 필요'));
       await page.getByRole('button', { name: '닫기', exact: true }).click();
       await page.getByRole('button', { name: '새로고침', exact: true }).click();
@@ -271,7 +306,7 @@ for (const failure of ['network', '500', 'invalid', 'summary']) {
 
 test('브라우저는 30초까지 기다리고 시간 초과 후 확인 필요로 보존한다', async () => {
   await withPage(async (page) => {
-    await page.clock.install();
+    await installClock(page);
     let release, calls = 0;
     const held = new Promise((resolve) => { release = resolve; });
     await page.route(batchPath, async (route) => { calls++; await held; await route.fulfill({ json: responseFor(route.request()) }).catch(() => {}); });
@@ -286,6 +321,8 @@ test('브라우저는 30초까지 기다리고 시간 초과 후 확인 필요�
       assert.equal(calls, 1);
       await showResults(page);
       assert.equal(await page.locator('.admin-batch-result-list .is-unknown').count(), 4);
+      await nextStatus(page);
+      assert.equal(await page.getByText('현재 DB 상태: 아직 대기', { exact: true }).count(), 4);
     } finally { release(); }
   });
 });
@@ -294,7 +331,9 @@ for (const status of [400, 403, 429]) {
   test(`전체 HTTP ${status} 거부는 결과와 구분하고 재전송 없이 확인 폼을 유지한다`, async () => {
     await withPage(async (page) => {
       let calls = 0;
-      await page.clock.install();
+      let queries = 0;
+      await installClock(page);
+      await page.route(statusPath, (route) => { queries++; return route.fulfill({ json: statusFor(route.request()) }); });
       await page.route(batchPath, (route) => { calls++; return route.fulfill({ status, headers: { 'Retry-After': '10' }, json: {} }); });
       await open(page);
       await page.getByRole('button', { name: '승인 확정' }).click();
@@ -307,6 +346,8 @@ for (const status of [400, 403, 429]) {
         assert.equal(await page.getByRole('button', { name: '승인 확정' }).isEnabled(), true);
       }
       assert.equal(calls, 1);
+      await page.clock.runFor(5000);
+      assert.equal(queries, 0);
       await page.getByRole('button', { name: '취소', exact: true }).click();
     });
   });
@@ -395,4 +436,275 @@ test('작업 버튼의 아이콘과 대비 색상 및 결과 상태 배지를 �
     assert.equal(new Set(colors).size, 4);
     await page.screenshot({ path: '/tmp/mvp3-result-style-desktop.png' });
   });
+});
+
+test('UNKNOWN만 자동 조회하고 승인 관측 뒤에도 원래 성공 집계를 바꾸지 않는다 (Step 15, T3-25)', async () => {
+  await withPage(async (page, data) => {
+    await installClock(page);
+    let writes = 0;
+    const queries = [];
+    await page.route(batchPath, (route) => { writes++; return route.fulfill({ json: responseFor(route.request(), ['SUCCESS', 'CONFLICT', 'FAILED', 'UNKNOWN']) }); });
+    await page.route(statusPath, (route) => { queries.push(route.request().postDataJSON()); return route.fulfill({ json: statusFor(route.request(), ['APPROVED']) }); });
+    await open(page);
+    await page.getByRole('button', { name: '승인 확정' }).click();
+    await showResults(page);
+    await page.clock.runFor(2900);
+    assert.equal(queries.length, 0);
+    await nextStatus(page, 200);
+    assert.deepEqual(queries, [{ ids: [data[3].id] }]);
+    await page.getByText('현재 DB 상태: 승인 상태 확인', { exact: true }).waitFor();
+    assert.deepEqual(await page.locator('.admin-batch-result-list .admin-badge').allTextContents(), ['성공', '충돌', '실패', '확인 필요']);
+    assert.deepEqual(await page.locator('.admin-batch-result-dialog .admin-batch-count').allTextContents(), ['성공 1건', '충돌 1건', '실패 1건', '확인 필요 1건']);
+    assert.equal(await page.getByText('처리자: <script>다른 관리자</script>', { exact: true }).count(), 1);
+    assert.equal(await page.locator('.admin-batch-observation script').count(), 0);
+    await page.clock.runFor(65000);
+    assert.equal(queries.length, 1);
+    assert.equal(writes, 1);
+  });
+});
+
+test('승인, 거절, 대체, 아직 대기와 없는 후보를 구분하고 미확정 후보만 다음 자동 조회에 포함한다 (Step 15)', async () => {
+  await withPage(async (page, data) => {
+    await installClock(page);
+    const queries = [];
+    await page.route(batchPath, (route) => route.fulfill({ json: responseFor(route.request(), data.map(() => 'UNKNOWN')) }));
+    await page.route(statusPath, (route) => {
+      queries.push(route.request().postDataJSON().ids);
+      return route.fulfill({ json: statusFor(route.request(), queries.length === 1
+        ? ['APPROVED', 'REJECTED', 'SUPERSEDED', 'PENDING', 'MISSING'] : ['APPROVED', 'REJECTED']) });
+    });
+    await open(page, '거절');
+    await page.getByLabel('공통 거절 사유', { exact: false }).fill('원래 요청의 사유');
+    await page.getByRole('button', { name: '거절 확정' }).click();
+    await showResults(page);
+    await nextStatus(page);
+    assert.deepEqual(await page.locator('.admin-batch-observation b').allTextContents(),
+      ['승인 상태 확인', '거절 상태 확인', '대체됨', '아직 대기', '조회 불가'].map((label) => `현재 DB 상태: ${label}`));
+    await page.getByText('대체 사유: 원본 변경', { exact: true }).waitFor();
+    await page.getByText('거절 사유: <script>거절 사유</script>\n다음 줄', { exact: true }).waitFor();
+    assert.equal(await page.locator('.admin-batch-observation script').count(), 0);
+    await nextStatus(page);
+    assert.deepEqual(queries, [data.map(({ id }) => id), data.slice(3).map(({ id }) => id)]);
+    await page.clock.runFor(10000);
+    assert.equal(queries.length, 2);
+  }, 5);
+});
+
+test('자동 조회 20회 뒤 멈추고 수동 재조회만 계속하며 확인 필요 집계를 유지한다 (Step 15)', async () => {
+  await withPage(async (page, data) => {
+    await installClock(page);
+    let queries = 0, writes = 0;
+    await page.route(batchPath, (route) => { writes++; return route.abort('failed'); });
+    await page.route(statusPath, (route) => { queries++; return route.fulfill({ json: statusFor(route.request(), queries > 20 ? data.map(() => 'APPROVED') : []) }); });
+    await open(page);
+    await page.getByRole('button', { name: '승인 확정' }).click();
+    await page.locator('.admin-batch-result').waitFor();
+    for (let index = 0; index < 20; index++) await nextStatus(page);
+    await page.getByText('자동 조회 20회를 마쳤습니다.', { exact: false }).waitFor();
+    await page.clock.runFor(120000);
+    assert.equal(queries, 20);
+    const checked = page.waitForResponse(statusPath);
+    await page.getByRole('button', { name: '상태 다시 조회', exact: true }).click();
+    await checked;
+    await page.getByText('확인 필요 항목의 현재 종료 상태를 확인했습니다.', { exact: true }).waitFor();
+    await showResults(page);
+    assert.equal(await page.getByText('현재 DB 상태: 승인 상태 확인', { exact: true }).count(), 4);
+    assert.equal(await page.locator('.admin-batch-result-list .is-unknown').count(), 4);
+    assert.equal(queries, 21);
+    assert.equal(writes, 1);
+  });
+});
+
+for (const failure of ['network', '500', 'invalid', 'order', 'timestamp', 'field', '403']) {
+  test(`상태 조회 ${failure} 실패 시 마지막 대기 관측값과 시각을 보존한다 (Step 15)`, async () => {
+    await withPage(async (page, data) => {
+      await installClock(page);
+      let queries = 0;
+      await page.route(batchPath, (route) => route.fulfill({ json: responseFor(route.request(), data.map(() => 'UNKNOWN')) }));
+      await page.route(statusPath, (route) => {
+        queries++;
+        const json = statusFor(route.request(), queries === 1 ? [] : data.map(() => 'APPROVED'));
+        if (queries === 1) return route.fulfill({ json });
+        if (failure === 'order') json.items.reverse();
+        if (failure === 'timestamp') json.checkedAt = 'bad';
+        if (failure === 'field') delete json.items[0].reviewedBy;
+        return failure === 'network' ? route.abort('failed') : route.fulfill({ status: failure === '500' ? 500 : failure === '403' ? 403 : 200, json: failure === 'invalid' ? {} : json });
+      });
+      await open(page);
+      await page.getByRole('button', { name: '승인 확정' }).click();
+      await showResults(page);
+      await nextStatus(page);
+      const previous = await page.locator('.admin-batch-observation').allTextContents();
+      const button = page.getByRole('dialog').getByRole('button', { name: '상태 다시 조회', exact: true });
+      await button.click();
+      await page.getByRole('dialog').getByRole('alert').waitFor();
+      assert.deepEqual(await page.locator('.admin-batch-observation').allTextContents(), previous);
+      assert.equal(queries, 2);
+      if (!['network', '500'].includes(failure)) {
+        await page.clock.runFor(65000);
+        assert.equal(queries, 2);
+        await page.getByRole('dialog').getByText('자동 조회를 중단했습니다.', { exact: false }).waitFor();
+      }
+      await page.unroute(statusPath);
+      await page.route(statusPath, (route) => route.fulfill({ json: statusFor(route.request(), data.map(() => 'REJECTED')) }));
+      await button.click();
+      await page.getByText('현재 DB 상태: 거절 상태 확인', { exact: true }).first().waitFor();
+      assert.equal(await page.getByRole('dialog').getByRole('alert').count(), 0);
+    });
+  });
+}
+
+for (const format of ['seconds', 'date']) {
+  test(`429의 ${format} Retry-After 동안 수동과 자동 조회를 모두 대기한다 (Step 15)`, async () => {
+    await withPage(async (page, data) => {
+      await installClock(page);
+      let queries = 0;
+      await page.route(batchPath, (route) => route.abort('failed'));
+      await page.route(statusPath, async (route) => {
+        queries++;
+        const header = format === 'seconds' ? '10' : new Date(await page.evaluate(() => Date.now()) + 10000).toUTCString();
+        return queries === 1 ? route.fulfill({ status: 429, headers: { 'Retry-After': header }, json: {} })
+          : route.fulfill({ json: statusFor(route.request(), data.map(() => 'APPROVED')) });
+      });
+      await open(page);
+      await page.getByRole('button', { name: '승인 확정' }).click();
+      await page.locator('.admin-batch-result').waitFor();
+      await page.clock.runFor(3100);
+      await page.locator('.admin-batch-status-controls').getByRole('alert').waitFor();
+      const button = page.getByRole('button', { name: '상태 다시 조회', exact: true });
+      assert.equal(await button.isDisabled(), true);
+      await page.clock.runFor(8800);
+      assert.equal(queries, 1);
+      assert.equal(await button.isDisabled(), true);
+      await nextStatus(page, 1500);
+      assert.equal(queries, 2);
+    });
+  });
+}
+
+test('조회 중 수동 중복과 탭 복귀는 조회 및 처리 POST를 추가하지 않고 열린 모달을 유지한다 (Step 15, T3-25)', async () => {
+  await withPage(async (page, data) => {
+    await installClock(page);
+    let release, queries = 0, writes = 0;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route(batchPath, (route) => { writes++; return route.abort('failed'); });
+    await page.route(statusPath, async (route) => { queries++; await held; await route.fulfill({ json: statusFor(route.request(), data.map(() => 'APPROVED')) }).catch(() => {}); });
+    await open(page);
+    await page.getByRole('button', { name: '승인 확정' }).click();
+    await showResults(page);
+    const dialog = await page.getByRole('dialog').elementHandle();
+    await page.getByRole('dialog').getByRole('button', { name: '상태 다시 조회', exact: true }).evaluate((button) => { button.click(); button.click(); });
+    await page.getByRole('dialog').getByText('현재 DB 상태를 조회하고 있습니다.', { exact: true }).waitFor();
+    try {
+      await page.route('**/api/v1/admin/auth/me', (route) => route.fulfill({ status: 503, json: {} }));
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); });
+      await page.clock.runFor(500);
+      await page.locator('.admin-auth-notice').waitFor();
+      await page.clock.runFor(10000);
+      assert.equal(await dialog.evaluate((el) => el.isConnected && el.open), true);
+      assert.equal(queries, 1);
+      assert.equal(writes, 1);
+      assert.equal(await page.getByRole('dialog').getByRole('button', { name: '상태 다시 조회', exact: true }).isDisabled(), true);
+    } finally { release(); }
+    await page.getByText('현재 DB 상태: 승인 상태 확인', { exact: true }).first().waitFor();
+    assert.equal(await dialog.evaluate((el) => el.isConnected && el.open), true);
+    assert.equal(await page.getByRole('button', { name: '닫기', exact: true }).evaluate((el) => el === document.activeElement), true);
+    await page.screenshot({ path: '/tmp/mvp3-step15-observation.png' });
+  });
+});
+
+test('첫 조회 실패는 조회 불가로 표시하고 30초 무응답 뒤에도 자동 쓰기를 반복하지 않는다 (Step 15)', async () => {
+  await withPage(async (page) => {
+    await installClock(page);
+    let release, queries = 0, writes = 0;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route(batchPath, (route) => { writes++; return route.abort('failed'); });
+    await page.route(statusPath, async (route) => { queries++; await held; await route.fulfill({ json: statusFor(route.request()) }).catch(() => {}); });
+    await open(page);
+    await page.getByRole('button', { name: '승인 확정' }).click();
+    await showResults(page);
+    await page.clock.runFor(3100);
+    await page.getByRole('dialog').getByText('현재 DB 상태를 조회하고 있습니다.', { exact: true }).waitFor();
+    try {
+      await page.clock.runFor(29800);
+      assert.equal(await page.getByRole('dialog').getByRole('alert').count(), 0);
+      assert.equal(queries, 1);
+      await page.clock.runFor(200);
+      await page.getByRole('dialog').getByRole('alert').waitFor();
+      assert.equal(await page.getByText('현재 DB 상태: 조회 불가', { exact: true }).count(), 4);
+      assert.equal(await page.locator('.admin-batch-observation time').count(), 0);
+      assert.equal(writes, 1);
+    } finally { release(); }
+  });
+});
+
+test('상태 조회 401은 인증 만료로 이동하고 결과 메모리와 자동 조회를 제거한다 (Step 15)', async () => {
+  await withPage(async (page) => {
+    await installClock(page);
+    let queries = 0;
+    await page.route(batchPath, (route) => route.abort('failed'));
+    await open(page);
+    await page.getByRole('button', { name: '승인 확정' }).click();
+    await showResults(page);
+    await page.route('**/api/v1/admin/auth/me', (route) => route.fulfill({ status: 401, json: {} }));
+    await page.route(statusPath, (route) => { queries++; return route.fulfill({ status: 401, json: {} }); });
+    await page.clock.runFor(3100);
+    await page.waitForURL('**/admin/login');
+    assert.equal(await page.locator('.admin-batch-result, dialog').count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('youth-kkultong:admin:review-list:v1')), null);
+    await page.clock.runFor(65000);
+    assert.equal(queries, 1);
+  });
+});
+
+test('새 처리 결과가 생기면 이전 조회를 취소하고 늦은 관측값으로 덮어쓰지 않는다 (Step 15)', async () => {
+  await withPage(async (page, data) => {
+    await installClock(page);
+    let release, queries = 0, writes = 0;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route(batchPath, (route) => { writes++; return route.fulfill({ json: responseFor(route.request(), data.map(() => writes === 1 ? 'UNKNOWN' : 'SUCCESS')) }); });
+    await page.route(statusPath, async (route) => { queries++; await held; await route.fulfill({ json: statusFor(route.request(), data.map(() => 'REJECTED')) }).catch(() => {}); });
+    await open(page);
+    await page.getByRole('button', { name: '승인 확정' }).click();
+    await page.locator('.admin-batch-result').waitFor();
+    await page.clock.runFor(3100);
+    await page.getByText('현재 DB 상태를 조회하고 있습니다.', { exact: true }).waitFor();
+    try {
+      await page.locator('.admin-review-summary').waitFor();
+      await open(page);
+      await page.getByRole('button', { name: '승인 확정' }).click();
+      await page.waitForFunction(() => document.querySelector('.admin-batch-count.is-success')?.textContent === '성공 4건');
+    } finally { release(); }
+    await showResults(page);
+    await page.clock.runFor(65000);
+    assert.equal(await page.locator('.admin-batch-observation, .admin-batch-status-controls').count(), 0);
+    assert.equal(await page.locator('.admin-batch-result-list .is-success').count(), 4);
+    assert.equal(writes, 2);
+    assert.equal(queries, 1);
+  });
+});
+
+test('100건의 긴 거절 관측값도 모바일 모달 안에서 줄바꿈하고 초점과 원래 집계를 유지한다 (Step 15)', async () => {
+  await withPage(async (page, data) => {
+    await installClock(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByLabel('표시 개수', { exact: true }).selectOption('100');
+    await page.waitForFunction(() => document.querySelectorAll('.admin-review-row').length === 100);
+    await page.route(batchPath, (route) => route.fulfill({ json: responseFor(route.request(), data.map(() => 'UNKNOWN')) }));
+    await page.route(statusPath, (route) => {
+      const json = statusFor(route.request(), data.map(() => 'REJECTED'));
+      for (const item of json.items) item.rejectionReason = '긴사유'.repeat(333) + '\n다음 줄';
+      return route.fulfill({ json });
+    });
+    await open(page);
+    await page.getByRole('button', { name: '승인 확정' }).click();
+    await showResults(page);
+    await nextStatus(page);
+    assert.equal(await page.getByText('현재 DB 상태: 거절 상태 확인', { exact: true }).count(), 100);
+    assert.equal(await page.locator('.admin-batch-result-list .is-unknown').count(), 100);
+    assert.equal(await page.getByRole('button', { name: '닫기', exact: true }).evaluate((el) => el === document.activeElement), true);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.equal(await page.getByRole('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight), true);
+    await page.screenshot({ path: '/tmp/mvp3-step15-mobile.png' });
+  }, 100);
 });
