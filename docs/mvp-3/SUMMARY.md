@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-18, 상태: Step 1~11 완료, 별도 관리자 UX 개선
+수정일: 2026-11-18, 상태: Step 1~12 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -740,3 +740,58 @@ HTTP 계약, DB 스키마, 의존성과 SPEC 의미의 변경은 없다. 다음 
 핵심 코드 읽는 순서: `policy-reviews-batch.service.ts`의 approve/reject 진입점 → run의 순차 호출과 결과 집계 → failureResult의 안전한 오류 변환 → 기존 개별 승인/거절 서비스와 Step 10 실행 함수. 신규 단위 테스트에서 순서를, 통합 테스트에서 실제 DB 반영과 롤백을 확인할 수 있다.
 
 추천 커밋: `feat: 후보별 일괄 검수 처리와 결과 집계 추가`.
+
+
+## 23. Step 12 일괄 검수와 상태 재조회 API (2026-11-18)
+
+사용자 요청으로 Step 11을 `4c1f213` (`feat: 후보별 일괄 검수 처리와 결과 집계 추가`)로 커밋하고 Step 12를 진행했다. PLAN, SPEC 4.3절과 7.1~7.3절 및 6.6절의 신규 상태 조회 대기 상한을 기존 컨트롤러, Guard와 공용 스키마에 대조했고 충돌은 없었다.
+
+### 구현
+
+- `AdminReviewsController`에 `POST /api/v1/admin/reviews/batch-approve`, `batch-reject`, `batch-status`를 추가했다. 정적 경로를 개별 `:id` 경로 앞에 배치했다. 기존 전역 관리자 Guard로 인증과 POST Origin을 검사하고 공용 Zod 스키마로 전체 본문을 검증한 뒤 서비스를 호출한다. 처리자는 인증된 관리자 식별자만 전달한다.
+- 일괄 승인과 거절은 Step 11의 서비스를 호출하며 부분 실패와 전체 항목 실패도 항목별 결과 및 집계를 담은 200으로 반환한다. 입력 한 항목이라도 잘못되면 전체 400이고 업무 SELECT나 쓰기를 시작하지 않는다.
+- `PolicyReviewRepository.findBatchStatus`는 스냅샷을 제외한 ID, 상태, 두 해시와 처리 정보를 한 번의 SELECT로 조회한다. `PolicyReviewsReadService.findBatchStatus`는 ID별 Map을 만든 뒤 요청 순서로 조립하고 없는 ID는 found=false, 조회 시각은 checkedAt으로 반환한다. 조회 오류는 전체 오류로 전달하며 빈 성공으로 바꾸지 않는다.
+- 상태 조회에는 전용 QueryRunner를 사용해 연결 확보 5초, 조회 응답 30초, 연결 반환과 폐기 5초의 상한을 적용한다. 시간 초과와 조회 오류는 물리 소켓 종료 및 풀에서 연결 제거를 시도한다. 늦게 얻은 연결도 폐기하며 늦은 응답이나 오류가 종료된 결과를 바꾸지 못한다. 안전한 단계와 원인만 기록하고 로거 오류와 무관하게 정리를 계속한다.
+- 기존 개별 API와 읽기 메서드는 유지했다. 상태 조회는 원래 일괄 요청의 성공 여부가 아닌 현재 DB 상태를 반환하며 PENDING을 미반영 확정으로 바꾸지 않는다. 정상 접수한 일괄 업무는 HTTP 연결이 끊겨도 다음 후보 처리를 계속한다.
+
+### 검증
+
+`npm run typecheck`로 shared, API와 web을 확인했고 아래 API 테스트를 격리 PostgreSQL 17.11 및 자동 수집 비활성화 환경에서 실행해 **15개 suite, 467개 테스트 모두 통과**했다.
+
+```sh
+npm run test --workspace apps/api -- --runTestsByPath \
+  test/admin-batch-reviews.integration.spec.ts \
+  test/policy-review-batch-status.spec.ts \
+  test/policy-reviews-batch.spec.ts \
+  test/policy-reviews-batch.integration.spec.ts \
+  test/policy-review-transaction.spec.ts \
+  test/policy-review-batch-execution.integration.spec.ts \
+  test/policy-review-retry.integration.spec.ts \
+  test/policy-review-approval.integration.spec.ts \
+  test/policy-review-rejection.integration.spec.ts \
+  test/policy-review-concurrency.integration.spec.ts \
+  test/admin-review-actions.integration.spec.ts \
+  test/admin-reviews.integration.spec.ts \
+  test/request-body-limits.spec.ts \
+  test/admin-batch-validation.spec.ts \
+  test/request-protection.spec.ts
+```
+
+- 신규 실제 HTTP 65개는 실제 Nest 앱과 Guard, 본문 파서 및 DB를 사용한다. 세 경로의 인증 누락, 변조, 중복과 만료 및 Origin 거부, 0/101건, 중복 ID와 대소문자 중복, 추가 속성과 UUID 오류를 검증했다. 잘못된 단일 해시, 기준 해시 누락과 공통 사유 오류도 첫 후보 저장 전에 전체 거부됨을 확인했다.
+- 신규 단위 6개는 가상 시계로 연결 확보 5초, 상태 조회 30초, 반환과 폐기 5초, 늦은 연결 확보와 SQL 성공 및 실패, 반환 오류와 무응답, 로거 실패에도 연결 정리를 검증했다.
+- 세 실제 경로 모두 정확히 64KiB를 수신하고 1바이트 초과는 413, gzip 및 JSON 외 형식은 415, 깨진 JSON은 400이었다. Step 9의 Content-Length 없는 전송과 나머지 16KiB 경계도 기존 테스트를 재실행했다.
+- 승인과 거절 각각 실제 100건을 처리하고 UUID 정규화, 처리자와 최대 길이 공통 사유를 확인했다. 정상, 충돌과 없는 후보를 섞은 요청 및 모두 업무 실패인 요청은 200과 정확한 집계를 반환했다. 세 경로는 관리자 120회 한도를 공유하며 429와 Retry-After를 반환한다.
+- 상태 재조회는 실제 SQL 로그로 SELECT 한 번, 스냅샷 미조회와 DB 쓰기 0건을 확인했다. PENDING, APPROVED, REJECTED, SUPERSEDED와 없는 ID가 요청 순서로 반환되고 NULL과 ISO 시각 및 처리자, 사유를 보존한다. 없는 ID 100건도 같은 계약으로 조회한다.
+- 실제 COMMIT 후 응답 오류를 주입한 일괄 항목은 UNKNOWN이고 다음 항목은 성공한다. 상태 재조회는 실제 승인 상태만 반환해 원래 요청의 SUCCESS와 구분한다. 첫 승인 호출을 제어해 처리 중 PENDING을 읽고 실제 HTTP 연결을 종료한 뒤에도 두 후보가 승인됨을 확인했다. 실제 Next.js 프록시를 통한 30초 전후 및 브라우저 인수는 PLAN Step 16에 남긴다.
+
+로그는 `/tmp/mvp3-step12-` 접두사의 `typecheck.log`, `http.log`, `new-tests.log`, `tests.log`, `build.log`다. 신규 파일은 기존 API 통합 테스트와 같은 test 폴더에 배치했다.
+
+### 로컬 반영과 완료 상태
+
+Docker API 빌드 및 `up -d --no-deps --no-build --wait --wait-timeout 90 api`가 통과했다. 기존 웹과 DB의 컨테이너 ID 및 정상 실행 상태를 유지하고 실제 세 신규 경로의 미인증 요청이 401, health와 공개 검색 및 웹 `/policies`가 200임을 확인했다. 실제 사이트에 검수 쓰기나 수집을 실행하지 않았다. 같은 로그 접두사의 `up.log`, `site.log`, `preserve-before.txt`, `preserve-after.txt`에 근거를 보관했다.
+
+테스트 스키마 잔여 0개를 확인하고 이번 일회용 DB를 제거했다. `git diff --check`가 통과했다. DB 스키마, Migration, 의존성과 환경 파일 및 SPEC 의미 변경은 없다. 이미 정의한 HTTP 계약을 구현하고 PLAN과 SUMMARY의 완료 상태를 맞췄다. 화면 변경이 없어 기존 웹 빌드를 유지했다. 이번 범위의 남은 오류는 없으며 Step 13의 체크박스 선택 UI는 진행하지 않았다. Step 12 변경은 미커밋 상태다.
+
+핵심 코드 읽는 순서: `admin-reviews.controller.ts`의 batch 세 경로와 입력 파이프 → 기존 `PolicyReviewsBatchService`의 실행 및 결과 → `policy-reviews-read.service.ts`의 findBatchStatus → `policy-review.repository.ts`의 단일 SELECT → 신규 HTTP 및 상태 조회 대기 테스트.
+
+추천 커밋: `feat: 관리자 일괄 검수와 상태 재조회 API 연결`.

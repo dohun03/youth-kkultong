@@ -1,10 +1,15 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import type { AdminReviewDetail, AdminReviewQuery, PolicySnapshot, ReviewListItem, ReviewListResponse } from '@youth-kkultong/shared';
+import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import type { AdminReviewDetail, AdminReviewQuery, BatchReviewStatusResponse, PolicySnapshot, ReviewListItem, ReviewListResponse } from '@youth-kkultong/shared';
 import { DataSource } from 'typeorm';
 import { PolicyReviewRepository } from '../../repositories/policy-review.repository';
 import { calculatePolicyFieldDiff } from '../../rules/reviews/policy-field-diff';
 import { getPolicyReviewConflict } from '../../rules/reviews/policy-review-eligibility';
 import { calculatePolicyReviewImportance } from '../../rules/reviews/policy-review-importance';
+
+// 상태 재조회에 사용하는 응답 대기 상한
+const STATUS_CONNECTION_WAIT_MS = 5000;
+const STATUS_QUERY_WAIT_MS = 30000;
+const STATUS_CLEANUP_WAIT_MS = 5000;
 
 /** 관리자 검수 목록과 당시 스냅샷 및 현재 상태를 비교하는 상세 응답 조립 */
 @Injectable()
@@ -13,6 +18,139 @@ export class PolicyReviewsReadService {
     @Inject(DataSource) private readonly dataSource: DataSource,
     @Inject(PolicyReviewRepository) private readonly reviews: PolicyReviewRepository,
   ) {}
+
+  /** 후보들의 현재 상태를 요청 ID 순서대로 조회 및 반환 */
+  async findBatchStatus(ids: string[]): Promise<BatchReviewStatusResponse> {
+    // ==== 변수 선언 ==== //
+
+    const runner = this.dataSource.createQueryRunner();
+    let client: { connection: { stream: { destroy(): void } } } | undefined;
+    let stopped = false; // 타임아웃 등 문제 발생 시 전체 흐름을 강제 중단하는 플래그
+    let stage = 'CONNECT'; // 오류 상태 구분
+    const timeout = Object.assign(new Error('OPERATION_TIMEOUT'), { code: 'ETIMEDOUT' });
+
+    // ==== 함수 선언 ==== //
+
+    /** 지정된 시간까지 작업을 기다리고, 초과하면 중단 표시와 시간 초과 오류를 전달 */
+    async function bounded<T>(
+      operation: () => Promise<T>,
+      milliseconds: number
+    ): Promise<T> {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      try {
+        // 작업과 타이머 중 먼저 끝난 Promise만 성공
+        return await Promise.race([
+          // Promise 1: 전달받은 DB 작업 실행
+          Promise.resolve().then(operation),
+          // Promise 2: 제한 시간이 지나면 중단 표시를 남기고 오류 발생
+          // 타이머가 먼저 끝나도 이미 보낸 DB 작업이 멈추지 않을 수 있음
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              stopped = true;
+              reject(timeout);
+            }, milliseconds);
+          }),
+        ]);
+      } finally {
+        // 작업이 먼저 끝났다면 남아 있는 타이머를 해제
+        clearTimeout(timer);
+      }
+    }
+
+    /** 로그 기록 (발생 단계 + 시간 초과 여부만) */
+    function logCleanup(stage: string, error?: unknown): void {
+      try {
+        Logger.error(`검수 상태 조회 오류: ${stage} / ${error === timeout ? 'OPERATION_TIMEOUT' : 'OPERATION_FAILED'}`,'PolicyReviewsReadService');
+      } catch { /* 로거 실패는 영향 X */ }
+    }
+
+    /** 문제가 생긴 소켓을 종료하고 해당 연결을 DB 풀에서 제거 */
+    async function discard(): Promise<void> {
+      stopped = true;
+      if (!client) return;
+
+      // [정리 1] 연결의 실제 통신 소켓 종료
+      try { client.connection.stream.destroy(); }
+      catch (error) { logCleanup('SOCKET_CLOSE', error); }
+
+      // [정리 2] TypeORM PostgreSQL 전용 메서드로 풀에서 연결 제거
+      // 오류를 전달해 해당 연결이 다른 요청에 재사용되지 않도록 처리
+      const postgres = runner as typeof runner & { releasePostgresConnection(error: Error): Promise<void> };
+      try {
+        await bounded(
+          () => postgres.releasePostgresConnection(timeout),
+          STATUS_CLEANUP_WAIT_MS
+        );
+      } catch (error) {
+        logCleanup('DISCARD', error);
+      }
+    }
+
+    // ==== 로직 실행 ==== //
+
+    try {
+      // [1단계] 최대 5초 동안 DB 연결 확보
+      await bounded(async () => {
+        client = await runner.connect();
+
+        // 이미 시간 초과로 종료된 요청이 뒤늦게 연결을 얻었다면 바로 폐기
+        if (stopped) {
+          await discard();
+          throw timeout;
+        }
+      }, STATUS_CONNECTION_WAIT_MS);
+
+      // [2단계] 후보들의 상태와 처리 정보를 한 SELECT로 조회 (최대 30초 대기)
+      stage = 'READ';
+      const rows = await bounded(
+        () => this.reviews.findBatchStatus(runner.manager, ids),
+        STATUS_QUERY_WAIT_MS
+      );
+      if (stopped) throw timeout;
+
+      // [3단계] DB 반환 순서와 관계없이 요청한 ID 순서대로 응답 구성 (Map에 ID별 조회 결과를 보관)
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      return {
+        checkedAt: new Date().toISOString(),
+        items: ids.map((id) => {
+          const row = byId.get(id);
+          if (!row) return { id, found: false as const };
+
+          // 현재 관측한 상태와 처리 정보를 반환
+          return {
+            id,
+            found: true as const,
+            status: row.status,
+            contentHash: row.contentHash,
+            baseContentHash: row.baseContentHash,
+            reviewedBy: row.reviewedBy,
+            closedAt: row.closedAt?.toISOString() ?? null,
+            rejectionReason: row.rejectionReason,
+            supersededReason: row.supersededReason
+          };
+        }),
+      };
+
+    } catch (error) {
+      // 시간 초과 단계를 기록하고 연결을 폐기한 뒤 원래 오류 전달
+      if (error === timeout) logCleanup(stage, error);
+      await discard();
+      throw error;
+    } finally {
+      // [4단계] 정상 조회가 끝났다면 최대 5초 동안 연결을 풀에 반환
+      // 이미 discard()로 폐기한 연결은 stopped=true이므로 아래 반환을 건너뜀
+      if (!stopped) {
+        try {
+          await bounded(() => runner.release(), STATUS_CLEANUP_WAIT_MS);
+        } catch (error) {
+          // 반환 실패 시 연결을 폐기하며, 앞서 확인한 조회 결과는 유지
+          logCleanup('RELEASE', error);
+          await discard();
+        }
+      }
+    }
+  }
 
   /** 필터를 적용한 검수 목록과 페이지 정보 반환 */
   async findList(query: AdminReviewQuery): Promise<ReviewListResponse> {

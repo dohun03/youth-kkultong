@@ -33,6 +33,17 @@ export interface SupersededReviewInput {
 export class PolicyReviewRepository {
   constructor(@Inject(ENVIRONMENT) private readonly environment: Environment) {}
 
+  /** 스냅샷을 제외한 후보 상태와 처리 정보를 한 SELECT로 조회 */
+  findBatchStatus(manager: EntityManager, ids: string[]) {
+    return manager.getRepository(PolicyReview).find({
+      select: {
+        id: true, status: true, contentHash: true, baseContentHash: true,
+        reviewedBy: true, closedAt: true, rejectionReason: true, supersededReason: true,
+      },
+      where: { id: In(ids) },
+    });
+  }
+
   /** 필터에 맞는 건수 및 목록 조회 */
   async findReviewList(manager: EntityManager, input: AdminReviewQuery): Promise<{
     rows: PolicyReviewSnapshotListRow[]; total: number;
