@@ -3,6 +3,9 @@ import type { Pagination } from './admin.js';
 /** 수집 접수부터 종료까지의 실행 상태 */
 export type IngestionRunStatus = 'ACCEPTED' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'INTERRUPTED';
 
+/** 수집을 시작한 경로 */
+export type IngestionRunTrigger = 'WEB' | 'CLI' | 'CRON';
+
 /** 정책 저장의 실제 DB 반영 여부 */
 export type IngestionCommitOutcome = 'NOT_COMMITTED' | 'COMMITTED' | 'UNKNOWN';
 
@@ -32,7 +35,7 @@ export interface SafeIngestionFailure {
 export interface IngestionRunView {
   id: string;
   source: 'youthcenter';
-  trigger: 'WEB' | 'CLI' | 'CRON';
+  trigger: IngestionRunTrigger;
   requestId: string | null;
   requestedBy: string | null;
   status: IngestionRunStatus;

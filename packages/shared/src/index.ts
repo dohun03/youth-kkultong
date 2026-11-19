@@ -15,7 +15,8 @@ export {
 } from './admin.schema.js';
 export type {
   IngestionCommitOutcome, IngestionRunListQuery, IngestionRunListResponse, IngestionRunRequest,
-  IngestionRunResponse, IngestionRunResult, IngestionRunStage, IngestionRunStatus, IngestionRunView,
+  IngestionRunResponse, IngestionRunResult, IngestionRunStage, IngestionRunStatus, IngestionRunTrigger,
+  IngestionRunView,
   IngestionStatusQuery, IngestionStatusResponse, SafeIngestionFailure,
 } from './admin-ingestion.js';
 export {

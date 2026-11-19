@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-19, 상태: Step 1~17 완료, 별도 관리자 UX 개선
+수정일: 2026-11-19, 상태: Step 1~18 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -1062,3 +1062,25 @@ API 응답 형식, DB 스키마, Migration, 웹 화면과 패키지 변경은 �
 핵심 코드 읽는 순서: `admin-ingestion.ts`의 실행 및 응답 타입 → `admin-ingestion.schema.ts`의 입력과 실행 상세 검증 → `admin-ingestion-contract.spec.ts`의 경계 사례.
 
 추천 커밋: `feat: 수집 실행 조회와 접수 공용 계약 정의`.
+
+## 32. Step 18 완료 — 수집 실행 테이블과 엔티티 (2026-11-19)
+
+Step 17을 `f9dcc46`(`feat: 수집 실행 조회와 접수 공용 계약 정의`)으로 커밋한 뒤 AGENT_RULES → PLAN Step 18 → SPEC 5장과 T3-27 → Step 17 완료 기록 → 기존 Migration, 엔티티, DB와 로그 배치를 확인했다. 새 테이블은 Ingestion 소유로 두고 기존 정책, 검수와 지역 테이블은 수정하지 않았다.
+
+- `ingestion/entities/ingestion-run.entity.ts`에 실행 ID, 출처, 실행 방식, 웹 요청 ID, 상태, 단계, DB 반영 여부, 확정 집계, 안전한 실패 정보, 잠금 세션 PID와 시각을 정의했다. 상태별 시작 및 종료 시각과 결과 NULL 규칙을 CHECK 메타데이터에 반영했다.
+- `1795114800000-create-ingestion-runs.ts`는 한 트랜잭션에서 `ingestion_runs`와 요청 ID 유일성, 출처당 활성 실행 유일성, 목록 및 마지막 정상 실행 인덱스를 만든다. JSONB의 필수 키, 추가 키, 정수 범위와 실패 항목을 검사하는 두 스키마 내부 함수를 CHECK에 연결했다. 실행 이력을 지우는 역이관은 차단한다.
+- 격리 PostgreSQL의 기존 Migration 3개와 합성 원본, 검수 및 지역 자료 위에 새 Migration을 적용했다. 기존 행의 전체 체크섬이 전후 일치했고, 같은 requestId와 활성 출처, 결과 JSON 누락과 범위 초과, 잘못된 시각, 원본 오류 필드가 거부됐다. 기존 관리자 CLI의 Migration 개수 검사와 과거 백업 복원 스크립트의 기대값을 4개로 맞췄다.
+
+개발 DB 적용 전 실행 중인 쿼리와 Advisory Lock은 각 0개였다. DB와 API 수집 로그를 `backups/mvp3-step18-20261119-121231/`에 백업했다. DB dump는 SHA-256을 기록했다. `npm run migration:run --workspace apps/api`로 새 Migration 1개를 적용했고 `ingestion_runs`는 0건이다. 기존 테이블의 전후 건수와 체크섬은 모두 동일하다: 공개 정책 3,391건, 원본 3,963건, 검수 1,056건, 지역 537건. 기존 API와 웹 컨테이너는 유지했다.
+
+검증: `npm run typecheck`, `npm run build --workspace apps/api`, 격리 DB의 `ingestion-run-migration.integration.spec.ts`, `admin-cli.integration.spec.ts`, `database.spec.ts` 총 3개 suite와 5개 테스트, `git diff --check` 통과. 첫 격리 실행에서는 JSONB 연산자 우선순위 때문에 두 사례가 실패했다. 괄호를 추가한 뒤 재실행해 통과했고, 개발 DB에는 수정한 Migration만 적용했다. 과거 백업 복원 전체 스크립트는 이번 Step에서 실행하지 않았으며 기대 Migration 개수와 빈 실행 테이블 검사만 갱신했다.
+
+DB 스키마에는 새 테이블과 CHECK용 함수 두 개가 추가됐다. API 계약, 화면과 패키지는 변경하지 않았다. 실행 행을 생성하고 조회하는 저장소와 서비스는 Step 19 이후에 연결한다. 미해결 실패는 없다.
+
+핵심 코드 읽는 순서: `ingestion-run.entity.ts`의 컬럼과 제약 → `1795114800000-create-ingestion-runs.ts`의 JSON 검사 함수, 테이블과 인덱스 → `ingestion-run-migration.integration.spec.ts`의 격리 DB 사례.
+
+추천 커밋: `feat: 수집 실행 요약 테이블과 제약 추가`.
+
+사용자 검수에서 엔티티와 Migration의 제약식이 한 줄에 몰려 읽기 어렵다는 지적을 받았다. 기존 엔티티처럼 컬럼별 데코레이터와 속성을 분리하고, 상태, 웹 요청, 시각 및 반영 결과의 CHECK를 조건별로 줄바꿈했다. Migration도 같은 제약식을 의미 단위로 줄바꿈했다. 이미 개발 DB에 적용된 Migration의 SQL 의미와 스키마는 바꾸지 않았다. API 타입 검사와 격리 DB Migration 테스트를 다시 실행했다.
+
+추가 검수에서 이름만 표시하던 부분 인덱스 데코레이터에 대상 컬럼과 조건을 명시했다. TypeORM 1.1.2에서는 `synchronize: false`를 가진 인덱스가 엔티티 메타데이터에 컬럼을 남기지 않아 이를 제거했다. DB 자동 스키마 동기화는 DataSource에서 비활성화돼 있으며, 실제 인덱스의 정렬 방향과 생성은 Migration SQL이 담당한다. `trigger`의 기존 인라인 공용 타입을 `IngestionRunTrigger`로 이름 붙여 API 응답과 엔티티가 공유한다. 엔티티의 모든 컬럼 위에는 용도를 설명하는 짧은 한국어 주석을 달았다. 격리 DB에서 엔티티 메타데이터의 인덱스 대상 컬럼과 실제 인덱스의 조건 및 정렬을 함께 대조한다.

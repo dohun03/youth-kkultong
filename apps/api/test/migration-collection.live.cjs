@@ -145,7 +145,8 @@ test(`이관 전 백업 복원 → 최신 Migration → ${capture ? '실제 수�
     assert.deepEqual(migrated.regions, legacy.regions);
     assert.equal(migrated.source_policies.count, legacy.policies.count);
     assert.equal(migrated.policy_reviews.count, 0);
-    assert.equal(migrated.migrations.count, 3);
+    assert.equal(migrated.migrations.count, 4);
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM ingestion_runs')).rows[0].n, 0);
     assert.equal((await client.query(`SELECT count(*)::int AS n FROM policies p FULL JOIN source_policies s
       USING(source,external_id) WHERE p.id IS NULL OR s.id IS NULL OR p.id=s.id OR p.title<>s.title
       OR p.raw_json<>s.raw_json OR p.content_hash<>s.content_hash OR p.view_count IS DISTINCT FROM s.view_count

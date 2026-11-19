@@ -2,7 +2,7 @@
 
 > 저장 위치: `docs/mvp-3/PLAN.md`  
 > 기준: PRD v0.14, ARCHITECTURE v0.9, MVP3 SPEC v0.3
-> 작성일: 2026-11-08, 수정일: 2026-11-19, 상태: Step 1~17 완료, 별도 관리자 UX 개선
+> 작성일: 2026-11-08, 수정일: 2026-11-19, 상태: Step 1~18 완료, 별도 관리자 UX 개선
 
 이 문서는 작업 순서와 Step별 완료 조건을 관리한다. 기능, DB, API와 예외의 세부 기준은 [SPEC](SPEC.md), 공통 작업 규칙은 [AGENT_RULES](../AGENT_RULES.md)를 따른다.
 
@@ -246,9 +246,9 @@
 
 **설명:** 수집이 끝나거나 서버가 재시작돼도 실행 결과를 보관할 DB를 만든다.
 
-- [ ] Ingestion 소유 엔티티와 Migration에 실행 컬럼, 상태별 제약과 조회 인덱스를 구현한다.
-- [ ] 격리 DB에 적용해 잘못된 결과 JSON, 시각과 중복 실행을 검증하고 기존 정책과 검수 보존을 확인한다.
-- [ ] 검증한 Migration을 DB와 로그 백업 후 개발 DB에 적용해 후속 수집 기능의 실행 기반을 준비한다.
+- [x] Ingestion 소유 엔티티와 Migration에 실행 컬럼, 상태별 제약과 조회 인덱스를 구현한다.
+- [x] 격리 DB에 적용해 잘못된 결과 JSON, 시각과 중복 실행을 검증하고 기존 정책과 검수 보존을 확인한다.
+- [x] 검증한 Migration을 DB와 로그 백업 후 개발 DB에 적용해 후속 수집 기능의 실행 기반을 준비한다.
 
 **주요 위치:** `ingestion/entities/ingestion-run.entity.ts`, `apps/api/src/database/migrations/`.
 **완료 조건:** 실제 DB 제약과 엔티티가 일치하고 새 테이블만 추가된다.
