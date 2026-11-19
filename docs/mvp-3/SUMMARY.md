@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-19, 상태: Step 1~15 완료, 별도 관리자 UX 개선
+수정일: 2026-11-19, 상태: Step 1~16 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -969,3 +969,79 @@ API 계약, DB 스키마와 Migration, 환경 파일 및 SPEC 의미의 변경�
 핵심 코드 읽는 순서: `review-batch-status.tsx`의 응답 검사 → 조회와 타이머 및 종료 정리 → 관측값 표시 → `review-batch-actions.tsx`의 연결과 원래 집계 보존. 검증은 `admin-batch-reviews.browser.mjs`의 Step 15 시나리오와 `admin-importance.live.mjs`의 실제 응답 유실 및 다른 요청 처리 시나리오를 참고한다.
 
 추천 커밋: `feat: 일괄 검수 응답 유실 후 상태 재확인 화면 추가`.
+
+
+## 30. Step 16 완료 — 일괄 검수의 경쟁과 화면 인수 (2026-11-19)
+
+AGENT_RULES → PLAN Step 16 → SPEC 4장, 6.6절, 7.3절, 8장과 T3-16~26 → Step 15 완료 기록 → 기존 검수, 수집 저장과 화면 및 테스트를 대조했다. 파일 배치는 ARCHITECTURE 6장을 확인했다. 설계 충돌이나 제품 코드 수정이 필요한 결함은 발견하지 못했으며 기존 테스트 두 파일을 보강했다.
+
+### 실제 DB 경쟁
+
+`apps/api/test/policy-review-concurrency.integration.spec.ts`에 34개 시나리오를 추가했다. 기존 18개와 합한 52개가 통과했다.
+
+- 서로 다른 연결의 PID와 `pg_stat_activity`, `pg_blocking_pids`로 원본 행의 실제 잠금 대기를 확인한다. 첫 트랜잭션의 COMMIT 직전만 제어하며 실제 SQL과 저장은 기존 서비스를 사용한다. 원본 → 후보 → 공개본 잠금 순서, 확정 전의 기존 조회 결과와 연결 반환도 확인한다.
+- 신규와 변경 후보 각각에서 일괄과 개별 승인, 승인과 거절, 두 일괄 요청의 선후관계를 바꿔 먼저 확정한 요청 하나만 성공함을 검증했다. 뒤 요청은 기존 409 또는 항목별 CONFLICT이며, 두 번째 일괄의 뒤 후보는 계속 성공한다. 공개 UUID, 처리자, 거절 사유와 종료 이력을 보존하고 중복 공개와 이력이 없다.
+- 일괄 승인 또는 거절과 수집 저장을 양방향으로 경쟁시켰다. 같은 본문 수집은 최신 조회수 99를 보존하고, 새 본문 수집은 선행 여부에 맞춰 기존 후보를 대체하거나 확정된 공개본 기준의 새 후보를 만든다. 같은 원문 재수집과 종료 후보 재요청에도 이력이 추가되거나 바뀌지 않는다.
+
+### 100건의 실제 프록시와 화면
+
+`apps/web/test/admin-importance.live.mjs`의 기존 격리 서버 준비 코드를 재사용했다. 실제 NestJS API, 실제 소스와 설정으로 별도 빌드한 Next.js 프로덕션 프록시, Chromium과 PostgreSQL을 연결했다. 격리 스키마의 후보 UPDATE에만 `pg_sleep` 트리거를 잠시 추가해 후보당 0.26초 또는 0.36초를 기다리게 했다. 업무 결과와 프록시 응답은 대체하지 않았다. 이 수치는 지연 주입 인수 결과이며 일반 처리 성능 측정값이 아니다.
+
+| 시나리오 | 관측 결과 |
+| --- | --- |
+| 화면에서 100건 승인, 후보당 0.26초 지연 | 서버 27.239초, 화면 응답 확인 27.296초. HTTP 200, 성공 100건과 요청 순서 일치 |
+| 화면에서 100건 거절, 후보당 0.36초 지연 | API에서 본 연결 종료 29.599초, 첫 상태 조회 확인 32.681초, 서버 완료 37.048초. 첫 조회에는 REJECTED와 PENDING이 함께 있었고 이후 100건 모두 거절 상태 확인 |
+| 클라이언트 대기를 45초로 둔 별도 HTTP 요청 | Next.js 프록시 자체가 30.010초에 연결 종료. 서버는 37.147초에 승인 100건 완료, 같은 프록시의 batch-status로 승인 상태 확인 |
+
+화면의 30초 타이머는 API 도착 전부터 시작하므로 서버에서 측정한 연결 종료는 약 29.6초였다. 브라우저 취소와 프록시 자체 제한을 별도 검증했으며, 두 경우 모두 HTTP 연결 종료가 후보 처리의 취소 기한으로 작동하지 않았다.
+
+- 실제 100건 화면에서 선택, 확인, 처리 중 중복 제출 차단과 탭 복귀의 인증 재확인을 검증했다. 진행 대상 100건과 같은 모달 DOM, 결과 요약과 열린 결과 모달을 유지했다. headless 브라우저에서는 별도 탭 이동에 더해 focus와 visibilitychange 이벤트를 명시적으로 전달했다.
+- 거절 응답 유실 후 자동 조회가 모든 종료 상태를 확인해도 원래 집계는 성공 0건, 확인 필요 100건으로 유지했다. 마지막 후보의 저장, 처리자, 공통 사유와 공개 여부를 DB에서 대조했고 처리 POST는 한 번이었다. 목록 재조회 후에도 요약을 보존하고 선택은 0건으로 초기화했다.
+- 기존 실제 API 혼합 결과 승인과 공통 사유 거절 2개도 재실행했다. 성공, 다른 요청의 처리로 인한 충돌과 없는 후보의 실패, 공개본 보존과 결과 내역 유지를 확인했다.
+- 기존 Step 15의 브라우저 실행 항목을 Step 16에서도 재사용하도록 이름과 로그 위치를 맞췄다. 선택과 목록 49개, 일괄 확인과 결과 재조회 35개, 합계 84개가 모두 통과했다. 모의 실패 응답과 가상 시계로 검증한 20회 자동 조회, Retry-After, 인증 종료, 늦은 응답과 모바일 100건은 위 실제 지연 인수와 구분한다.
+
+### 실행 명령과 결과
+
+일회용 PostgreSQL 17.11의 `DATABASE_URL`, `POLICY_SCHEDULE_ENABLED=false`를 사용했다. 브라우저는 기존 `/tmp/mvp3-step15-tools`의 Playwright 1.64.0, Chromium 및 `/tmp/mvp3-step13-browser`의 라이브러리와 글꼴을 재사용했다.
+
+```sh
+npm run typecheck
+npm run build --workspace apps/api
+npm run test --workspace apps/api -- --runTestsByPath \
+  test/policy-review-concurrency.integration.spec.ts \
+  test/admin-batch-reviews.integration.spec.ts \
+  test/policy-review-batch-status.spec.ts \
+  test/policy-reviews-batch.spec.ts \
+  test/policy-reviews-batch.integration.spec.ts \
+  test/policy-review-transaction.spec.ts \
+  test/policy-review-batch-execution.integration.spec.ts \
+  test/policy-review-retry.integration.spec.ts \
+  test/policy-review-approval.integration.spec.ts \
+  test/policy-review-rejection.integration.spec.ts \
+  test/admin-review-actions.integration.spec.ts \
+  test/request-body-limits.spec.ts \
+  test/admin-batch-validation.spec.ts \
+  test/request-protection.spec.ts
+
+# apps/web에서 실행
+node --test --test-reporter=tap \
+  --test-name-pattern='Step 16 실제|Step 16 브라우저|Step 14 실제' test/admin-importance.live.mjs
+node --test --test-reporter=tap \
+  --test-name-pattern='Step 16 선택' test/admin-importance.live.mjs
+```
+
+타입 검사와 API 빌드 통과. API는 **14개 suite, 440개 테스트**, 실제 프록시 인수는 **5개**, 브라우저 회귀는 **84개** 모두 통과했으며 종료 코드 0이다. 브라우저 회귀를 호출하는 상위 테스트 1개는 별도 시나리오로 중복 집계하지 않았다. T3-16~26의 선택, 확인, 입력 선검증, 승인과 거절, 부분 성공, 실제 경쟁, SQL 제한과 오류 구분, 응답 유실과 상태 조회, 인증과 본문 한도까지 근거를 확보했다. DB 오류 코드 40P01과 40001의 재시도 검증은 기존 SQLSTATE 주입 테스트이며 실제 교착 발생을 측정한 결과로 간주하지 않는다.
+
+최초 API 실행은 샌드박스의 로컬 접속 EPERM으로 준비 단계에서 실패했다. 접속 가능한 실행에서는 새 경쟁 18개가 테스트 자료의 잘못된 조회 속성 때문에 실패했다. 후보의 제목을 직접 조회하던 부분을 원본의 externalId → sourcePolicyId 조회로 수정했고 최종 440개 실행에서 모두 통과했다. 초기 실패를 최종 통과로 합산하지 않았다.
+
+### 정리와 완료 상태
+
+지연 트리거, 합성 계정 파일, 임시 웹 프로젝트와 테스트 스키마는 실행 종료 시 정리했다. 격리 DB의 테스트 스키마 잔여 0개 확인 후 이번 일회용 DB를 제거했다. `git diff --check` 통과. 기존 web, API와 DB의 컨테이너 ID 및 healthy 상태가 전후 일치하며 관리자 화면, 공개 목록과 API health는 HTTP 200이다.
+
+변경 파일은 두 테스트와 PLAN, SUMMARY다. 제품 코드, 화면, API 계약, DB 스키마와 Migration, 패키지와 환경 파일 변경은 없다. 화면 변경이 없어 기존 웹 컨테이너를 유지했으며 `http://localhost:3000/admin/reviews`에서 사용할 수 있다. 실제 온통청년 호출은 실행하지 않았다. Step 16의 미해결 실패나 필수 미실행은 없고, 전체 MVP3 최종 판정은 계획된 후속 Step에서 수행한다. Step 17은 진행하지 않았다.
+
+로그는 `/tmp/mvp3-step16-` 접두사의 `typecheck.log`, `api-build.log`, `api-tests.log`, `live.log`, `browser-suite.log`, `browser.log`, `before.txt`, `after.txt`, `site.log`, `schema-cleanup.log`와 `cleanup.log`다. 초기 실패는 `concurrency.log`와 `concurrency-live.log`에 남겼다. 화면은 `approve.png`와 `reject.png`이며, 기존 실제 혼합 승인과 모바일 거절 화면도 해당 테스트의 기존 경로에 갱신했다.
+
+핵심 코드 읽는 순서: 동시성 테스트의 `execute`와 `compete` → Step 16 검수 및 수집 경쟁 시나리오 → 웹 인수의 `withSlowBatch`와 `returnToBatchTab` → 100건 화면과 독립 프록시 제한 시나리오.
+
+추천 커밋: `test: 일괄 검수 경쟁과 100건 프록시 인수 검증`.

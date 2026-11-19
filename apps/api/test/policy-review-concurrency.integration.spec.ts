@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DataSource, QueryRunner } from 'typeorm';
-import type { ReviewActionRequest } from '@youth-kkultong/shared';
+import type { BatchReviewResponse, ReviewActionRequest } from '@youth-kkultong/shared';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
@@ -14,6 +14,7 @@ import { PolicyRepository } from '../src/modules/policies/repositories/policy.re
 import { PolicyReviewRepository } from '../src/modules/policies/repositories/policy-review.repository';
 import { PolicyReviewApprovalService } from '../src/modules/policies/services/reviews/policy-review-approval.service';
 import { PolicyReviewRejectionService } from '../src/modules/policies/services/reviews/policy-review-rejection.service';
+import { PolicyReviewsBatchService } from '../src/modules/policies/services/reviews/policy-reviews-batch.service';
 import { clearPolicyTables, createCollectionWriter, seedMigratedPolicies } from './helpers/policy-collection';
 
 /** 같은 외부 ID의 본문과 조회수를 바꿔 수집 및 검수 경쟁 자료를 생성 */
@@ -23,7 +24,7 @@ function raw(title = '후보 B', inqCnt = '10'): YouthCenterRawPolicy {
 }
 
 /** 두 검수 해시를 고정한 요청 또는 같은 원본에 대한 다음 수집 저장 */
-type Action = { kind: 'approve' | 'reject'; review: PolicyReview }
+type Action = { kind: 'approve' | 'reject'; review: PolicyReview; batch?: boolean; tail?: PolicyReview }
   | { kind: 'collect'; value: YouthCenterRawPolicy };
 
 /** 고정 시간 대기 대신 제한 시간 안에 실제 DB 상태가 관찰될 때까지 확인 */
@@ -81,13 +82,14 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
     return { contentHash: review.contentHash, baseContentHash: review.baseContentHash };
   }
 
-  /** 기존 수집 서비스를 사용해 전달한 원문 한 건의 전체 수집을 저장 */
-  async function collect(value: YouthCenterRawPolicy, runner?: QueryRunner) {
+  /** 기존 수집 서비스를 사용해 전달한 원문들을 전체 수집으로 저장 */
+  async function collect(value: YouthCenterRawPolicy | YouthCenterRawPolicy[], runner?: QueryRunner) {
     const active = runner ?? observer.createQueryRunner();
     try {
-      return await createCollectionWriter(loadEnvironment()).saveCollection(active, 'youthcenter', [{
-        ...transformYouthCenterPolicy(value), contentHash: createYouthCenterPolicyContentHash(value),
-      }], new Date());
+      const values = Array.isArray(value) ? value : [value];
+      return await createCollectionWriter(loadEnvironment()).saveCollection(active, 'youthcenter', values.map((item) => ({
+        ...transformYouthCenterPolicy(item), contentHash: createYouthCenterPolicyContentHash(item),
+      })), new Date());
     } finally {
       if (!runner) {
         try { if (active.isTransactionActive) await active.rollbackTransaction(); }
@@ -118,6 +120,16 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
     const worker = workers[index];
     const reviews = new PolicyReviewRepository(loadEnvironment());
     jest.spyOn(worker, 'createQueryRunner').mockReturnValueOnce(runner);
+    if (action.batch) {
+      const batch = new PolicyReviewsBatchService(
+        new PolicyReviewApprovalService(worker, reviews, new PolicyRepository()),
+        new PolicyReviewRejectionService(worker, reviews),
+      );
+      const items = [action.review, ...(action.tail ? [action.tail] : [])]
+        .map((review) => ({ id: review.id, ...request(review) }));
+      return action.kind === 'approve' ? batch.approve({ items }, `reviewer-${index}`)
+        : batch.reject({ items, reason: '검수 거절 사유' }, `reviewer-${index}`);
+    }
     if (action.kind === 'approve') {
       return new PolicyReviewApprovalService(worker, reviews, new PolicyRepository())
         .approve(action.review.id, request(action.review), `reviewer-${index}`);
@@ -193,7 +205,11 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
         expect(runners[index].isReleased).toBe(true);
       }
       expect(statements[0].at(-1)).toBe('COMMIT');
-      expect(statements[1].at(-1)).toBe(results[1].status === 'fulfilled' ? 'COMMIT' : 'ROLLBACK');
+      const secondResult = results[1];
+      const secondCommitted = secondResult.status === 'fulfilled'
+        && (second.kind === 'collect' || !second.batch
+          || (secondResult.value as BatchReviewResponse).items[0].outcome === 'SUCCESS');
+      expect(statements[1].at(-1)).toBe(secondCommitted ? 'COMMIT' : 'ROLLBACK');
       return results;
     } finally {
       // 중간 검증이 실패해도 첫 확정을 풀고 두 요청이 끝난 뒤 모든 연결을 반환
@@ -220,6 +236,91 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
   }
 
   describe.each(['NEW', 'CHANGED'] as const)('%s 후보', (kind) => {
+    it.each([
+      ['approve', true, 'approve', false], ['approve', false, 'approve', true],
+      ['approve', true, 'reject', false], ['approve', false, 'reject', true],
+      ['reject', true, 'approve', false], ['reject', false, 'approve', true],
+      ['approve', true, 'approve', true], ['approve', true, 'reject', true],
+      ['reject', true, 'approve', true],
+    ] as const)('Step 16 %s(일괄=%s)와 %s(일괄=%s)의 실제 경쟁은 한 번만 확정한다',
+      async (first, firstBatch, second, secondBatch) => {
+        const review = await seed(kind);
+        // 뒤 후보는 두 번째 일괄 요청에만 넣어 첫 후보 충돌 뒤에도 계속 처리하는지 확인
+        await collect([raw(), { ...raw('뒤 후보'), plcyNo: 'concurrent-tail' }]);
+        const tailSource = await observer.getRepository(SourcePolicy).findOneByOrFail({ externalId: 'concurrent-tail' });
+        const tail = await observer.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING', sourcePolicyId: tailSource.id });
+        const before = await state();
+        const results = await compete({ kind: first, review, batch: firstBatch },
+          { kind: second, review, batch: secondBatch, tail: secondBatch ? tail : undefined });
+        if (firstBatch) expect(results[0]).toMatchObject({ status: 'fulfilled', value: {
+          summary: { total: 1, success: 1, conflict: 0, failed: 0, unknown: 0 },
+        } });
+        if (secondBatch) expect(results[1]).toMatchObject({ status: 'fulfilled', value: {
+          items: [{ id: review.id, outcome: 'CONFLICT', code: 'REVIEW_NOT_PENDING' }, { id: tail.id, outcome: 'SUCCESS' }],
+          summary: { total: 2, success: 1, conflict: 1, failed: 0, unknown: 0 },
+        } });
+        else expect(results[1]).toMatchObject({ status: 'rejected', reason: { status: 409, response: { code: 'REVIEW_NOT_PENDING' } } });
+        const after = await state();
+        expect(after.sources).toEqual(before.sources);
+        expect(after.reviews).toHaveLength(2);
+        expect(after.reviews.find(({ id }) => id === review.id)).toEqual({ ...review,
+          status: first === 'approve' ? 'APPROVED' : 'REJECTED', reviewedBy: 'reviewer-0', closedAt: expect.any(Date),
+          rejectionReason: first === 'reject' ? '검수 거절 사유' : null,
+        });
+        expect(after.reviews.find(({ id }) => id === tail.id)?.status)
+          .toBe(secondBatch ? second === 'approve' ? 'APPROVED' : 'REJECTED' : 'PENDING');
+        const published = after.policies.filter(({ externalId }) => externalId === raw().plcyNo);
+        expect(published).toHaveLength(first === 'approve' || kind === 'CHANGED' ? 1 : 0);
+        if (first === 'approve') expect(published[0]).toMatchObject({ contentHash: review.contentHash, viewCount: 10 });
+        if (kind === 'CHANGED') expect(published[0].id).toBe(review.basePolicyId);
+        if (first === 'reject') expect(published).toEqual(before.policies);
+        await expectClosedRetries(review);
+      });
+
+    it.each([
+      ['approve', true, '동일 본문'], ['approve', true, '새 본문'],
+      ['approve', false, '동일 본문'], ['approve', false, '새 본문'],
+      ['reject', true, '동일 본문'], ['reject', true, '새 본문'],
+      ['reject', false, '동일 본문'], ['reject', false, '새 본문'],
+    ] as const)('Step 16 일괄 %s와 수집 경쟁(수집 선행=%s, %s)은 최신 기준과 이력을 보존한다',
+      async (action, collectionFirst, scenario) => {
+        const review = await seed(kind);
+        const before = await state();
+        const value = raw(scenario === '동일 본문' ? undefined : '최신 C', '99');
+        const reviewAction: Action = { kind: action, review, batch: true };
+        const collectionAction: Action = { kind: 'collect', value };
+        const results = await compete(collectionFirst ? collectionAction : reviewAction,
+          collectionFirst ? reviewAction : collectionAction);
+        const conflict = collectionFirst && scenario === '새 본문';
+        expect(results[collectionFirst ? 1 : 0]).toMatchObject({ status: 'fulfilled', value: {
+          items: [{ id: review.id, outcome: conflict ? 'CONFLICT' : 'SUCCESS' }],
+          summary: { total: 1, success: conflict ? 0 : 1, conflict: conflict ? 1 : 0, failed: 0, unknown: 0 },
+        } });
+        const after = await state();
+        expect(after.sources[0]).toMatchObject({ rawJson: value, viewCount: 99 });
+        expect(after.reviews.find(({ id }) => id === review.id)).toMatchObject({
+          status: conflict ? 'SUPERSEDED' : action === 'approve' ? 'APPROVED' : 'REJECTED',
+          reviewedBy: conflict ? null : `reviewer-${collectionFirst ? 1 : 0}`,
+          rejectionReason: !conflict && action === 'reject' ? '검수 거절 사유' : null,
+          supersededReason: conflict ? 'SOURCE_CHANGED' : null,
+        });
+        expect(after.reviews).toHaveLength(scenario === '새 본문' ? 2 : 1);
+        const approved = action === 'approve' && !conflict;
+        expect(after.policies).toHaveLength(approved || kind === 'CHANGED' ? 1 : 0);
+        if (after.policies.length) {
+          expect(after.policies[0]).toMatchObject({ viewCount: 99,
+            contentHash: approved ? review.contentHash : review.baseContentHash });
+          if (kind === 'CHANGED') expect(after.policies[0].id).toBe(before.policies[0].id);
+        }
+        if (scenario === '새 본문') expect(after.reviews.find(({ status }) => status === 'PENDING')).toMatchObject({
+          contentHash: createYouthCenterPolicyContentHash(value),
+          baseContentHash: approved ? review.contentHash : review.baseContentHash,
+        });
+        await collect(value);
+        expect((await state()).reviews).toEqual(after.reviews);
+        await expectClosedRetries(review);
+      });
+
     it.each([
       ['approve', 'approve'], ['approve', 'reject'], ['reject', 'approve'],
     ] as const)('%s 확정이 앞선 동시 %s 요청은 409로 끝나고 이력을 보존한다', async (first, second) => {

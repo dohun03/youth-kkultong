@@ -7,6 +7,7 @@ import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { paceBrowserContext } from './api-pacing.mjs';
 
 const require = createRequire(import.meta.url);
@@ -20,6 +21,7 @@ const { PolicyReview } = require('../../api/dist/modules/policies/entities/polic
 const { PolicyRepository } = require('../../api/dist/modules/policies/repositories/policy.repository.js');
 const { PolicyReviewRepository } = require('../../api/dist/modules/policies/repositories/policy-review.repository.js');
 const { PolicyReviewsWriteService } = require('../../api/dist/modules/policies/services/reviews/policy-reviews-write.service.js');
+const { PolicyReviewsBatchService } = require('../../api/dist/modules/policies/services/reviews/policy-reviews-batch.service.js');
 const { transformYouthCenterPolicy: transform } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.transform.js');
 const { createYouthCenterPolicyContentHash: hash } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.hash.js');
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
@@ -363,9 +365,174 @@ test('Step 14 확인 모달과 결과 및 기존 선택 브라우저 회귀를 �
   await runBrowserTests(['test/admin-batch-reviews.browser.mjs', 'test/admin-reviews.browser.mjs'], '/tmp/mvp3-step14-browser.log');
 }, { timeout: 600000 });
 
-test('Step 15 상태 재확인과 기존 일괄 및 목록 화면을 격리 서버에서 검증한다', async () => {
-  await runBrowserTests(['test/admin-batch-reviews.browser.mjs', 'test/admin-reviews.browser.mjs'], '/tmp/mvp3-step15-browser.log');
+test('Step 15 상태 재확인과 Step 16 선택, 확인, 부분 결과 및 목록 화면 회귀를 격리 서버에서 검증한다', async () => {
+  await runBrowserTests(['test/admin-batch-reviews.browser.mjs', 'test/admin-reviews.browser.mjs'], '/tmp/mvp3-step16-browser.log');
 }, { timeout: 600000 });
+
+/** 실제 후보 UPDATE마다 짧은 DB 지연을 넣고 HTTP 종료와 업무 완료를 별도로 관찰 */
+async function withSlowBatch(action, seconds, run) {
+  const service = app.get(PolicyReviewsBatchService);
+  const original = service[action];
+  const pending = [];
+  const observation = { calls: 0, startedAt: 0, finishedAt: 0, closedAt: 0, responseFinished: false, result: null };
+  const server = app.getHttpServer();
+  const observeRequest = (request, response) => {
+    if (request.url !== `/api/v1/admin/reviews/batch-${action}`) return;
+    response.once('close', () => {
+      observation.closedAt = Date.now(); observation.responseFinished = response.writableFinished;
+    });
+  };
+  await connection.query(`CREATE FUNCTION "${schema}".step16_delay() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN PERFORM pg_sleep(TG_ARGV[0]::double precision); RETURN NEW; END $$`);
+  try {
+    assert.ok([0.26, 0.36].includes(seconds));
+    await connection.query(`CREATE TRIGGER step16_delay BEFORE UPDATE OF status ON "${schema}".policy_reviews
+      FOR EACH ROW WHEN (OLD.status = 'PENDING' AND NEW.status IN ('APPROVED', 'REJECTED'))
+      EXECUTE FUNCTION "${schema}".step16_delay('${seconds}')`);
+    // 본래 서비스와 트랜잭션은 그대로 실행하고 반환 결과와 완료 시각만 관찰
+    service[action] = function (...args) {
+      observation.calls++; observation.startedAt = Date.now();
+      const execution = original.apply(this, args).then((value) => {
+        observation.result = value; return value;
+      }).finally(() => { observation.finishedAt = Date.now(); });
+      pending.push(execution);
+      return execution;
+    };
+    server.on('request', observeRequest);
+    await run(observation);
+  } finally {
+    // 실패해도 이미 접수한 100건이 끝난 뒤 트리거와 관찰 훅을 정리
+    await Promise.allSettled(pending);
+    service[action] = original;
+    server.off('request', observeRequest);
+    await connection.query(`DROP TRIGGER IF EXISTS step16_delay ON "${schema}".policy_reviews`);
+    await connection.query(`DROP FUNCTION "${schema}".step16_delay()`);
+  }
+}
+
+/** 별도 탭에 갔다 돌아오는 이벤트로 실제 인증을 재확인하고 같은 모달의 생존 확인 */
+async function returnToBatchTab(page, context, selector) {
+  const dialog = await page.locator(selector).elementHandle();
+  const other = await context.newPage();
+  try {
+    await other.goto('about:blank'); await other.bringToFront();
+    const checked = page.waitForResponse('**/api/v1/admin/auth/me');
+    await page.bringToFront();
+    // headless 환경에서도 브라우저의 복귀 이벤트를 명시적으로 전달
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); });
+    assert.equal((await checked).status(), 200);
+    assert.equal(await dialog.evaluate((element) => element.isConnected && element.open), true);
+  } finally { await other.close(); }
+}
+
+for (const [action, seconds, start] of [['approve', 0.26, 50000], ['reject', 0.36, 60000]]) {
+  test(`Step 16 실제 100건 ${action}의 30초 ${seconds < 0.3 ? '전 응답' : '초과 연결 종료와 재확인'} 및 탭 복귀를 검수한다`, { timeout: 100000 }, async () => {
+    for (let index = 0; index < 100; index++) await prepare('NEW', start + index);
+    await withSlowBatch(action, seconds, async (observation) => {
+      await withPage(async (page, context) => {
+        await listAfter(page, () => page.goto(`${origin}/admin/reviews`));
+        await page.getByLabel('정책 제목', { exact: true }).fill(`대기 검증 NEW ${String(start).slice(0, 2)}`);
+        await listAfter(page, () => page.getByRole('button', { name: '검색', exact: true }).click());
+        const snapshot = await listAfter(page, () => page.getByLabel('표시 개수', { exact: true }).selectOption('100'));
+        assert.equal(snapshot.items.length, 100);
+        let writes = 0;
+        page.on('request', (request) => { if (request.url().endsWith(`/batch-${action}`)) writes++; });
+        const label = action === 'approve' ? '승인' : '거절';
+        await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
+        await page.getByRole('button', { name: `선택 ${label}`, exact: true }).click();
+        if (action === 'reject') await page.getByLabel('공통 거절 사유', { exact: false }).fill('100건 프록시 종료 검증');
+        const response = page.waitForResponse(action === 'approve' ? '**/api/v1/admin/reviews/batch-approve'
+          : '**/api/v1/admin/reviews/batch-status', { timeout: 45000 });
+        await page.getByRole('button', { name: `${label} 확정`, exact: true }).click();
+        await page.getByRole('status').filter({ hasText: '선택 100건을 처리' }).waitFor();
+        await returnToBatchTab(page, context, '.admin-batch-dialog');
+        assert.equal(await page.getByRole('button', { name: `${label} 확정`, exact: true }).isDisabled(), true);
+        await page.getByRole('status').filter({ hasText: '선택 100건을 처리' }).waitFor();
+        const http = await response;
+        assert.equal(http.status(), 200);
+        const value = await http.json();
+        await page.getByRole('heading', { name: `일괄 ${label} 결과`, exact: true }).waitFor();
+        const observedMs = Date.now() - observation.startedAt;
+        if (action === 'approve') {
+          assert.ok(observedMs >= 25000 && observedMs < 30000, `30초 전 응답: ${observedMs}ms`);
+          assert.deepEqual(value.summary, { total: 100, success: 100, conflict: 0, failed: 0, unknown: 0 });
+          assert.deepEqual(value.items.map(({ id }) => id), snapshot.items.map(({ id }) => id));
+        } else {
+          assert.ok(observedMs >= 29000 && observedMs < 35000, `30초 경계 재확인: ${observedMs}ms`);
+          assert.equal(observation.finishedAt, 0, '연결 종료 뒤에도 뒤 후보 처리가 계속 진행 중');
+          assert.ok(observation.closedAt > 0);
+          assert.equal(observation.responseFinished, false);
+          assert.ok(value.items.some((item) => item.status === 'REJECTED'));
+          assert.ok(value.items.some((item) => item.status === 'PENDING'));
+        }
+        await page.getByRole('button', { name: '결과 보기', exact: true }).click();
+        assert.equal(await page.locator('.admin-batch-result-list li').count(), 100);
+        assert.deepEqual(await page.locator('.admin-batch-result-list strong').allTextContents(), snapshot.items.map(({ title }) => title));
+        await returnToBatchTab(page, context, '.admin-batch-result-dialog');
+        if (action === 'reject') {
+          // 자동 batch-status가 뒤 후보의 실제 완료를 관찰해도 원래 응답은 확인 필요로 유지
+          await page.waitForFunction(() => [...document.querySelectorAll('.admin-batch-result-list li')]
+            .filter((row) => row.textContent.includes('현재 DB 상태: 거절 상태 확인')).length === 100, null, { timeout: 25000 });
+          assert.deepEqual(await page.locator('.admin-batch-result-dialog .admin-batch-count').allTextContents(),
+            ['성공 0건', '충돌 0건', '실패 0건', '확인 필요 100건']);
+          assert.ok(observation.finishedAt > observation.closedAt);
+        }
+        assert.deepEqual(observation.result.summary, { total: 100, success: 100, conflict: 0, failed: 0, unknown: 0 });
+        for (const { id } of snapshot.items) {
+          const saved = await connection.getRepository(PolicyReview).findOneByOrFail({ id });
+          assert.equal(saved.status, action === 'approve' ? 'APPROVED' : 'REJECTED');
+          assert.equal(saved.reviewedBy, username);
+          assert.ok(saved.closedAt);
+          const published = await connection.getRepository(Policy).findBy({ externalId: saved.rawSnapshot.plcyNo });
+          assert.equal(published.length, action === 'approve' ? 1 : 0);
+          if (action === 'reject') assert.equal(saved.rejectionReason, '100건 프록시 종료 검증');
+        }
+        await page.screenshot({ path: `/tmp/mvp3-step16-${action}.png`, fullPage: true });
+        await page.getByRole('button', { name: '닫기', exact: true }).click();
+        const summary = await page.locator('.admin-batch-summary').textContent();
+        await listAfter(page, () => page.getByRole('button', { name: '새로고침', exact: true }).click());
+        assert.equal(await page.locator('.admin-batch-summary').textContent(), summary);
+        assert.equal(await page.locator('.admin-review-select input:checked').count(), 0);
+        assert.equal(writes, 1); assert.equal(observation.calls, 1);
+        console.log(JSON.stringify({ scenario: `Step16-${action}`, observedMs,
+          serverMs: observation.finishedAt - observation.startedAt,
+          closedMs: observation.closedAt - observation.startedAt, writes }));
+      });
+    });
+  });
+}
+
+test('Step 16 브라우저 취소 없이도 실제 Next.js 프록시가 30초에 연결을 닫고 서버는 100건을 끝낸다', { timeout: 100000 }, async () => {
+  const targets = [];
+  for (let index = 0; index < 100; index++) targets.push(await prepare('NEW', 70000 + index));
+  const reviews = await connection.getRepository(PolicyReview).findBy(targets.map(({ id }) => ({ id })));
+  await withSlowBatch('approve', 0.36, async (observation) => {
+    // HTTP 클라이언트는 45초를 기다리게 해 프록시 자체의 30초 제한을 독립 검증
+    const response = await fetch(`${origin}/api/v1/admin/reviews/batch-approve`, {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', Cookie: cookies.map(({ name, value }) => `${name}=${value}`).join('; ') },
+      body: JSON.stringify({ items: reviews.map(({ id, contentHash, baseContentHash }) => ({ id, contentHash, baseContentHash })) }),
+      signal: AbortSignal.timeout(45000),
+    }).then(async (http) => ({ status: http.status, body: await http.text() }), () => ({ status: 0 }));
+    const closedMs = Date.now() - observation.startedAt;
+    assert.ok(closedMs >= 29000 && closedMs < 35000, `프록시 자체 제한: ${closedMs}ms`);
+    assert.ok(response.status === 0 || response.status >= 500);
+    assert.equal(observation.finishedAt, 0);
+    assert.equal(observation.responseFinished, false);
+    const deadline = Date.now() + 25000;
+    while (!observation.finishedAt && Date.now() < deadline) await delay(100);
+    assert.deepEqual(observation.result?.summary, { total: 100, success: 100, conflict: 0, failed: 0, unknown: 0 });
+    const status = await fetch(`${origin}/api/v1/admin/reviews/batch-status`, {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', Cookie: cookies.map(({ name, value }) => `${name}=${value}`).join('; ') },
+      body: JSON.stringify({ ids: targets.map(({ id }) => id) }),
+    });
+    assert.equal(status.status, 200);
+    const observed = await status.json();
+    assert.deepEqual(observed.items.map(({ id }) => id), targets.map(({ id }) => id));
+    assert.ok(observed.items.every((item) => item.found && item.status === 'APPROVED' && item.reviewedBy === username));
+    assert.equal(observation.calls, 1);
+    console.log(JSON.stringify({ scenario: 'Step16-proxy', closedMs, serverMs: observation.finishedAt - observation.startedAt }));
+  });
+});
 
 for (const action of ['approve', 'reject']) {
   test(`Step 15 실제 ${action} 저장 후 응답만 유실해도 batch-status로 확인하고 처리 POST를 반복하지 않는다`, async () => {
