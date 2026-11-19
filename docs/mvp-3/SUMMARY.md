@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-19, 상태: Step 1~16 완료, 별도 관리자 UX 개선
+수정일: 2026-11-19, 상태: Step 1~17 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -1045,3 +1045,20 @@ node --test --test-reporter=tap \
 핵심 코드 읽는 순서: 동시성 테스트의 `execute`와 `compete` → Step 16 검수 및 수집 경쟁 시나리오 → 웹 인수의 `withSlowBatch`와 `returnToBatchTab` → 100건 화면과 독립 프록시 제한 시나리오.
 
 추천 커밋: `test: 일괄 검수 경쟁과 100건 프록시 인수 검증`.
+
+## 31. Step 17 완료 — 수집 조회와 접수 공용 계약 (2026-11-19)
+
+AGENT_RULES → PLAN Step 17 → SPEC 5.1~5.2절, 6.1절, 7.1~7.3절과 T3-29~30, T3-43, T3-45, T3-48의 계약 범위 → Step 16 완료 기록 → shared와 기존 수집 로그 및 입력 검증 코드를 확인했다. PLAN, SPEC와 코드 사이에 이번 Step을 막는 충돌은 없었다.
+
+- `packages/shared/src/admin-ingestion.ts`에 실행 상태, DB 반영 결과, 확정 건수, 안전한 실패 정보, 실행 요약과 접수, 목록, 현재 상태의 요청 및 응답 타입을 두었다. 실행 ID와 웹 요청 ID는 구분하며, 기존 공통 `Pagination`을 재사용한다.
+- `admin-ingestion.schema.ts`에서 접수 및 경로 UUID, 선택적 requestId, 엄격한 목록 query를 검사한다. 목록은 기본 1페이지와 20건, 20/50/100건만 허용하고 `(page - 1) × limit`이 안전한 정수 범위를 벗어나면 거부한다. 문자열 이외 query, 배열, 추가 키도 거부한다.
+- 응답 스키마는 상태와 DB 반영 여부를 별도로 검사한다. COMMITTED일 때 확정 집계와 collectedAt이 함께 있어야 하며, 미확정 또는 미반영에는 둘 다 NULL이다. SUCCESS는 반영 완료와 빈 실패 목록, FAILED와 INTERRUPTED는 안전한 실패 정보를 요구한다. WEB 요청 ID와 관리자 정보, 상태별 시작 및 종료 시각과 마지막 정상 실행의 SUCCESS 여부도 검사한다. 실패 정보에는 위치, 서버가 정한 대문자 코드, 제한된 숫자와 검증된 SQLSTATE만 허용하고 원본 오류 문장, 정책 ID와 필드 목록은 거부한다.
+- `index.ts`에서 새 계약을 내보냈다. `apps/api/test/admin-ingestion-contract.spec.ts`는 접수 재조회 입력, 빈 목록, 혼합 실행 방식, 잠금 정보 없는 상태, DB 반영 후 실패와 중단, NULL 집계 및 오류 필드 거부를 검증한다.
+
+검증: `npm run typecheck` 통과, `npm run test --workspace apps/api -- --runTestsByPath test/admin-ingestion-contract.spec.ts test/admin-validation.spec.ts`에서 2개 suite와 283개 테스트 통과, `git diff --check` 통과. 첫 테스트 실행에서는 선택 query의 `undefined`를 누락과 다르게 기대한 테스트 한 건이 실패해 기대값을 바로잡고 재실행했다. API 호출, DB 저장과 실제 온통청년 호출은 이번 계약 Step의 범위가 아니다.
+
+API 응답 형식, DB 스키마, Migration, 웹 화면과 패키지 변경은 없다. 타입과 스키마는 다음 구현 Step에서 서비스 및 컨트롤러에 연결한다. 새 파일은 ARCHITECTURE 6장의 공용 계약 위치와 API 테스트 위치에 배치했다. 미해결 실패는 없다.
+
+핵심 코드 읽는 순서: `admin-ingestion.ts`의 실행 및 응답 타입 → `admin-ingestion.schema.ts`의 입력과 실행 상세 검증 → `admin-ingestion-contract.spec.ts`의 경계 사례.
+
+추천 커밋: `feat: 수집 실행 조회와 접수 공용 계약 정의`.

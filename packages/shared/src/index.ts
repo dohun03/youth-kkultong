@@ -13,6 +13,17 @@ export {
   batchRejectSchema, batchReviewSchema, batchReviewStatusSchema,
   missingPolicyQuerySchema, rejectReviewSchema, reviewActionSchema,
 } from './admin.schema.js';
+export type {
+  IngestionCommitOutcome, IngestionRunListQuery, IngestionRunListResponse, IngestionRunRequest,
+  IngestionRunResponse, IngestionRunResult, IngestionRunStage, IngestionRunStatus, IngestionRunView,
+  IngestionStatusQuery, IngestionStatusResponse, SafeIngestionFailure,
+} from './admin-ingestion.js';
+export {
+  ingestionRunIdSchema, ingestionRunListQuerySchema, ingestionRunListResponseSchema,
+  ingestionRunRequestSchema, ingestionRunResponseSchema, ingestionRunResultSchema,
+  ingestionRunViewSchema, ingestionStatusQuerySchema, ingestionStatusResponseSchema,
+  safeIngestionFailureSchema,
+} from './admin-ingestion.schema.js';
 export type { EligibilityCodeOption, EligibilityCodesResponse, RegionOption } from './meta.js';
 export { createPolicySearchSchema } from './policy-search.schema.js';
 export type { PolicySearchCodes } from './policy-search.schema.js';
