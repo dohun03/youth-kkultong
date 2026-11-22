@@ -287,7 +287,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     });
     expect(starts).toHaveBeenCalledTimes(1);
     expect(commits).toHaveBeenCalledTimes(stage === 'DURING_SAVE' ? 0 : 1);
-    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
     expect(runner.isReleased).toBe(true);
     if (!committed) expect(await state()).toEqual(before);
     const reviews = (await state()).reviews;
@@ -330,7 +330,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
       failures: expect.arrayContaining([
         { stage: 'DATABASE', reason: 'COMMIT_OUTCOME_UNKNOWN' },
         { stage: 'LOG', reason: 'FILE_AND_FALLBACK_FAILED' },
-        { stage: 'LOCK_RELEASE', reason: 'UNLOCK_FAILED' },
+        { stage: 'LOCK_RELEASE', reason: committed ? 'UNLOCK_FAILED' : 'ROLLBACK_FAILED' },
       ]),
     });
     expect(starts).toHaveBeenCalledTimes(1);
@@ -363,7 +363,8 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     expect((await records()).at(-1)).toMatchObject({
       status: 'FAILED', saved: true, counts: { NEW: 3 }, failures: [{ stage: 'LOCK_RELEASE', reason: 'UNLOCK_FAILED' }],
     });
-    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
+    expect(runner.isReleased).toBe(true);
     await expect(lock.runWithLock(async () => true)).resolves.toEqual({ status: 'COMPLETED', value: true });
   });
 

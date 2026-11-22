@@ -22,16 +22,20 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
   let log: IngestionLogService;
   let records: IngestionLogEntry[];
   let order: string[];
-  let end: jest.Mock;
+  let destroy: jest.Mock;
+  let discard: jest.Mock;
   let fetchMock: jest.SpiedFunction<typeof fetch>;
 
   beforeEach(() => {
     records = [];
     order = [];
-    end = jest.fn().mockResolvedValue(undefined);
+    destroy = jest.fn();
+    discard = jest.fn(async () => { order.push('DISCARD'); });
     runner = {
       isReleased: false, isTransactionActive: false,
-      connect: jest.fn().mockResolvedValue({ end }),
+      connect: jest.fn().mockResolvedValue({ connection: { stream: { destroy } } }),
+      releasePostgresConnection: discard,
+      rollbackTransaction: jest.fn(async () => {}),
       query: jest.fn(async (sql: string) => {
         if (sql.includes('pg_try_advisory_lock')) return [{ acquired: true }];
         order.push('UNLOCK');
@@ -151,8 +155,9 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
     expect(records.at(-1)?.failures).toEqual([
       { stage: 'DATABASE', reason: 'UNEXPECTED_ERROR' }, { stage: 'LOCK_RELEASE', reason: 'UNLOCK_FAILED' },
     ]);
-    expect(end).toHaveBeenCalledTimes(1);
-    expect(runner.release).toHaveBeenCalledTimes(1);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(runner.release).not.toHaveBeenCalled();
   });
 
   it('요청 기록 실패로 중단돼도 잠금과 연결을 정리한다', async () => {

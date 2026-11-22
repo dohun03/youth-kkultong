@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
@@ -18,6 +19,9 @@ function createGate(): { promise: Promise<void>; resume: () => void } {
 
 /** 실제 PostgreSQL 세션으로 동시 실행·잠금 유지·반환·불확실한 연결 폐기를 검증한다. */
 describe('수집 잠금의 실제 PostgreSQL 검증', () => {
+  const databaseName = `mvp3_step21_${randomUUID().replaceAll('-', '')}`;
+  let host: DataSource;
+  let created = false;
   let firstSource: DataSource;
   let secondSource: DataSource;
   let firstService: IngestionLockService;
@@ -25,8 +29,15 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
 
   beforeAll(async () => {
     const environment = loadEnvironment();
-    firstSource = createDataSource(environment).setOptions({ entities: [], migrations: [] });
-    secondSource = createDataSource(environment).setOptions({ entities: [], migrations: [] });
+    host = createDataSource(environment).setOptions({ entities: [], migrations: [] });
+    await host.initialize();
+    await host.query(`CREATE DATABASE "${databaseName}" TEMPLATE template0`);
+    created = true;
+    const url = new URL(environment.DATABASE_URL);
+    url.pathname = `/${databaseName}`;
+    const isolated = { ...environment, DATABASE_URL: url.href };
+    firstSource = createDataSource(isolated).setOptions({ entities: [], migrations: [] });
+    secondSource = createDataSource(isolated).setOptions({ entities: [], migrations: [] });
     await firstSource.initialize();
     await secondSource.initialize();
     firstService = new IngestionLockService(firstSource);
@@ -43,7 +54,11 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
     try {
       if (firstSource?.isInitialized) await firstSource.destroy();
     } finally {
-      if (secondSource?.isInitialized) await secondSource.destroy();
+      try { if (secondSource?.isInitialized) await secondSource.destroy(); }
+      finally {
+        try { if (created) await host.query(`DROP DATABASE "${databaseName}" WITH (FORCE)`); }
+        finally { if (host?.isInitialized) await host.destroy(); }
+      }
     }
   });
 
@@ -170,4 +185,108 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
       expect((await runner.query('SELECT pg_backend_pid() AS pid'))[0].pid).not.toBe(pid);
     });
   });
+
+  /** 소켓 종료 시도와 구분해 실제 서버 세션 소멸을 새 연결에서 확인 */
+  async function waitForSessionEnd(pid: number): Promise<void> {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const rows = await secondSource.query('SELECT pid FROM pg_stat_activity WHERE pid = $1', [pid]);
+      if (rows.length === 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error('격리 DB의 이전 잠금 세션이 종료되지 않았습니다.');
+  }
+
+  it('실제 잠금 소유 PID와 마이크로초 시각으로 접수하고 정리 전후 종료 연결점을 유지한다', async () => {
+    let ownerPid: number | undefined;
+    await firstService.runWithLock(async (runner) => {
+      expect((await firstService.getOwner(runner)).pid).toBe(ownerPid);
+      await runner.startTransaction();
+      await runner.commitTransaction();
+      expect((await firstService.getOwner(runner)).pid).toBe(ownerPid);
+    }, {
+      onAcquired: async (runner, owner) => {
+        ownerPid = owner.pid;
+        const [actual] = await secondSource.query(
+          'SELECT pid, backend_start::text AS "backendStart" FROM pg_stat_activity WHERE pid = $1', [owner.pid],
+        );
+        expect(owner).toEqual(actual);
+        expect(await firstService.getOwner(runner)).toEqual(owner);
+        await expect(secondService.runWithLock(jest.fn())).resolves.toEqual({ status: 'ALREADY_RUNNING' });
+      },
+      finish: async (cleanup, errors) => {
+        await expect(secondService.runWithLock(jest.fn())).resolves.toEqual({ status: 'ALREADY_RUNNING' });
+        await cleanup();
+        expect(errors).toEqual([]);
+        await expect(secondService.runWithLock(async () => true)).resolves.toEqual({ status: 'COMPLETED', value: true });
+      },
+    });
+    // PID가 존재해도 해당 잠금을 가진 세션이 아니면 소유 정보로 사용할 수 없음
+    const unlocked = firstSource.createQueryRunner();
+    try { await expect(firstService.getOwner(unlocked)).rejects.toMatchObject({ reason: 'ACQUIRE_FAILED' }); }
+    finally { await unlocked.release(); }
+  });
+
+  it.each(['ROLLBACK', 'UNLOCK', 'RELEASE'] as const)(
+    '%s 무응답 시 5초 뒤 소켓을 폐기하고 새 DB 연결에서 잠금 해제를 확인한다', async (operation) => {
+      const runner = firstSource.createQueryRunner();
+      const originalQuery = runner.query.bind(runner);
+      const query = jest.spyOn(runner, 'query').mockImplementation(async (...args: Parameters<QueryRunner['query']>) => {
+        if ((operation === 'ROLLBACK' && args[0] === 'ROLLBACK')
+          || (operation === 'UNLOCK' && args[0].includes('pg_advisory_unlock'))) {
+          // 5초 대기 상한보다 긴 SQL을 보내고 서버 세션 소멸은 후속 조회로 확인
+          return originalQuery('SELECT pg_sleep(6)');
+        }
+        return originalQuery(...args);
+      });
+      const release = jest.spyOn(runner, 'release');
+      if (operation === 'RELEASE') release.mockImplementationOnce(() => new Promise(() => {}));
+      jest.spyOn(firstSource, 'createQueryRunner').mockReturnValueOnce(runner);
+      let pid = 0;
+      const started = Date.now();
+      const error = await firstService.runWithLock(async (received) => {
+        pid = (await received.query('SELECT pg_backend_pid() AS pid'))[0].pid;
+        if (operation === 'ROLLBACK') await received.startTransaction();
+      }).catch((failure: unknown) => failure);
+      const failures = error instanceof AggregateError ? error.errors : [error];
+      expect(failures).toContainEqual(expect.objectContaining({ stage: 'LOCK_RELEASE', reason: 'OPERATION_TIMEOUT' }));
+      expect(Date.now() - started).toBeLessThan(10000);
+      expect(release).toHaveBeenCalledTimes(operation === 'RELEASE' ? 1 : 0);
+      if (operation === 'ROLLBACK') expect(query.mock.calls.some(([sql]) => sql.includes('pg_advisory_unlock'))).toBe(false);
+      await waitForSessionEnd(pid);
+      await expect(secondService.runWithLock(async () => true)).resolves.toEqual({ status: 'COMPLETED', value: true });
+      await firstService.runWithLock(async (next) => {
+        expect((await next.query('SELECT pg_backend_pid() AS pid'))[0].pid).not.toBe(pid);
+      });
+    },
+  );
+
+  it('소켓 종료와 풀 제거를 시도했어도 실제 세션이 남으면 다른 실행의 잠금 획득을 허용하지 않는다', async () => {
+    const runner = firstSource.createQueryRunner();
+    const client = await runner.connect();
+    const originalQuery = runner.query.bind(runner);
+    const destroy = jest.spyOn(client.connection.stream, 'destroy').mockImplementation(() => client.connection.stream);
+    const postgres = runner as QueryRunner & { releasePostgresConnection(error: Error): Promise<void> };
+    const discard = jest.spyOn(postgres, 'releasePostgresConnection').mockResolvedValue();
+    jest.spyOn(runner, 'query').mockImplementation(async (...args: Parameters<QueryRunner['query']>) => {
+      if (args[0].includes('pg_advisory_unlock')) throw new Error('해제 응답 실패');
+      return originalQuery(...args);
+    });
+    jest.spyOn(firstSource, 'createQueryRunner').mockReturnValueOnce(runner);
+    const pid = (await originalQuery('SELECT pg_backend_pid() AS pid'))[0].pid;
+    try {
+      await expect(firstService.runWithLock(async () => true)).rejects.toMatchObject({ reason: 'UNLOCK_FAILED' });
+      expect(destroy).toHaveBeenCalled();
+      expect(discard).toHaveBeenCalled();
+      await expect(secondService.runWithLock(jest.fn())).resolves.toEqual({ status: 'ALREADY_RUNNING' });
+    } finally {
+      destroy.mockRestore();
+      discard.mockRestore();
+      client.connection.stream.destroy();
+      await postgres.releasePostgresConnection(new Error('테스트 연결 폐기'));
+      await waitForSessionEnd(pid);
+    }
+    await expect(secondService.runWithLock(async () => true)).resolves.toEqual({ status: 'COMPLETED', value: true });
+  });
+
 });

@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-19, 상태: Step 1~18 완료, 별도 관리자 UX 개선
+수정일: 2026-11-22, 상태: Step 1~21 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -1119,3 +1119,40 @@ API 계약, DB 스키마, Migration, 화면과 패키지 변경은 없다. 개�
 핵심 코드 읽는 순서: `policy-collection-write.service.ts`의 선택적 콜백과 저장 트랜잭션 → `policy-collection-write.integration.spec.ts`의 확정, 롤백 및 재시도 사례.
 
 추천 커밋: `feat: 수집 저장 트랜잭션에 실행 증거 연결점 추가`.
+
+
+## 35. Step 21 완료 — 잠금 소유 정보와 종료 연결점 (2026-11-22)
+
+AGENT_RULES → PLAN Step 21 → SPEC 6.2, 6.4, 6.6절과 T3-31~32, T3-37, T3-41 → Step 19~20 완료 기록 → 잠금, 수집, 저장소와 기존 대기 제한 구현을 확인했다. 승인된 범위를 바꿀 충돌은 없었으며, 기존 Step 20 미커밋 변경과 `.vscode/`를 보존했다.
+
+- `IngestionLockService.getOwner`는 현재 DB, 고정 Advisory Lock 키와 실제 소유 세션을 대조해 PID와 `backend_start::text`를 반환한다. 시각을 Date로 바꾸지 않아 마이크로초를 보존한다. 선택적 `onAcquired`는 소유 정보를 확인한 뒤 같은 QueryRunner로 접수를 확정할 연결점이며, 실패하면 수집 작업을 시작하지 않는다.
+- 선택적 `finish(cleanup, errors)`는 별도 실행 행 잠금을 유지하면서 원래 연결의 정리를 기다리고 누적 오류로 종료 기록을 남길 연결점이다. 종료 콜백 실패 또는 cleanup 호출 누락에도 정리를 실행하고, 여러 번 호출한 정리는 같은 Promise를 기다린다. 미완료 트랜잭션의 롤백과 불량 연결 폐기는 종료 콜백 전에 처리한다. 종료 기록용 트랜잭션과 자체 20초 상한은 Step 22에서 연결한다.
+- 연결 확보는 5초, 같은 연결의 DB 응답은 호출당 30초, 롤백과 잠금 해제 및 반환 또는 폐기는 작업당 5초로 제한했다. 전체 수집 시간에는 이 제한을 적용하지 않는다. 시간 초과는 안전한 `OPERATION_TIMEOUT`과 발생 단계로 전달하며, 이후 SQL과 COMMIT 및 정상 풀 반환을 막고 소켓 종료와 오류를 지정한 풀 제거를 시도한다. 늦은 연결도 폐기하고, 늦은 응답과 오류를 회수한다. 반환 이후 발생한 늦은 연결의 정리 실패는 안전한 코드로 별도 기록한다.
+- 기존 콜백 없는 호출의 성공, 중복 결과와 CLI 종료 코드 0/1/2를 유지했다. 기존 수집 테스트의 불량 연결 기대값은 정상 반환에서 폐기로 맞추고, COMMIT 결과 불명과 확정 결과 보존은 계속 검증한다. 새 파일, 패키지, 공개 API, DB 스키마, Migration과 화면 변경은 없다. PLAN과 SUMMARY 머리말의 완료 범위를 실제 상태에 맞췄다.
+
+검증 명령과 결과:
+
+- `npm run typecheck`, `npm run build --workspace apps/api` 통과.
+- 아래 명령으로 잠금, 기존 수집과 CLI/Cron 회귀의 9개 suite를 실행했다. 수정한 suite를 재검증해 고유 테스트 총 124개가 통과했다.
+- 잠금 통합 테스트는 `mvp3_step21_<UUID>` 별도 DB를 생성하고 제거한다. 실제 세션 소유 정보, 접수부터 종료까지 같은 연결 유지, ROLLBACK과 잠금 해제 및 연결 반환의 무응답, 새 연결의 잠금 재획득을 검증했다. 기존 수집 회귀는 각 테스트의 격리 스키마와 모의 온통청년 응답을 사용했다. 실제 외부 수집과 개발 자료 변경은 없었다.
+- 최초 DB 검증은 샌드박스의 로컬 접속 차단으로 실행하지 못해 DB 접근 권한으로 다시 실행했다. 초기 검증에서 테스트 배열 형식과 모의 연결의 누락 메서드를 수정했고, 불량 연결의 이전 반환 기대값을 폐기 기준에 맞췄다. 긴 SQL 도중 소켓을 닫아도 서버 세션이 즉시 사라지지 않는 것을 관측했다. 클라이언트는 5초 안에 대기를 끝내고 실제 해제는 새 연결의 후속 조회로 확인하도록 테스트를 분리했다. 실패한 첫 검증이 남긴 임시 DB도 제거했다.
+- Step 21 변경 파일의 `git diff --check` 통과. 전체 작업 트리 검사에는 기존 Step 20 파일 `policy-collection-write.service.ts`의 빈 줄 공백 경고가 남아 있으며 해당 사용자 변경은 보존했다.
+
+실제 Jest 실행 명령과 재검증 범위:
+
+```bash
+# 최초 회귀: 7개 suite 중 5개 통과, 잠금 통합과 수집 실행 통합의 수정 필요 항목 확인
+npm run test --workspace apps/api -- --runTestsByPath test/ingestion-lock.spec.ts test/ingestion-run.spec.ts test/ingestion-lock.integration.spec.ts test/ingestion-run.integration.spec.ts test/import-policies.integration.spec.ts test/policy-schedule.integration.spec.ts test/policy-storage-retry.integration.spec.ts
+# 수정한 잠금과 수집 실행: 4개 suite, 80개 통과
+npm run test --workspace apps/api -- --runTestsByPath test/ingestion-lock.spec.ts test/ingestion-run.spec.ts test/ingestion-lock.integration.spec.ts test/ingestion-run.integration.spec.ts
+# 추가 경계와 독립 CLI 및 실패 회귀: 3개 suite, 62개 통과
+npm run test --workspace apps/api -- --runTestsByPath test/ingestion-lock.spec.ts test/ingestion-cli-process.integration.spec.ts test/ingestion-failure.integration.spec.ts
+# 늦은 연결 정리 실패의 안전한 로그까지 최종 확인: 1개 suite, 40개 통과
+npm run test --workspace apps/api -- --runTestsByPath test/ingestion-lock.spec.ts
+```
+
+Step 21의 미해결 실패는 없다. 소켓 종료 시도만으로 서버 잠금 해제를 확정하지 않는다. 종료 기록의 원자성과 실제 상태 복구는 Step 22~23, CLI와 Cron의 실행 기록 연결은 Step 24에서 검증한다. T3-31~32, T3-37, T3-41은 이번 잠금 경계만 확인했으며 웹 접수와 전체 복구 흐름의 인수는 후속 Step에 남아 있다.
+
+핵심 코드 읽는 순서: `ingestion-lock.service.ts`의 소유 정보와 연결점 → 같은 파일의 대기 제한, 롤백과 정리 → `ingestion-lock.spec.ts`의 늦은 응답과 실패 사례 → `ingestion-lock.integration.spec.ts`의 실제 세션 검증.
+
+추천 커밋: `feat: 수집 잠금 소유 정보와 종료 처리 연결점 추가`.
