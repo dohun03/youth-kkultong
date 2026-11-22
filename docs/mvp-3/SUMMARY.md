@@ -1084,3 +1084,22 @@ DB 스키마에는 새 테이블과 CHECK용 함수 두 개가 추가됐다. API
 사용자 검수에서 엔티티와 Migration의 제약식이 한 줄에 몰려 읽기 어렵다는 지적을 받았다. 기존 엔티티처럼 컬럼별 데코레이터와 속성을 분리하고, 상태, 웹 요청, 시각 및 반영 결과의 CHECK를 조건별로 줄바꿈했다. Migration도 같은 제약식을 의미 단위로 줄바꿈했다. 이미 개발 DB에 적용된 Migration의 SQL 의미와 스키마는 바꾸지 않았다. API 타입 검사와 격리 DB Migration 테스트를 다시 실행했다.
 
 추가 검수에서 이름만 표시하던 부분 인덱스 데코레이터에 대상 컬럼과 조건을 명시했다. TypeORM 1.1.2에서는 `synchronize: false`를 가진 인덱스가 엔티티 메타데이터에 컬럼을 남기지 않아 이를 제거했다. DB 자동 스키마 동기화는 DataSource에서 비활성화돼 있으며, 실제 인덱스의 정렬 방향과 생성은 Migration SQL이 담당한다. `trigger`의 기존 인라인 공용 타입을 `IngestionRunTrigger`로 이름 붙여 API 응답과 엔티티가 공유한다. 엔티티의 모든 컬럼 위에는 용도를 설명하는 짧은 한국어 주석을 달았다. 격리 DB에서 엔티티 메타데이터의 인덱스 대상 컬럼과 실제 인덱스의 조건 및 정렬을 함께 대조한다.
+
+## 33. Step 19 완료 — 실행 기록 저장소 (2026-11-19)
+
+AGENT_RULES → PLAN Step 19 → SPEC 5.2절과 6.1절 → Step 18 완료 기록 → 엔티티, Migration, 기존 저장소 및 수집 흐름을 확인했다. PLAN, SPEC와 실제 코드 사이에 이번 Step을 막는 충돌은 없었다.
+
+- `IngestionRunRepository`에 접수, ID와 웹 requestId 조회, 활성 행의 소유 세션 대조를 구현했다. 잠금 소유 정보의 `backend_start`는 PostgreSQL 원본 텍스트를 받아 마이크로초 정밀도를 유지한다.
+- ACCEPTED→RUNNING, 진행 단계, DB 결과 확인 중, 확인된 롤백, 트랜잭션 안의 확정 결과, SUCCESS, FAILED와 INTERRUPTED 기록을 각각 허용된 이전 상태와 실행 ID 및 소유 세션 조건으로 갱신한다. PostgreSQL이 돌려준 갱신 건수가 정확히 1이 아니면 상태 충돌 오류를 던진다. 종료된 행은 늦은 단계 갱신, 실패 및 중단 기록으로 되돌릴 수 없다.
+- 확정 결과는 진행 중인 트랜잭션에서만 기록한다. 실패 정보는 공용 안전 스키마로 검사해 원문 메시지와 추가 필드를 거부한다. FAILED와 INTERRUPTED는 이미 확정된 DB 결과와 집계를 보존한다. 저장소를 IngestionModule에 등록했다.
+- 격리 PostgreSQL 통합 테스트는 동일 requestId와 활성 출처 중복, 다른 소유 세션, 늦은 상태 갱신, 트랜잭션 롤백, 확정 후 실패와 안전하지 않은 오류 정보를 검증한다.
+
+검증: `npm run typecheck`와 `npm run build --workspace apps/api` 통과, 저장소 및 Migration 통합 테스트 2개 suite와 7개 테스트 통과. 소유 시각 정밀도 보정 후 저장소 통합 테스트 4개를 다시 실행해 통과했다. `git diff --check` 통과. 처음 DB 테스트는 샌드박스의 로컬 접속 차단으로 실행되지 않아 로컬 DB 접근 권한으로 다시 실행했다. 첫 접근 가능 실행에서는 TypeORM의 PostgreSQL `UPDATE ... RETURNING` 결과가 행 목록과 갱신 건수의 쌍임을 확인해 건수 판정을 고쳤다. 격리 테스트 DB만 생성하고 삭제했으며 개발 DB 자료는 변경하지 않았다.
+
+API 계약, DB 스키마, Migration, 화면과 패키지 변경은 없다. 잠금 연결에서 소유 정보를 얻고 저장소를 실제 수집에 연결하는 작업은 후속 Step에 남아 있다. T3-29, T3-42와 T3-45의 저장소 관련 조건만 이번 Step에서 확인했으며 전체 흐름은 계획된 후속 Step에서 검증한다. 미해결 실패는 없다.
+
+핵심 코드 읽는 순서: `ingestion-run.repository.ts`의 접수와 조건부 갱신 → `ingestion-run-repository.integration.spec.ts`의 실제 DB 사례 → `ingestion.module.ts`의 등록.
+
+추천 커밋: `feat: 수집 실행 기록 저장소와 조건부 갱신 추가`.
+
+사용자 검수 후 저장소의 직접 SQL 사용을 다시 판단했다. 실행 ID, 소유 세션, 허용된 이전 상태와 갱신 건수 검사라는 안전 조건은 유지하면서 접수와 모든 상태 갱신을 TypeORM QueryBuilder로 옮겼다. 접수는 `INSERT ... RETURNING`의 생성된 엔티티를 바로 반환해 추가 조회를 없앴고, 상태 갱신은 공통 조건을 한곳에서 조립한 뒤 `affected === 1`을 확인한다. DB 시계, JSONB 저장, 트랜잭션 경계와 오류 정보 검증은 그대로다. PostgreSQL 세션 시작 시각은 원본 텍스트 매개변수로 전달해 마이크로초 정밀도를 보존한다. 직접 SQL이 QueryBuilder보다 빠르다는 전제는 두지 않았으며 이번 변경은 코드의 일관성과 조건 검토를 쉽게 하려는 정리다. 격리 DB에서 접수 반환값과 기존 상태 전이 및 롤백 사례를 다시 검증했다.
