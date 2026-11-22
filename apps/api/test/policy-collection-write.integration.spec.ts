@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { QueryFailedError } from 'typeorm';
-import type { DataSource, QueryRunner } from 'typeorm';
+import type { DataSource, EntityManager, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
@@ -15,6 +15,7 @@ import { SourcePolicyRepository } from '../src/modules/policies/repositories/sou
 import { PolicyReviewRepository } from '../src/modules/policies/repositories/policy-review.repository';
 import { PolicyReviewsWriteService } from '../src/modules/policies/services/reviews/policy-reviews-write.service';
 import { PolicyCollectionWriteService } from '../src/modules/policies/services/collection/policy-collection-write.service';
+import type { PolicyCollectionSaveResult } from '../src/modules/policies/services/collection/policy-collection-write.service';
 import type { PolicyWriteInput } from '../src/modules/policies/types/policy-write.types';
 
 const firstAt = new Date('2026-10-29T19:00:00.123Z');
@@ -51,6 +52,8 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     });
     await connection.initialize();
     await connection.runMigrations();
+    // 실행 증거와 정책 저장이 같은 트랜잭션인지 확인할 격리 테스트 테이블
+    await connection.query(`CREATE TABLE "${schema}".collection_evidence (id text PRIMARY KEY, result jsonb NOT NULL)`);
     const settings = { ...environment, POLICY_IMPORT_BATCH_SIZE: 200 };
     sources = new SourcePolicyRepository(settings);
     policies = new PolicyRepository();
@@ -64,6 +67,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     await connection.getRepository(PolicyReview).deleteAll();
     await connection.getRepository(SourcePolicy).deleteAll();
     await connection.getRepository(Policy).deleteAll();
+    await connection.query(`DELETE FROM "${schema}".collection_evidence`);
     runner = connection.createQueryRunner();
     await runner.connect();
   });
@@ -235,6 +239,59 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     expect(query.mock.calls.filter(([sql]) => sql === 'COMMIT')).toHaveLength(1);
     expect(query.mock.calls.some(([sql]) => sql.includes('SAVEPOINT'))).toBe(false);
     expect((await runner.query('SELECT pg_backend_pid() AS pid'))[0].pid).toBe(pid);
+  });
+
+  it('beforeCommit은 정책 저장과 같은 관리자에서 확정 예정 결과를 기록한다', async () => {
+    const beforeCommit = jest.fn(async (manager: EntityManager, result: PolicyCollectionSaveResult) => {
+      expect(manager).toBe(runner.manager);
+      expect(manager.queryRunner?.isTransactionActive).toBe(true);
+      expect(await manager.getRepository(SourcePolicy).count()).toBe(1);
+      expect(await manager.getRepository(PolicyReview).count()).toBe(1);
+      expect(result).toEqual({ counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
+        reviewCreatedCount: 1, reviewSupersededCount: 0, publicViewUpdatedCount: 0 });
+      await manager.query(`INSERT INTO "${schema}".collection_evidence (id, result) VALUES ($1, $2)`,
+        ['run-1', JSON.stringify(result)]);
+    });
+    const result = await service.saveCollection(runner, 'youthcenter', [incoming('new')], firstAt, undefined, beforeCommit);
+    expect(beforeCommit).toHaveBeenCalledTimes(1);
+    expect((await connection.query(`SELECT result FROM "${schema}".collection_evidence WHERE id='run-1'`))[0].result)
+      .toEqual(result);
+    expect((await state()).sources).toHaveLength(1);
+  });
+
+  it('beforeCommit 오류는 원본, 검수, 공개 조회수와 실행 증거를 모두 취소한다', async () => {
+    await seedPublished([incoming('existing')]);
+    const before = await state();
+    const failure = new Error('실행 증거 기록 실패');
+    const beforeCommit = jest.fn(async (manager: EntityManager) => {
+      await manager.query(`INSERT INTO "${schema}".collection_evidence (id, result) VALUES ($1, $2)`,
+        ['run-1', '{}']);
+      throw failure;
+    });
+    await expect(service.saveCollection(runner, 'youthcenter',
+      [incoming('existing', '변경 B', '99'), incoming('new')], firstAt, undefined, beforeCommit)).rejects.toBe(failure);
+    expect(beforeCommit).toHaveBeenCalledTimes(1);
+    expect(await state()).toEqual(before);
+    expect(await connection.query(`SELECT id FROM "${schema}".collection_evidence`)).toEqual([]);
+    expect(runner.isTransactionActive).toBe(false);
+  });
+
+  it.each(['40P01', '40001'])('%s 재시도 때 beforeCommit을 다시 호출하고 성공한 시도의 증거만 확정한다', async (code) => {
+    const conflict = new QueryFailedError('검증용 SQL', [], Object.assign(new Error('검증 충돌'), { code }));
+    const beforeCommit = jest.fn(async (manager: EntityManager, result: PolicyCollectionSaveResult) => {
+      await manager.query(`INSERT INTO "${schema}".collection_evidence (id, result) VALUES ($1, $2)`,
+        ['run-1', JSON.stringify(result)]);
+      if (beforeCommit.mock.calls.length === 1) throw conflict;
+    });
+    const attempts = jest.fn(async () => {});
+    const result = await service.saveCollection(runner, 'youthcenter', [incoming('retry')], firstAt,
+      attempts, beforeCommit);
+    expect(attempts).toHaveBeenCalledTimes(2);
+    expect(beforeCommit).toHaveBeenCalledTimes(2);
+    expect(beforeCommit.mock.calls.every(([manager]) => manager === runner.manager)).toBe(true);
+    expect((await connection.query(`SELECT result FROM "${schema}".collection_evidence`))).toEqual([{ result }]);
+    expect((await state()).sources).toHaveLength(1);
+    expect((await state()).reviews).toHaveLength(1);
   });
 
   it('401건은 200개씩 묶어 조회하고 저장하며 원본마다 개별 조회하지 않는다', async () => {

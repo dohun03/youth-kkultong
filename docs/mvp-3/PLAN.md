@@ -269,8 +269,8 @@
 
 **설명:** 정책 저장과 실행 결과 기록을 같은 트랜잭션에서 확정할 준비를 한다.
 
-- [ ] `saveCollection`에 SPEC의 선택적 beforeCommit 콜백을 추가하고 재시도에서도 같은 저장 경계를 적용한다.
-- [ ] 콜백 오류로 정책 저장 전체가 취소되는지 검증하고 기존 호출의 동작을 유지한다.
+- [x] `saveCollection`에 SPEC의 선택적 beforeCommit 콜백을 추가하고 재시도에서도 같은 저장 경계를 적용한다.
+- [x] 콜백 오류로 정책 저장 전체가 취소되는지 검증하고 기존 호출의 동작을 유지한다.
 
 **주요 위치:** `policies/services/collection/policy-collection-write.service.ts`, 관련 내부 타입과 저장 통합 테스트.
 **완료 조건:** 실행 증거 쓰기를 연결할 수 있고 증거 실패 시 부분 저장이 생기지 않는다.

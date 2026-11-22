@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { CollectionResult, JsonValue } from '@youth-kkultong/shared';
 import { QueryFailedError } from 'typeorm';
-import type { QueryRunner } from 'typeorm';
+import type { EntityManager, QueryRunner } from 'typeorm';
 import { ENVIRONMENT } from '../../../../common/environment';
 import type { Environment } from '../../../../common/environment';
 import { classifyPolicyCollection } from '../../rules/collection/policy-collection';
@@ -22,6 +22,11 @@ export interface PolicyCollectionSaveResult {
   reviewSupersededCount: number;
   publicViewUpdatedCount: number;
 }
+
+/** 정책 저장과 같은 트랜잭션 안에서 확정 예정 결과를 기록하는 연결점 */
+export type PolicyCollectionBeforeCommit = (
+  manager: EntityManager, result: PolicyCollectionSaveResult,
+) => Promise<void>;
 
 /** COMMIT 응답을 확인하지 못해 실제 DB 확정 여부를 알 수 없는 오류 */
 export class PolicyCollectionCommitError extends Error {
@@ -49,23 +54,29 @@ export class PolicyCollectionWriteService {
     incoming: readonly PolicyWriteInput[],
     collectedAt: Date,
     onAttempt?: (attempts: number, previousError?: unknown) => Promise<void>,
+    beforeCommit?: PolicyCollectionBeforeCommit,
   ): Promise<PolicyCollectionSaveResult> {
-    if (runner.isTransactionActive || runner.isReleased) throw new Error('수집 저장에는 사용 가능한 새 트랜잭션 연결이 필요합니다.');
+    if (runner.isTransactionActive || runner.isReleased) {
+      throw new Error('수집 저장에는 사용 가능한 새 트랜잭션 연결이 필요합니다.');
+    }
     await onAttempt?.(1);
+    
     try {
       // 메인 로직 시작
-      return await this.saveTransaction(runner, source, incoming, collectedAt);
+      return await this.saveTransaction(runner, source, incoming, collectedAt, beforeCommit);
     } catch (error) {
       // 재시도할 수 있는지 확인 후 재시도
       const code = error instanceof QueryFailedError && 'code' in error.driverError ? error.driverError.code : undefined;
       if ((code !== '40P01' && code !== '40001') || runner.isTransactionActive || runner.isReleased) throw error;
+      // DB 연결 체크
       try {
         await runner.manager.sql`SELECT 1`;
       } catch (connectionError) {
         throw new AggregateError([error, connectionError], 'DB 연결 확인에 실패해 수집 저장 재시도를 중단했습니다.');
       }
+      // 재시도
       await onAttempt?.(2, error);
-      return this.saveTransaction(runner, source, incoming, collectedAt);
+      return this.saveTransaction(runner, source, incoming, collectedAt, beforeCommit);
     }
   }
 
@@ -75,6 +86,7 @@ export class PolicyCollectionWriteService {
     source: string,
     incoming: readonly PolicyWriteInput[],
     collectedAt: Date,
+    beforeCommit?: PolicyCollectionBeforeCommit,
   ): Promise<PolicyCollectionSaveResult> {
     try {
       await runner.startTransaction('READ COMMITTED');
@@ -157,7 +169,16 @@ export class PolicyCollectionWriteService {
         publicViewUpdatedCount += await this.policies.refreshViewCounts(manager, observed.slice(offset, offset + batchSize));
       }
 
-      // 커밋
+      // 저장한 정책과 실행 증거에 같은 확정 예정 집계를 적용
+      const result: PolicyCollectionSaveResult = {
+        counts: plan.counts,
+        reviewCreatedCount: candidates.length,
+        reviewSupersededCount: superseded.length,
+        publicViewUpdatedCount,
+      };
+      await beforeCommit?.(manager, result);
+
+      // 정책과 실행 증거를 한 번에 확정
       try {
         await runner.commitTransaction();
       } catch (error) {
@@ -168,12 +189,7 @@ export class PolicyCollectionWriteService {
       }
 
       // 실제 반영 건수를 반환
-      return {
-        counts: plan.counts,
-        reviewCreatedCount: candidates.length,
-        reviewSupersededCount: superseded.length,
-        publicViewUpdatedCount
-      };
+      return result;
     } catch (error) {
       if (runner.isTransactionActive) {
         try {
