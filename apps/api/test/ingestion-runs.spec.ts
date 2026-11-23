@@ -4,7 +4,7 @@ import { IngestionRunRepository } from '../src/modules/ingestion/repositories/in
 import { IngestionRunsService } from '../src/modules/ingestion/services/ingestion-runs.service';
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
-import { IngestionLockError } from '../src/modules/ingestion/services/ingestion-lock.service';
+import { IngestionLockError, IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 
 /** 응답이 늦거나 없는 종료 작업의 클라이언트 시간 제한 검증 */
 describe('종료 기록 대기 상한', () => {
@@ -35,7 +35,7 @@ describe('종료 기록 대기 상한', () => {
     const failed = jest.spyOn(runs, 'markFailed').mockResolvedValue();
     const logs = new IngestionLogService(environment);
     const write = jest.spyOn(logs, 'write').mockResolvedValue();
-    const service = new IngestionRunsService(source, runs, logs);
+    const service = new IngestionRunsService(source, runs, logs, new IngestionLockService(source));
     const cleanup = jest.fn(async () => {});
     return { service, cleanup, connect, query, release, discard, destroy, write, success, failed };
   }

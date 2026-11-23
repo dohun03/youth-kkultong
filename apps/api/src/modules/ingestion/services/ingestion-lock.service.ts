@@ -60,18 +60,26 @@ export class IngestionLockService {
 
   /** 현재 이 연결(세션)이 실제로 잠금을 쥐고 있는지 DB 시스템 뷰로 확인 */
   async getOwner(runner: QueryRunner): Promise<IngestionRunOwner> {
+    const owner = await this.findOwner(runner, true);
+    if (!owner) throw new IngestionLockError('LOCK', 'ACQUIRE_FAILED');
+    return owner;
+  }
+
+  /** 현재 DB와 고정 수집 키의 실제 보유 세션 조회. 세션 시작 시각은 원본 정밀도로 유지 */
+  async findOwner(runner: QueryRunner, currentSessionOnly = false): Promise<IngestionRunOwner | null> {
     try {
       // pg_locks는 64비트 잠금 키를 상위 32비트(classid)와 하위 32비트(objid)로 쪼개서 저장함
       const rows: IngestionRunOwner[] = await runner.query(`
         SELECT activity.pid, activity.backend_start::text AS "backendStart"
         FROM pg_stat_activity activity
         JOIN pg_locks lock ON lock.pid = activity.pid
-        WHERE activity.pid = pg_backend_pid() AND activity.datname = current_database()
+        WHERE ($2::boolean = false OR activity.pid = pg_backend_pid()) AND activity.datname = current_database()
           AND lock.locktype = 'advisory' AND lock.granted AND lock.mode = 'ExclusiveLock'
           AND lock.database = (SELECT oid FROM pg_database WHERE datname = current_database())
           AND lock.classid = ($1::bigint >> 32)::oid
           AND lock.objid = ($1::bigint & 4294967295)::oid AND lock.objsubid = 1
-      `, [YOUTH_CENTER_INGESTION_LOCK_KEY]);
+      `, [YOUTH_CENTER_INGESTION_LOCK_KEY, currentSessionOnly]);
+      if (rows.length === 0) return null;
       const owner = rows[0];
       if (rows.length !== 1 || !Number.isSafeInteger(owner?.pid) || owner.pid <= 0
         || typeof owner.backendStart !== 'string' || !owner.backendStart.trim()) {

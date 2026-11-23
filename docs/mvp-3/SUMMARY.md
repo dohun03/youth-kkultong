@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-22, 상태: Step 1~22 완료, 별도 관리자 UX 개선
+수정일: 2026-11-23, 상태: Step 1~23 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -1186,3 +1186,21 @@ Step 22의 미해결 실패는 없다. 종료 기록 자체가 실패해 남은 
 핵심 코드 읽는 순서: `ingestion-runs.service.ts`의 finish → `ingestion-run.repository.ts`의 lockForFinish와 조건부 갱신 → `ingestion-log.service.ts`의 제한된 기록 및 대체 기록 → `ingestion-runs.integration.spec.ts`의 확정 결과 보존과 다음 실행 경쟁.
 
 추천 커밋: `feat: 수집 실행 종료 기록과 오류 처리 추가`.
+
+## 37. Step 23 완료 — 재시작 후 실행 상태 복구 (2026-11-23)
+
+AGENT_RULES → PLAN Step 23 → SPEC 6.5~6.6절과 T3-36, T3-38~43 → Step 22 완료 상태 → 실행, 잠금과 저장소 구현을 대조했다. Step 22는 `e625c40`으로 커밋된 상태였으며, 범위를 바꿔야 하는 문서와 코드의 충돌은 없었다. 기존 미추적 `.vscode/`를 보존했다.
+
+- `IngestionRunsService.recover`는 새 전용 연결에서 실제 수집 잠금을 확인한다. 잠금을 얻으면 활성 실행 및 종료됐지만 UNKNOWN이 남은 행을 `FOR UPDATE`로 다시 읽어 복구한다. 잠금이 사용 중이면 현재 DB, 고정 키, PID와 원본 정밀도의 세션 시작 시각을 대조해 현재 실행 또는 실행 정보 확인 중을 반환한다.
+- 활성 실행은 `RUN_STATE / PROCESS_INTERRUPTED`와 INTERRUPTED로 정리하고 실제 종료 시각은 NULL로 유지한다. 원자적으로 저장된 COMMITTED와 집계는 보존하며, 배타적 잠금 아래 증거가 없을 때만 NOT_COMMITTED로 확정한다. 이미 FAILED 또는 INTERRUPTED인 행은 UNKNOWN만 해소하고 기존 상태, 단계, 오류와 종료 시각을 보존한다.
+- `recoverWhileLocked`는 새 접수에서 같은 수집 잠금을 계속 보유할 연결점이다. 기존 종료 행 잠금을 기다린 후 최신 상태를 다시 읽으므로 확정된 SUCCESS 및 FAILED를 중단으로 덮어쓰지 않는다. Repository의 조건부 갱신은 실행 ID, 소유 세션과 이전 상태 및 갱신 건수 확인을 유지한다.
+- 복구 연결 확보는 5초, DB 응답은 30초, 잠금 해제 및 반환은 5초로 제한한다. 시간 초과 후 SQL과 COMMIT을 차단하고 연결을 폐기한다. 검사 또는 복구 실패는 안전한 원인으로 기록하며, 새 연결에서 조회 가능한 최근 기록과 `isRunning=null`을 반환한다. 기록 조회까지 실패하면 기존 오류 필터가 처리할 안전한 503 예외를 전달한다.
+- 제품 변경은 Ingestion 소유 서비스 2개와 저장소 1개다. 테스트는 기존 API test 및 fixtures 위치에 추가했다. API 계약, DB 스키마, Migration, 패키지와 화면 변경은 없다.
+
+검증: 최종 8개 테스트 묶음의 114건 통과, 전체 타입 검사와 API 빌드 및 변경 공백 검사 통과. 별도 프로세스의 접수, 수집 중, COMMIT 전후 강제 종료, 마이크로초 단위 소유 불일치, 종료와 복구의 실제 행 잠금 경쟁, 같은 잠금의 새 접수, 남은 UNKNOWN 및 DB 장애 회복을 확인했다. 실제 31초 SQL에서 30초 응답 상한과 늦은 상태 변경 차단을 확인했고, 기존 CLI 독립 프로세스 회귀도 통과했다. 별도 DB에서 복구 함수를 직접 호출한 SELECT 결과도 남겼다. 상세 명령, 출력과 증거는 [Step 23 검증 리포트](reports/step-23.md)에 기록했다.
+
+Step 23의 미해결 실패는 없다. 독립 소유 프로세스 검증은 실제 잠금과 실행 저장소를 사용하며, 실제 CLI의 기록 연결까지 완료한 것으로 보지 않는다. CLI와 Cron의 공통 실행 연결은 Step 24, HTTP 부팅과 운영 조회 연결 및 실제 503 응답 검증은 Step 25에 남아 있다. 실제 외부 온통청년 호출과 운영 환경 전환은 수행하지 않았다. 중지돼 있던 기존 DB 컨테이너를 시작했으며, 검증용 DB와 스키마는 제거했다. 개발 정책 자료는 변경하지 않았다.
+
+핵심 코드 읽는 순서: `ingestion-runs.service.ts`의 recover와 recoverWhileLocked → 같은 파일의 전용 연결 대기 및 폐기 → `ingestion-run.repository.ts`의 lockForRecovery, markInterrupted와 resolveUnknown → `ingestion-lock.service.ts`의 findOwner.
+
+추천 커밋: `feat: 실제 잠금과 반영 증거에 따른 수집 실행 복구 추가`.

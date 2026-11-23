@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { DataSource, QueryFailedError } from 'typeorm';
 import type { QueryRunner } from 'typeorm';
 import type { SafeIngestionFailure } from '@youth-kkultong/shared';
@@ -7,7 +7,25 @@ import { IngestionRunRepository } from '../repositories/ingestion-run.repository
 import type { IngestionRunOwner } from '../repositories/ingestion-run.repository';
 import { IngestionLogError, IngestionLogService } from './ingestion-log.service';
 import type { IngestionLogEntry } from './ingestion-log.service';
-import { IngestionLockError } from './ingestion-lock.service';
+import { IngestionLockError, IngestionLockService, YOUTH_CENTER_INGESTION_LOCK_KEY } from './ingestion-lock.service';
+import type { IngestionRun } from '../entities/ingestion-run.entity';
+
+/** 실제 잠금 관측과 조회 가능한 실행 기록을 구분한 내부 복구 결과 */
+export interface IngestionRecoveryState {
+  isRunning: boolean | null;
+  activityWarning: 'STATE_UNVERIFIED' | 'LOCK_WITHOUT_RUN' | null;
+  currentRun: IngestionRun | null;
+  lastRun: IngestionRun | null;
+}
+
+/** 복구와 별도 기록 조회가 모두 실패했을 때 전달할 안전한 오류 */
+export class IngestionRunRecoveryError extends ServiceUnavailableException {
+  readonly stage = 'RUN_STATE';
+  constructor(readonly reason: 'STATE_UNVERIFIED' | 'OPERATION_TIMEOUT') {
+    super(`수집 실행 상태 확인 실패: ${reason}`);
+    this.name = 'IngestionRunRecoveryError';
+  }
+}
 
 /** 종료 기록 실패의 안전한 코드 */
 export class IngestionRunFinishError extends Error {
@@ -19,23 +37,139 @@ export class IngestionRunFinishError extends Error {
 }
 
 /** 실제 PostgreSQL 연결을 풀에서 제거하기 위한 기능 */
-type FinishRunner = QueryRunner & { releasePostgresConnection(error: Error): Promise<void> };
+type RunStateRunner = QueryRunner & { releasePostgresConnection(error: Error): Promise<void> };
 
-/** 실행 결과의 확정 증거를 보존하면서 종료 기록과 자원 정리 순서를 관리 */
+/** 실행 결과의 확정 증거를 보존하면서 종료 기록, 복구와 자원 정리 순서를 관리 */
 @Injectable()
 export class IngestionRunsService {
+  private readonly logger = new Logger(IngestionRunsService.name);
+
   constructor(
     @Inject(DataSource) private readonly source: DataSource,
     @Inject(IngestionRunRepository) private readonly runs: IngestionRunRepository,
     @Inject(IngestionLogService) private readonly logs: IngestionLogService,
+    @Inject(IngestionLockService) private readonly locks: IngestionLockService,
   ) {}
+
+  /** 새 전용 연결에서 실제 수집 잠금을 확인하고 중단된 기록 복구 */
+  async recover(): Promise<IngestionRecoveryState> {
+    try {
+      return await this.withRecoveryConnection(async (runner, acquired) => {
+        if (acquired) await this.recoverWhileLocked(runner);
+        // 잠금을 못 얻었으면 실제 보유 세션과 활성 기록을 비교. 경과 시간은 판정에 사용하지 않음
+        const owner = acquired ? null : await this.locks.findOwner(runner);
+        const currentRun = owner ? await this.runs.findActiveByOwner(runner.manager, owner) : null;
+        return { isRunning: !acquired, currentRun,
+          activityWarning: !acquired && !currentRun ? 'LOCK_WITHOUT_RUN' : null,
+          lastRun: await this.runs.findLatest(runner.manager) };
+      }, true);
+    } catch (error) {
+      const reason = error instanceof IngestionRunRecoveryError ? error.reason : 'STATE_UNVERIFIED';
+      this.logger.warn(`수집 상태 확인 실패: RUN_STATE / ${reason}`);
+      // 잠금 검사나 복구가 실패한 연결은 폐기한 뒤 새 연결로 읽기만 재시도
+      // 실제 소유 일치가 불명확하므로 현재 실행은 비워 두고 확인 가능한 최근 기록만 제공
+      const lastRun = await this.withRecoveryConnection((runner) => this.runs.findLatest(runner.manager));
+      return { isRunning: null, activityWarning: 'STATE_UNVERIFIED', currentRun: null, lastRun };
+    }
+  }
+
+  /** 새 접수도 같은 잠금을 유지한 채 사용할 복구 경계. 호출자가 잠금과 연결의 정리를 담당 */
+  async recoverWhileLocked(runner: QueryRunner): Promise<void> {
+    if (runner.isTransactionActive) throw new IngestionRunRecoveryError('STATE_UNVERIFIED');
+    await this.locks.getOwner(runner);
+    await runner.startTransaction();
+    // 종료 서비스가 행을 잠그고 있으면 기다린 뒤 최신 상태를 다시 읽음
+    for (const { run, owner } of await this.runs.lockForRecovery(runner.manager)) {
+      if (run.status === 'ACCEPTED' || run.status === 'RUNNING') {
+        await this.runs.markInterrupted(runner.manager, run.id, owner, [
+          { stage: 'RUN_STATE', reason: 'PROCESS_INTERRUPTED' },
+        ]);
+      } else if (run.commitOutcome === 'UNKNOWN') {
+        await this.runs.resolveUnknown(runner.manager, run.id, owner);
+      }
+    }
+    await runner.commitTransaction();
+    // 오류는 호출자의 연결 관리로 전달해 미완료 트랜잭션과 잠금을 함께 정리
+  }
+
+  /** 복구 전용 연결의 확보, SQL 응답, 잠금 반환 대기를 제한하고 실패한 연결 폐기 */
+  private async withRecoveryConnection<T>(
+    work: (runner: QueryRunner, acquired: boolean) => Promise<T>, inspectLock = false,
+  ): Promise<T> {
+    const runner = this.source.createQueryRunner() as RunStateRunner;
+    let client: { connection: { stream: { destroy(): void } }; end(): Promise<void> } | undefined;
+    let stopped = false;
+    let cleaning = false;
+    let discarded: Promise<void> | undefined;
+
+    /** 대기 종료 이후의 SQL과 늦은 결과 사용 차단 */
+    function check(): void { if (stopped) throw new IngestionRunRecoveryError('OPERATION_TIMEOUT'); }
+    /** 명령 실행과 별개로 클라이언트가 응답을 기다리는 시간 제한 */
+    async function wait<TValue>(operation: () => Promise<TValue>, ms: number): Promise<TValue> {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([Promise.resolve().then(operation), new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => { stopped = true; reject(new IngestionRunRecoveryError('OPERATION_TIMEOUT')); }, ms);
+        })]);
+      } finally { clearTimeout(timer); }
+    }
+    /** 늦게 확보한 연결도 한 번만 폐기. 정리 실패도 확인 불가 오류로 전달 */
+    async function discard(): Promise<void> {
+      stopped = true;
+      if (!client) return;
+      discarded ??= (async () => {
+        try { client.connection.stream.destroy(); }
+        catch { await wait(() => client!.end(), 5000); }
+      })().finally(() => wait(() => runner.releasePostgresConnection(new Error('수집 복구 연결 폐기')), 5000));
+      await discarded;
+    }
+    const query = runner.query.bind(runner);
+    runner.query = async (...args: Parameters<QueryRunner['query']>) => {
+      check();
+      const result = await wait(() => query(...args), cleaning ? 5000 : 30000);
+      check();
+      return result;
+    };
+    try {
+      await wait(async () => {
+        client = await runner.connect();
+        if (stopped) { await discard(); check(); }
+      }, 5000);
+      let acquired = false;
+      if (inspectLock) {
+        const rows: { acquired: boolean }[] = await runner.query(
+          'SELECT pg_try_advisory_lock($1::bigint) AS acquired', [YOUTH_CENTER_INGESTION_LOCK_KEY],
+        );
+        if (typeof rows[0]?.acquired !== 'boolean') throw new IngestionRunRecoveryError('STATE_UNVERIFIED');
+        acquired = rows[0].acquired;
+      }
+      const result = await work(runner, acquired);
+      check();
+      cleaning = true;
+      if (runner.isTransactionActive) throw new IngestionRunRecoveryError('STATE_UNVERIFIED');
+      if (acquired) {
+        const rows: { released: boolean }[] = await runner.query(
+          'SELECT pg_advisory_unlock($1::bigint) AS released', [YOUTH_CENTER_INGESTION_LOCK_KEY],
+        );
+        if (rows[0]?.released !== true) throw new IngestionRunRecoveryError('STATE_UNVERIFIED');
+      }
+      await wait(() => runner.release(), 5000);
+      return result;
+    } catch (error) {
+      const failure = error instanceof IngestionRunRecoveryError
+        ? error : new IngestionRunRecoveryError(stopped ? 'OPERATION_TIMEOUT' : 'STATE_UNVERIFIED');
+      try { await discard(); }
+      catch { throw new IngestionRunRecoveryError('STATE_UNVERIFIED'); }
+      throw failure;
+    }
+  }
 
   /** 잠금 서비스의 finish 콜백에서 실행 행 잠금, 원래 연결 정리, 최종 기록 순서로 종료 */
   async finish(
     id: string, owner: IngestionRunOwner, entry: IngestionLogEntry,
     cleanup: () => Promise<void>, errors: readonly unknown[],
   ): Promise<void> {
-    const runner = this.source.createQueryRunner() as FinishRunner;
+    const runner = this.source.createQueryRunner() as RunStateRunner;
     let client: { connection: { stream: { destroy(): void } } } | undefined;
     let stopped = false;
     let cleaned: Promise<void> | undefined;

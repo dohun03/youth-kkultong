@@ -46,6 +46,31 @@ export class IngestionRunRepository {
     return manager.getRepository(IngestionRun).findOneBy({ id });
   }
 
+  /** 실행 여부 확인에 실패해도 별도로 조회 가능한 최근 기록 제공 */
+  async findLatest(manager: EntityManager): Promise<IngestionRun | null> {
+    return manager.getRepository(IngestionRun).findOne({
+      where: { source: 'youthcenter' }, order: { acceptedAt: 'DESC', id: 'ASC' },
+    });
+  }
+
+  /** 배타적 수집 잠금 안에서 복구 대상 행을 잠그고 종료 처리 이후의 최신 상태 조회 */
+  async lockForRecovery(manager: EntityManager): Promise<{ run: IngestionRun; owner: IngestionRunOwner }[]> {
+    const { entities, raw } = await manager.getRepository(IngestionRun).createQueryBuilder('run')
+      .addSelect('run.owner_backend_start::text', 'recovery_backend_start')
+      .where('run.source = :source', { source: 'youthcenter' })
+      .andWhere("(run.status IN ('ACCEPTED', 'RUNNING') OR (run.status IN ('FAILED', 'INTERRUPTED') AND run.commitOutcome = 'UNKNOWN'))")
+      .orderBy('run.id', 'ASC').setLock('pessimistic_write').getRawAndEntities();
+    // 엔티티의 Date로 변환된 시각 대신 같은 SELECT의 원본 문자열로 소유 조건 검사
+    return entities.map((run, index) => ({ run, owner: { pid: run.ownerPid, backendStart: raw[index].recovery_backend_start as string } }));
+  }
+
+  /** 이미 종료한 실행의 반영 불명만 해소하고 상태, 오류와 종료 시각 보존 */
+  async resolveUnknown(manager: EntityManager, id: string, owner: IngestionRunOwner): Promise<void> {
+    await this.updateOne(manager.getRepository(IngestionRun).createQueryBuilder().update().set({
+      commitOutcome: 'NOT_COMMITTED', result: null, updatedAt: () => 'clock_timestamp()',
+    }), id, owner, ['FAILED', 'INTERRUPTED'], 'UNKNOWN');
+  }
+
   /** 종료 처리 동안 소유 세션이 일치하는 실행 행을 잠그고 최신 결과 조회 */
   async lockForFinish(manager: EntityManager, id: string, owner: IngestionRunOwner): Promise<IngestionRun> {
     const run = await manager.getRepository(IngestionRun).createQueryBuilder('run')
@@ -159,7 +184,7 @@ export class IngestionRunRepository {
     }), id, owner, ['ACCEPTED', 'RUNNING']);
   }
 
-  /** 종료 기록이 없는 이전 활성 실행을 중단으로 확정 */
+  /** 배타적 잠금으로 종료를 확인한 이전 실행을 중단 처리하고 원자적 반영 증거 보존 */
   async markInterrupted(
     manager: EntityManager,
     id: string,
@@ -168,7 +193,8 @@ export class IngestionRunRepository {
   ): Promise<void> {
     const safeFailures = this.requireFailures(failures);
     await this.updateOne(manager.getRepository(IngestionRun).createQueryBuilder().update().set({
-      status: 'INTERRUPTED', stage: 'RUN_STATE', failures: safeFailures, updatedAt: () => 'now()',
+      status: 'INTERRUPTED', stage: 'RUN_STATE', failures: safeFailures, updatedAt: () => 'clock_timestamp()',
+      commitOutcome: () => "CASE WHEN commit_outcome = 'COMMITTED' THEN 'COMMITTED' ELSE 'NOT_COMMITTED' END",
     }), id, owner, ['ACCEPTED', 'RUNNING']);
   }
 

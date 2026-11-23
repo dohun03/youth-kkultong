@@ -41,7 +41,7 @@ describe('수집 실행 종료', () => {
     await db.query('TRUNCATE ingestion_runs');
     log = new IngestionLogService(environment);
     write = jest.spyOn(log, 'write').mockResolvedValue();
-    service = new IngestionRunsService(db, repository, log);
+    service = new IngestionRunsService(db, repository, log, new IngestionLockService(db));
   });
   afterEach(() => jest.restoreAllMocks());
   afterAll(async () => {
