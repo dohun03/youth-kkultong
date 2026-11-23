@@ -1,3 +1,8 @@
+import { IngestionRunsService } from '../../src/modules/ingestion/services/ingestion-runs.service';
+import { IngestionLockService } from '../../src/modules/ingestion/services/ingestion-lock.service';
+import { IngestionLogService } from '../../src/modules/ingestion/services/ingestion-log.service';
+import { IngestionRunRepository } from '../../src/modules/ingestion/repositories/ingestion-run.repository';
+import { IngestionRun } from '../../src/modules/ingestion/entities/ingestion-run.entity';
 import type { DataSource } from 'typeorm';
 import type { Environment } from '../../src/common/environment';
 import { Policy } from '../../src/modules/policies/entities/policy.entity';
@@ -23,6 +28,7 @@ export function createCollectionWriter(environment: Environment, policies = new 
 export async function clearPolicyTables(connection: DataSource): Promise<void> {
   const schema = connection.getRepository(Policy).metadata.schema;
   if (!schema || !/(test_|mvp2_step|step27_cli_)/.test(schema)) throw new Error('테스트 전용 스키마가 필요합니다.');
+  if (connection.hasMetadata(IngestionRun)) await connection.getRepository(IngestionRun).deleteAll();
   await connection.getRepository(PolicyReview).deleteAll();
   await connection.getRepository(SourcePolicy).deleteAll();
   await connection.getRepository(Policy).deleteAll();
@@ -42,4 +48,10 @@ export async function seedMigratedPolicies(connection: DataSource, raw: readonly
       SELECT source, external_id, title, raw_json, content_hash, view_count FROM ${escaped}.policies
       ON CONFLICT (source, external_id) DO NOTHING`);
   });
+}
+
+/** 실제 실행 기록과 종료 서비스를 같은 DB 및 로그 설정으로 구성 */
+export function createRunServices(source: DataSource, logs: IngestionLogService): [IngestionRunsService, IngestionRunRepository] {
+  const records = new IngestionRunRepository();
+  return [new IngestionRunsService(source, records, logs, new IngestionLockService(source)), records];
 }

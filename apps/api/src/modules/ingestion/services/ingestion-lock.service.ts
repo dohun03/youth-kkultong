@@ -18,6 +18,8 @@ export type IngestionLockResult<T> = { status: 'COMPLETED'; value: T } | { statu
 
 /** 잠금 획득 직후나 작업이 끝난 뒤 끼어들어 후처리를 할 수 있는 콜백 모음 */
 export interface IngestionLockLifecycle {
+  /** COMMIT 응답 불명처럼 재사용할 수 없는 업무 오류에서 원래 연결 폐기 판정 */
+  shouldDiscard?: (error: unknown) => boolean;
   /** 잠금을 잡은 바로 그 DB 연결(runner)과 세션 정보(owner)로 실행 시작 기록 등을 남김 */
   onAcquired?: (runner: QueryRunner, owner: IngestionRunOwner) => Promise<void>;
   /**
@@ -264,6 +266,7 @@ export class IngestionLockService {
         this.logger.log('온통청년 정책 수집이 이미 실행 중이므로 추가 실행을 건너뜁니다.');
       }
     } catch (error) {
+      if (lifecycle.shouldDiscard?.(error)) discardRequired = true;
       errors.push(error);
     } finally {
       // 4단계: 성공하든 실패하든 마지막에 실행되는 자원 정리 블록

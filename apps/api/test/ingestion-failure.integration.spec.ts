@@ -1,3 +1,6 @@
+import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
+import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
+import { createRunServices } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
 import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
@@ -54,13 +57,13 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
   }
 
   /** 실패 결과·미확정 건수·DB 보존·잠금 재획득을 함께 확인한다. */
-  async function expectPreserved(before: Awaited<ReturnType<typeof rows>>, stage: string): Promise<IngestionLogEntry> {
+  async function expectPreserved(before: Awaited<ReturnType<typeof rows>>, stage: string, saved: boolean | null = false): Promise<IngestionLogEntry> {
     expect(await rows()).toEqual(before);
     const logs: IngestionLogEntry[] = (await readFile(join(directory, 'policies-import.jsonl'), 'utf8'))
       .trimEnd().split('\n').map((line) => JSON.parse(line));
     const final = logs.at(-1)!;
-    expect(final).toMatchObject({ event: 'RUN_FINISHED', status: 'FAILED', saved: false,
-      counts: { NEW: 0, CHANGED: 0, UNCHANGED: 0 }, failures: expect.arrayContaining([expect.objectContaining({ stage })]) });
+    expect(final).toMatchObject({ event: 'RUN_FINISHED', status: 'FAILED', saved,
+      counts: null, failures: expect.arrayContaining([expect.objectContaining({ stage })]) });
     await expect(lock.runWithLock(async () => true)).resolves.toEqual({ status: 'COMPLETED', value: true });
     return final;
   }
@@ -71,7 +74,7 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
     await admin.initialize();
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
-    dataSource = createDataSource(environment).setOptions({ schema, entities: [Policy, SourcePolicy, PolicyReview], migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000],
+    dataSource = createDataSource(environment).setOptions({ schema, entities: [Policy, SourcePolicy, PolicyReview, IngestionRun], migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000, CreateIngestionRuns1795114800000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` } });
     await dataSource.initialize();
     await dataSource.runMigrations();
@@ -90,7 +93,7 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
     repository = new PolicyRepository();
     const writer = createCollectionWriter({ ...environment, POLICY_IMPORT_BATCH_SIZE: 200 }, repository);
     save = jest.spyOn(writer, 'saveCollection');
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, directory));
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, directory), ...createRunServices(dataSource, new IngestionLogService(environment, directory)));
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => response(input));
   });
 
@@ -201,13 +204,16 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
     const before = await rows();
     const originalCreate = dataSource.createQueryRunner.bind(dataSource);
     const runners: QueryRunner[] = [];
+    const statements = new Map<QueryRunner, string[]>();
     let closed = false;
     const create = originalCreate;
     jest.spyOn(dataSource, 'createQueryRunner').mockImplementation((mode) => {
       const runner = create(mode);
       runners.push(runner);
+      statements.set(runner, []);
       const query = runner.query.bind(runner);
       jest.spyOn(runner, 'query').mockImplementation(async (sql: string, parameters?: Parameters<QueryRunner['query']>[1], structured = false) => {
+        statements.get(runner)!.push(sql);
         const result = structured ? await query(sql, parameters, true) : await query(sql, parameters);
         if (!closed && sql.includes('INSERT INTO') && sql.includes('source_policies')) {
           closed = true;
@@ -220,8 +226,13 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
     });
     await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
     expect(save).toHaveBeenCalledTimes(1);
-    expect(runners).toHaveLength(1);
+    expect(runners).toHaveLength(3);
+    // 원래 저장 연결 외의 두 연결은 반영 증거 조회와 종료 기록에만 사용
+    for (const runner of runners.slice(1)) {
+      expect(runner.isReleased).toBe(true);
+      expect(statements.get(runner)!.some((sql) => sql.includes('source_policies'))).toBe(false);
+    }
     expect(runners[0].isReleased).toBe(true);
-    await expectPreserved(before, 'DATABASE');
+    await expectPreserved(before, 'DATABASE', null);
   });
 });

@@ -1,3 +1,4 @@
+import { createRunServices } from './helpers/policy-collection';
 import { parseEnvironment } from '../src/common/environment';
 import { DataSource } from 'typeorm';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
@@ -40,6 +41,7 @@ describe('전체 정책 페이지 순차 수집', () => {
     service = new IngestionService(
       new YouthCenterClient(environment), new IngestionLockService(new DataSource({ type: 'postgres' })),
       createCollectionWriter(environment, new PolicyRepository()), new IngestionLogService(environment),
+      ...createRunServices(new DataSource({ type: 'postgres' }), new IngestionLogService(environment)),
     );
     requestedPages = [];
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {

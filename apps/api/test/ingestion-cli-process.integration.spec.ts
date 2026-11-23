@@ -1,3 +1,5 @@
+import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
+import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
 import { testAdminValues } from './helpers/admin';
 import { clearPolicyTables, seedMigratedPolicies } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
@@ -5,7 +7,7 @@ import { PolicyReview } from '../src/modules/policies/entities/policy-review.ent
 import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
@@ -74,7 +76,20 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 복구', ()
 
   /** 자식 프로세스마다 따로 만든 파일에서 실제 수집 기록을 읽는다. */
   async function records(run: ReturnType<typeof startCli>): Promise<IngestionLogEntry[]> {
-    return (await readFile(join(run.logDirectory, 'policies-import.jsonl'), 'utf8')).trimEnd().split('\n').map((line) => JSON.parse(line));
+    const entries: IngestionLogEntry[] = (await readFile(join(run.logDirectory, 'policies-import.jsonl'), 'utf8')).trimEnd().split('\n').map((line) => JSON.parse(line));
+    const final = entries.at(-1)!;
+    expect(new Set(entries.map((entry) => entry.runId)).size).toBe(1);
+    const stored = await dataSource.getRepository(IngestionRun).findOneBy({ id: final.runId });
+    if (final.status === 'ALREADY_RUNNING') expect(stored).toBeNull();
+    else {
+      expect(stored).toMatchObject({ trigger: 'CLI' });
+      if (final.event === 'RUN_FINISHED') expect(stored?.commitOutcome).toBe(final.commitOutcome);
+      if (final.event === 'RUN_FINISHED') expect(stored?.status).toBe(final.status);
+      if (stored?.result && final.saved === true) expect(stored.result).toEqual({ counts: { ...final.counts, MISSING: final.missingCount },
+        reviewCreatedCount: final.reviewCreatedCount, reviewSupersededCount: final.reviewSupersededCount,
+        publicViewUpdatedCount: final.publicViewUpdatedCount });
+    }
+    return entries;
   }
 
   /** 공개 데이터뿐 아니라 원본과 검수의 부분 확정도 비교할 수 있도록 전체 행 조회 */
@@ -124,8 +139,8 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 복구', ()
     await admin.initialize();
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
-    dataSource = createDataSource(environment).setOptions({ schema, entities: [Policy, SourcePolicy, PolicyReview],
-      migrations: [CreatePolicies1792162800000, CreateRegions1792162801000, CreatePolicyReviewTables1793199600000],
+    dataSource = createDataSource(environment).setOptions({ schema, entities: [Policy, SourcePolicy, PolicyReview, IngestionRun],
+      migrations: [CreatePolicies1792162800000, CreateRegions1792162801000, CreatePolicyReviewTables1793199600000, CreateIngestionRuns1795114800000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` } });
     await dataSource.initialize();
     await dataSource.runMigrations();
@@ -181,6 +196,14 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 복구', ()
       counts: { NEW: 1, CHANGED: 1, UNCHANGED: 0 }, missingCount: 1,
       reviewCreatedCount: 2, reviewSupersededCount: 0, publicViewUpdatedCount: 1 });
     await expectCollected(before);
+    if (mode === 'API_PAUSE') {
+      const runId = (await records(first))[0].runId;
+      const runs = await dataSource.query('SELECT id, trigger, status, commit_outcome, result, failures, collected_at, finished_at FROM ingestion_runs WHERE id = $1', [runId]);
+      const sources = await dataSource.query('SELECT external_id, title, last_collection_result, last_collected_at FROM source_policies ORDER BY external_id LIMIT 5');
+      const reviews = await dataSource.query('SELECT kind, status, source_policy_id FROM policy_reviews ORDER BY id LIMIT 5');
+      const policies = await dataSource.query('SELECT external_id, title, view_count FROM policies ORDER BY external_id LIMIT 5');
+      await writeFile('/tmp/step24-cli-evidence.json', JSON.stringify({ runId, logs: await records(first), runs, sources, reviews, policies }, null, 2));
+    }
     expect(first.events.filter((event) => event === 'API_REQUEST')).toHaveLength(1);
     await expectUnlocked();
   }, 30000);
@@ -200,6 +223,8 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 복구', ()
     expect(await next.finished).toMatchObject({ code: 0, signal: null });
     expect((await records(next)).at(-1)).toMatchObject({ status: 'SUCCESS', saved: true, counts: { NEW: 1, CHANGED: 1, UNCHANGED: 0 } });
     await expectCollected(before);
+    const previousId = (await records(interrupted))[0].runId;
+    expect(await dataSource.getRepository(IngestionRun).findOneBy({ id: previousId })).toMatchObject({ status: 'INTERRUPTED', commitOutcome: 'NOT_COMMITTED', result: null });
     await expectUnlocked();
   }, 30000);
 
@@ -219,6 +244,8 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 복구', ()
       counts: { NEW: 0, CHANGED: 0, UNCHANGED: 2 }, missingCount: 1, reviewCreatedCount: 0, reviewSupersededCount: 0 });
     const after = await expectCollected(before, 2);
     expect(after.reviews).toEqual(committed.reviews);
+    const previousId = (await records(interrupted))[0].runId;
+    expect(await dataSource.getRepository(IngestionRun).findOneBy({ id: previousId })).toMatchObject({ status: 'INTERRUPTED', commitOutcome: 'COMMITTED', result: { counts: { NEW: 1, CHANGED: 1, UNCHANGED: 0, MISSING: 1 } } });
     await expectUnlocked();
   }, 30000);
 
@@ -227,12 +254,14 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 복구', ()
     const failed = startCli('api-failed', 'API_FAIL'); processes.push(failed);
     expect(await failed.finished).toMatchObject({ code: 1, signal: null });
     expect((await records(failed)).at(-1)).toMatchObject({ status: 'FAILED', saved: false,
-      commitOutcome: 'NOT_COMMITTED', saveAttempts: 0, counts: { NEW: 0, CHANGED: 0, UNCHANGED: 0 } });
+      commitOutcome: 'NOT_COMMITTED', saveAttempts: 0, counts: null });
     expect(await state()).toEqual(before);
     await expectUnlocked();
     const next = startCli('after-failure'); processes.push(next);
     expect(await next.finished).toMatchObject({ code: 0, signal: null });
     await expectCollected(before);
+    const previousId = (await records(failed))[0].runId;
+    expect(await dataSource.getRepository(IngestionRun).findOneBy({ id: previousId })).toMatchObject({ status: 'FAILED', commitOutcome: 'NOT_COMMITTED', result: null });
     await expectUnlocked();
   }, 30000);
 

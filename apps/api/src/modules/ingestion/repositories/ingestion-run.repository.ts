@@ -107,7 +107,7 @@ export class IngestionRunRepository {
     }), id, owner, ['ACCEPTED']);
   }
 
-  /** 진행 중 실행의 마지막 확인 단계만 변경 */
+  /** 실행 ID와 소유 DB 세션이 일치하고, 상태가 RUNNING인 행을 갱신 */
   async updateStage(
     manager: EntityManager,
     id: string,

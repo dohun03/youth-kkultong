@@ -1,3 +1,6 @@
+import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
+import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
+import { createRunServices } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
 import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
@@ -50,7 +53,7 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
-      schema, entities: [Policy, SourcePolicy, PolicyReview], migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000],
+      schema, entities: [Policy, SourcePolicy, PolicyReview, IngestionRun], migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000, CreateIngestionRuns1795114800000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();
@@ -95,7 +98,7 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     } }));
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     const lock = new IngestionLockService(dataSource);
-    const collector = new IngestionService(new YouthCenterClient(environment), lock, service, new IngestionLogService(environment));
+    const collector = new IngestionService(new YouthCenterClient(environment), lock, service, new IngestionLogService(environment), ...createRunServices(dataSource, new IngestionLogService(environment)));
     const refresh = repository.refreshViewCounts.bind(repository);
     const read = repository.findPublicSnapshots.bind(repository);
     const pids: number[] = [];

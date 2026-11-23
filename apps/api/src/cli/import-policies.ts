@@ -17,7 +17,7 @@ export async function importPolicies(): Promise<number> {
       abortOnError: false,
       logger: ['warn'],
     });
-    const result = await app.get(IngestionService).importPolicies();
+    const result = await app.get(IngestionService).importPolicies('CLI');
     if (result.status === 'ALREADY_RUNNING') {
       exitCode = 2;
       message = '정책 수집이 이미 실행 중이므로 추가 실행을 건너뜁니다.';

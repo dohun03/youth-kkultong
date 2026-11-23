@@ -1,3 +1,5 @@
+import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
+import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +10,7 @@ import type { INestApplication } from '@nestjs/common';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { CronTime } from 'cron';
 import request from 'supertest';
-import type { DataSource } from 'typeorm';
+import { DataSource } from 'typeorm';
 import { ENVIRONMENT, loadEnvironment } from '../src/common/environment';
 import * as database from '../src/database/data-source';
 import { createApplication } from '../src/main';
@@ -79,7 +81,7 @@ describe('HTTP 자동 수집의 등록된 타이머와 실패 복구', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     created = true;
     const source = database.createDataSource(environment).setOptions({ schema,
-      migrations: [CreatePolicies1792162800000, CreateRegions1792162801000, CreatePolicyReviewTables1793199600000],
+      migrations: [CreatePolicies1792162800000, CreateRegions1792162801000, CreatePolicyReviewTables1793199600000, CreateIngestionRuns1795114800000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` } });
     try { await source.initialize(); await source.runMigrations(); }
     finally { if (source.isInitialized) await source.destroy(); }
@@ -170,6 +172,17 @@ describe('HTTP 자동 수집의 등록된 타이머와 실패 복구', () => {
     await job.stop();
     expect(success).toMatchObject({ status: 'SUCCESS', saved: true, commitOutcome: 'COMMITTED' });
     expect(success.runId).not.toBe(failed.runId);
+    const source = server.get(DataSource);
+    for (const entry of [failed, success]) {
+      // 파일 완료 직후 종료 COMMIT까지 기다린 뒤 같은 ID와 실제 CRON 출처를 확인
+      let run;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        run = await source.getRepository(IngestionRun).findOneBy({ id: entry.runId });
+        if (run?.status === entry.status) break;
+        await delay(10);
+      }
+      expect(run).toMatchObject({ trigger: 'CRON', status: entry.status, commitOutcome: entry.commitOutcome });
+    }
     expect(consoleError).toHaveBeenCalledWith(expect.stringContaining('다음 예약 실행은 유지됩니다.'));
     expect(await server.get(IngestionLockService).runWithLock(async () => true)).toMatchObject({ status: 'COMPLETED' });
     await request(server.getHttpServer()).get('/api/v1/health').expect(200);

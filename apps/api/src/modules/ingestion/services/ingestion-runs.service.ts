@@ -6,7 +6,7 @@ import { safeIngestionFailureSchema } from '@youth-kkultong/shared';
 import { IngestionRunRepository } from '../repositories/ingestion-run.repository';
 import type { IngestionRunOwner } from '../repositories/ingestion-run.repository';
 import { IngestionLogError, IngestionLogService } from './ingestion-log.service';
-import type { IngestionLogEntry } from './ingestion-log.service';
+import type { IngestionFailure, IngestionLogEntry } from './ingestion-log.service';
 import { IngestionLockError, IngestionLockService, YOUTH_CENTER_INGESTION_LOCK_KEY } from './ingestion-lock.service';
 import type { IngestionRun } from '../entities/ingestion-run.entity';
 
@@ -50,6 +50,11 @@ export class IngestionRunsService {
     @Inject(IngestionLogService) private readonly logs: IngestionLogService,
     @Inject(IngestionLockService) private readonly locks: IngestionLockService,
   ) {}
+
+  /** COMMIT 응답 유실 뒤 별도 연결에서 실제 확정 증거 조회 */
+  async readEvidence(id: string): Promise<IngestionRun | null> {
+    return this.withRecoveryConnection((runner) => this.runs.findById(runner.manager, id));
+  }
 
   /** 새 전용 연결에서 실제 수집 잠금을 확인하고 중단된 기록 복구 */
   async recover(): Promise<IngestionRecoveryState> {
@@ -168,6 +173,7 @@ export class IngestionRunsService {
   async finish(
     id: string, owner: IngestionRunOwner, entry: IngestionLogEntry,
     cleanup: () => Promise<void>, errors: readonly unknown[],
+    describeError?: (error: unknown) => IngestionFailure[],
   ): Promise<void> {
     const runner = this.source.createQueryRunner() as RunStateRunner;
     let client: { connection: { stream: { destroy(): void } } } | undefined;
@@ -231,8 +237,10 @@ export class IngestionRunsService {
         // 실행 행을 잠근 동안 수집 잠금을 반환해 다음 실행의 복구와 종료 기록이 엇갈리지 않게 처리
         await clean();
         check();
-        failures.push(...errors.flatMap((error) => this.describeFailure(error, entry.stage)));
-        for (const failure of entry.failures ?? []) {
+        // 수집의 상세 업무 오류와 정리 중 추가된 오류를 같은 안전 형식으로 변환
+        const observed = errors.flatMap((error) => describeError
+          ? describeError(error) : this.describeFailure(error, entry.stage));
+        for (const failure of [...observed, ...(entry.failures ?? [])]) {
           const { stage, reason, pageNum, attempts, httpStatus, code } = failure;
           const parsed = safeIngestionFailureSchema.safeParse({ stage, reason, pageNum, attempts, httpStatus, code });
           failures.push(parsed.success ? parsed.data : { stage: entry.stage, reason: 'UNEXPECTED_ERROR' });

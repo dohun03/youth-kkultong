@@ -1,3 +1,5 @@
+import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
+import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
 import { clearPolicyTables, seedMigratedPolicies } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
@@ -41,7 +43,7 @@ describe('독립 NestJS 수집 CLI와 실제 PostgreSQL 연결', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     const migration = createDataSource(environment).setOptions({
-      schema, migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000],
+      schema, migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000, CreateIngestionRuns1795114800000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     try {
@@ -122,7 +124,8 @@ describe('독립 NestJS 수집 CLI와 실제 PostgreSQL 연결', () => {
     expect(cliDataSource.isInitialized).toBe(false);
     expect(events.filter((event) => ['LOCK', 'API', 'SAVE', 'WORK_FINISHED', 'UNLOCK', 'RUN_FINISHED', 'CLOSE', 'OUTPUT'].includes(event)))
       .toEqual(['LOCK', 'API', 'SAVE', 'WORK_FINISHED', 'UNLOCK', 'RUN_FINISHED', 'CLOSE', 'OUTPUT']);
-    expect(events.lastIndexOf('RELEASE')).toBeLessThan(events.indexOf('RUN_FINISHED'));
+    expect(events.indexOf('RELEASE', events.indexOf('UNLOCK'))).toBeLessThan(events.indexOf('RUN_FINISHED'));
+    expect(events.lastIndexOf('RELEASE')).toBeLessThan(events.indexOf('CLOSE'));
     expect(await finalRecord()).toMatchObject({ status: 'SUCCESS', saved: true, counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0 } });
     expect(await admin.query(`SELECT count(*)::int AS count FROM "${schema}".source_policies`)).toEqual([{ count: 1 }]);
   });

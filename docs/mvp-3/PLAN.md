@@ -2,7 +2,7 @@
 
 > 저장 위치: `docs/mvp-3/PLAN.md`  
 > 기준: PRD v0.14, ARCHITECTURE v0.9, MVP3 SPEC v0.3
-> 작성일: 2026-11-08, 수정일: 2026-11-23, 상태: Step 1~23 완료, 별도 관리자 UX 개선
+> 작성일: 2026-11-08, 수정일: 2026-11-23, 상태: Step 1~24 완료, 별도 관리자 UX 개선
 
 이 문서는 작업 순서와 Step별 완료 조건을 관리한다. 기능, DB, API와 예외의 세부 기준은 [SPEC](SPEC.md), 공통 작업 규칙은 [AGENT_RULES](../AGENT_RULES.md)를 따른다.
 
@@ -313,9 +313,9 @@
 
 **설명:** 기존 수집을 한 번 실행하면 이제 실행 기록과 결과도 함께 남게 한다.
 
-- [ ] IngestionService의 접수, 시작, 단계, 저장 증거와 종료를 앞서 준비한 기능에 연결하고 CLI와 CRON을 구분한다.
-- [ ] 같은 runId의 DB와 파일 로그, 실패 및 중복 실행, 기존 수집 재시도와 CLI 종료 코드를 검증한다. 영향받은 기존 테스트와 공통 준비 코드도 함께 맞춘다.
-- [ ] 개발 환경의 API와 CLI를 같은 빌드로 맞추고 기존 자동 수집 설정과 스케줄러 등록을 확인한다.
+- [x] IngestionService의 접수, 시작, 단계, 저장 증거와 종료를 앞서 준비한 기능에 연결하고 CLI와 CRON을 구분한다.
+- [x] 같은 runId의 DB와 파일 로그, 실패 및 중복 실행, 기존 수집 재시도와 CLI 종료 코드를 검증한다. 영향받은 기존 테스트와 공통 준비 코드도 함께 맞춘다.
+- [x] 개발 환경의 API와 CLI를 같은 빌드로 맞추고 기존 자동 수집 설정과 스케줄러 등록을 확인한다.
 
 **주요 위치:** `ingestion/services/ingestion.service.ts`, `policy-schedule.service.ts`, `apps/api/src/cli/import-policies.ts`.
 **완료 조건:** CLI와 Cron의 실제 공통 흐름에서 실행 기록이 남고 정책 저장과 반영 증거가 함께 확정된다.

@@ -1,3 +1,6 @@
+import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
+import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
+import { createRunServices } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
 import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
@@ -8,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
 import type { DataSource, QueryRunner } from 'typeorm';
+import { QueryFailedError } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
@@ -82,7 +86,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
-      schema, entities: [Policy, SourcePolicy, PolicyReview], migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000],
+      schema, entities: [Policy, SourcePolicy, PolicyReview, IngestionRun], migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000, CreateIngestionRuns1795114800000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();
@@ -96,7 +100,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     log = new IngestionLogService(environment, directory);
     repository = new PolicyRepository();
     writer = createCollectionWriter({ ...environment, POLICY_IMPORT_BATCH_SIZE: 2 }, repository);
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log);
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, ...createRunServices(dataSource, log));
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => (
       Response.json(page(Number(new URL(String(input)).searchParams.get('pageNum'))))
     ));
@@ -199,16 +203,17 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     expect(await dataSource.getRepository(SourcePolicy).count()).toBe(3);
   });
 
-  it('파일 기록이 불가능해도 기본 로그에 결과를 남기고 잠금을 해제한다', async () => {
+  it('파일 기록 실패는 기본 로그와 실행 행에 남기고 잠금을 해제한다', async () => {
     const blocked = join(directory, 'blocked');
     await writeFile(blocked, '폴더 대신 파일');
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, blocked));
-    await expect(service.importPolicies()).resolves.toMatchObject({ status: 'COMPLETED' });
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, blocked), ...createRunServices(dataSource, new IngestionLogService(environment, blocked)));
+    await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
+    expect(await dataSource.getRepository(IngestionRun).find()).toMatchObject([{ status: 'FAILED', failures: expect.arrayContaining([{ stage: 'LOG', reason: 'FILE_LOG_FAILED' }]) }]);
     const lines = warn.mock.calls.map(([line]) => String(line));
     expect(lines.every((line) => line.startsWith('FILE_LOG_FAILED '))).toBe(true);
     expect(lines.join('')).not.toContain(environment.YOUTH_CENTER_API_KEY);
-    expect(JSON.parse(lines.at(-1)!.slice('FILE_LOG_FAILED '.length))).toMatchObject({ event: 'RUN_FINISHED', status: 'SUCCESS', saved: true, counts: { NEW: 3 } });
+    expect(JSON.parse(lines.at(-1)!.slice('FILE_LOG_FAILED '.length))).toMatchObject({ event: 'RUN_FINISHED', status: 'FAILED', saved: false, counts: null });
     await expect(lock.runWithLock(async () => true)).resolves.toEqual({ status: 'COMPLETED', value: true });
   });
 
@@ -232,11 +237,11 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
     expect(attempted.at(-1)).toMatchObject({ event: 'RUN_FINISHED', saved: committed,
       commitOutcome: committed ? 'COMMITTED' : 'NOT_COMMITTED',
-      counts: { NEW: committed ? 3 : 0, CHANGED: 0, UNCHANGED: 0 },
-      missingCount: 0, reviewCreatedCount: committed ? 3 : 0, reviewSupersededCount: 0, publicViewUpdatedCount: 0,
+      counts: committed ? { NEW: 3, CHANGED: 0, UNCHANGED: 0 } : null,
+      missingCount: committed ? 0 : null, reviewCreatedCount: committed ? 3 : null, reviewSupersededCount: committed ? 0 : null, publicViewUpdatedCount: committed ? 0 : null,
     });
-    expect(starts).toHaveBeenCalledTimes(committed ? 1 : 0);
-    expect(commits).toHaveBeenCalledTimes(committed ? 1 : 0);
+    expect(starts).toHaveBeenCalledTimes(committed ? 2 : 1);
+    expect(commits).toHaveBeenCalledTimes(committed ? 2 : 1);
     expect(release).toHaveBeenCalledTimes(1);
     expect(runner.isReleased).toBe(true);
     const after = await state();
@@ -268,7 +273,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
       });
     }
     const commit = runner.commitTransaction.bind(runner);
-    const commits = jest.spyOn(runner, 'commitTransaction').mockImplementationOnce(async () => {
+    const commits = jest.spyOn(runner, 'commitTransaction').mockImplementationOnce(commit).mockImplementationOnce(async () => {
       // 모든 원본과 후보 저장이 끝난 시점에 실제 서버 세션 종료를 재현
       expect(await runner.manager.getRepository(PolicyReview).count()).toBe(3);
       if (stage === 'AFTER_COMMIT') await commit();
@@ -278,15 +283,15 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     const release = jest.spyOn(runner, 'release');
     await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
     const committed = stage === 'AFTER_COMMIT';
-    const unknown = stage === 'BEFORE_COMMIT';
+    const unknown = stage !== 'AFTER_COMMIT';
     expect((await records()).at(-1)).toMatchObject({ status: 'FAILED', saved: unknown ? null : committed,
       commitOutcome: unknown ? 'UNKNOWN' : committed ? 'COMMITTED' : 'NOT_COMMITTED',
       counts: unknown ? null : { NEW: committed ? 3 : 0, CHANGED: 0, UNCHANGED: 0 },
       missingCount: unknown ? null : committed ? 1 : 0, reviewCreatedCount: unknown ? null : committed ? 3 : 0,
       reviewSupersededCount: unknown ? null : 0, publicViewUpdatedCount: unknown ? null : 0,
     });
-    expect(starts).toHaveBeenCalledTimes(1);
-    expect(commits).toHaveBeenCalledTimes(stage === 'DURING_SAVE' ? 0 : 1);
+    expect(starts).toHaveBeenCalledTimes(2);
+    expect(commits).toHaveBeenCalledTimes(stage === 'DURING_SAVE' ? 1 : 2);
     expect(release).not.toHaveBeenCalled();
     expect(runner.isReleased).toBe(true);
     if (!committed) expect(await state()).toEqual(before);
@@ -305,7 +310,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     jest.spyOn(dataSource, 'createQueryRunner').mockReturnValueOnce(runner);
     const starts = jest.spyOn(runner, 'startTransaction');
     const commit = runner.commitTransaction.bind(runner);
-    const commits = jest.spyOn(runner, 'commitTransaction').mockImplementationOnce(async () => {
+    const commits = jest.spyOn(runner, 'commitTransaction').mockImplementationOnce(commit).mockImplementationOnce(async () => {
       if (committed) await commit();
       // 서버의 실제 반영 여부와 무관하게 호출자는 COMMIT 성공 응답을 받지 못한 상황
       await disconnect(runner);
@@ -325,16 +330,16 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
       return write(entry);
     });
     await expect(service.importPolicies()).rejects.toBeInstanceOf(AggregateError);
-    expect((await records()).at(-1)).toMatchObject({ status: 'FAILED', saved: null, commitOutcome: 'UNKNOWN', counts: null,
-      missingCount: null, reviewCreatedCount: null, reviewSupersededCount: null, publicViewUpdatedCount: null,
+    expect((await records()).at(-1)).toMatchObject({ status: 'FAILED', saved: committed ? true : null, commitOutcome: committed ? 'COMMITTED' : 'UNKNOWN', counts: committed ? { NEW: 3, CHANGED: 0, UNCHANGED: 0 } : null,
+      missingCount: committed ? 0 : null, reviewCreatedCount: committed ? 3 : null, reviewSupersededCount: committed ? 0 : null, publicViewUpdatedCount: committed ? 0 : null,
       failures: expect.arrayContaining([
         { stage: 'DATABASE', reason: 'COMMIT_OUTCOME_UNKNOWN' },
         { stage: 'LOG', reason: 'FILE_AND_FALLBACK_FAILED' },
-        { stage: 'LOCK_RELEASE', reason: committed ? 'UNLOCK_FAILED' : 'ROLLBACK_FAILED' },
+        ...(committed ? [] : [{ stage: 'DATABASE', reason: 'UNEXPECTED_ERROR' }]),
       ]),
     });
-    expect(starts).toHaveBeenCalledTimes(1);
-    expect(commits).toHaveBeenCalledTimes(1);
+    expect(starts).toHaveBeenCalledTimes(2);
+    expect(commits).toHaveBeenCalledTimes(2);
     expect(runner.isReleased).toBe(true);
     expect(workLogFailed).toBe(true);
     if (!committed) expect(await state()).toEqual(before);
@@ -377,17 +382,47 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     expect(await dataSource.getRepository(Policy).count()).toBe(0);
   });
 
+  it.each(['40P01', '40001'])('실행 증거 쓰기의 %s 충돌도 정책과 함께 한 번 재시도한다', async (code) => {
+    const [runs, repository] = createRunServices(dataSource, log);
+    const save = jest.spyOn(repository, 'saveCommittedResult').mockRejectedValueOnce(
+      new QueryFailedError('검증 SQL', [], Object.assign(new Error('검증용 충돌'), { code })),
+    );
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository);
+    await expect(service.importPolicies()).resolves.toMatchObject({ status: 'COMPLETED' });
+    expect(save).toHaveBeenCalledTimes(2);
+    const final = (await records()).at(-1)!;
+    expect(await dataSource.getRepository(IngestionRun).findOneBy({ id: final.runId })).toMatchObject({
+      status: 'SUCCESS', commitOutcome: 'COMMITTED', result: { counts: { NEW: 3, CHANGED: 0, UNCHANGED: 0, MISSING: 0 } },
+    });
+    expect((await state()).reviews).toHaveLength(3);
+    expect(final.saveAttempts).toBe(2);
+  });
+
+  it('실행 증거 쓰기 실패는 정책 전체 저장을 취소하고 같은 실행을 FAILED로 종료한다', async () => {
+    const before = await state();
+    const [runs, repository] = createRunServices(dataSource, log);
+    jest.spyOn(repository, 'saveCommittedResult').mockRejectedValueOnce(new Error('검증용 증거 기록 실패'));
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository);
+    await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
+    expect(await state()).toEqual(before);
+    const final = (await records()).at(-1)!;
+    expect(await dataSource.getRepository(IngestionRun).findOneBy({ id: final.runId })).toMatchObject({
+      status: 'FAILED', commitOutcome: 'NOT_COMMITTED', result: null,
+      failures: [{ stage: 'RUN_STATE', reason: 'RECORD_WRITE_FAILED' }],
+    });
+  });
+
   it('COMMIT 응답이 유실되면 저장을 반복하지 않고 결과 불명으로 기록하며 다음 실행은 실제 상태로 비교한다', async () => {
     const runner = dataSource.createQueryRunner();
     const commit = runner.commitTransaction.bind(runner);
-    jest.spyOn(runner, 'commitTransaction').mockImplementationOnce(async () => {
+    jest.spyOn(runner, 'commitTransaction').mockImplementationOnce(commit).mockImplementationOnce(async () => {
       await commit();
       throw new Error('COMMIT 응답 유실');
     });
     jest.spyOn(dataSource, 'createQueryRunner').mockReturnValueOnce(runner);
     await expect(service.importPolicies()).rejects.toMatchObject({ name: 'PolicyCollectionCommitError' });
-    expect((await records()).at(-1)).toMatchObject({ saved: null, counts: null, commitOutcome: 'UNKNOWN',
-      missingCount: null, reviewCreatedCount: null, reviewSupersededCount: null, publicViewUpdatedCount: null });
+    expect((await records()).at(-1)).toMatchObject({ saved: true, counts: { NEW: 3, CHANGED: 0, UNCHANGED: 0 }, commitOutcome: 'COMMITTED',
+      missingCount: 0, reviewCreatedCount: 3, reviewSupersededCount: 0, publicViewUpdatedCount: 0 });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(runner.isReleased).toBe(true);
     const pending = await dataSource.getRepository(PolicyReview).find({ order: { id: 'ASC' } });

@@ -33,7 +33,7 @@ export class PolicyScheduleService implements OnApplicationBootstrap {
   @Cron('0 0 4 * * *', { name: 'policy-daily-import', timeZone: 'Asia/Seoul' })
   async importPolicies(): Promise<void> {
     try {
-      await this.ingestionService.importPolicies();
+      await this.ingestionService.importPolicies('CRON');
     } catch {
       this.logger.error('자동 정책 수집에 실패했습니다. 수집 로그와 DB 연결 상태를 확인하세요. 다음 예약 실행은 유지됩니다.');
     }

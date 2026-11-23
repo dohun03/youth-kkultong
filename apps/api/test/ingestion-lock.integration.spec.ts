@@ -1,3 +1,4 @@
+import { createRunServices } from './helpers/policy-collection';
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { DataSource, QueryRunner } from 'typeorm';
@@ -67,6 +68,7 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
     const collector = new IngestionService(
       new YouthCenterClient(environment), firstService,
       createCollectionWriter(environment, new PolicyRepository()), new IngestionLogService(environment),
+      ...createRunServices(firstSource, new IngestionLogService(environment)),
     );
     const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
       resultCode: 200, resultMessage: '성공', result: {
