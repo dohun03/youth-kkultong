@@ -1,6 +1,6 @@
 # 청년꿀통(youth-kkultong) — MVP3 작업 결과
 
-수정일: 2026-11-22, 상태: Step 1~21 완료, 별도 관리자 UX 개선
+수정일: 2026-11-22, 상태: Step 1~22 완료, 별도 관리자 UX 개선
 
 ## 1. Step 1 범위와 시작 상태
 
@@ -1156,3 +1156,33 @@ Step 21의 미해결 실패는 없다. 소켓 종료 시도만으로 서버 잠�
 핵심 코드 읽는 순서: `ingestion-lock.service.ts`의 소유 정보와 연결점 → 같은 파일의 대기 제한, 롤백과 정리 → `ingestion-lock.spec.ts`의 늦은 응답과 실패 사례 → `ingestion-lock.integration.spec.ts`의 실제 세션 검증.
 
 추천 커밋: `feat: 수집 잠금 소유 정보와 종료 처리 연결점 추가`.
+
+
+## 36. Step 22 완료 — 실행 종료와 오류 기록 (2026-11-22)
+
+사용자의 명시적 요청으로 기존 Step 20을 `ef55369`, Step 21을 `ef4af79`로 각각 커밋했다. 사용자 주석 변경을 포함한 현재 내용을 보존했고 `.vscode/`는 제외했다. AGENT_RULES, PLAN Step 22, SPEC 6.1, 6.4, 6.6절과 이전 완료 기록 및 관련 코드를 대조했다. 승인된 범위와 구현 사이에 작업을 막는 충돌은 없었다.
+
+- Ingestion 소유 `services/ingestion-runs.service.ts`에 종료 처리를 추가했다. Repository의 `lockForFinish`로 실행 ID와 소유 세션이 일치하는 활성 행을 `FOR UPDATE`로 잠근 뒤, 원래 수집 연결의 cleanup을 기다리고 로그와 최종 SUCCESS 또는 FAILED를 저장한다. 종료된 행은 지연된 호출로 덮어쓰지 않는다.
+- 로그의 반영 상태와 집계는 잠근 실행 행에서 다시 읽는다. 메모리의 오래된 UNKNOWN이나 건수로 COMMITTED 증거를 바꾸지 않으며, 로그 또는 원래 연결의 정리 실패에도 확정 집계를 보존한다. 반영 증거 없는 정상 종료 요청은 기록 오류로 처리한다.
+- 종료 연결 확보는 5초, SQL 응답은 5초, 트랜잭션 전체는 BEGIN 직전부터 20초로 제한한다. DB의 lock_timeout과 statement_timeout은 5초, idle_in_transaction_session_timeout은 20초다. 시간 초과한 연결은 후속 SQL과 COMMIT을 차단하고 소켓 종료 및 오류를 지정한 풀 제거를 시도한다. 종료 기록 실패에도 원래 연결 정리는 계속하며 RUN_STATE / RECORD_WRITE_FAILED와 시간 초과 원인을 대체 로그에 남긴다.
+- 로그 서비스에 선택적 제한 호출을 추가했다. 파일과 대체 로그를 각각 5초만 기다리고, 파일 실패 시 안전하게 정리한 실패 결과를 대체 로그에 남긴다. 기존 호출은 유지하며 기존 오류 변환은 로그 오류의 구체적인 안전 코드를 보존하도록 확장했다. 늦은 로그 완료는 DB 종료 상태를 갱신하지 못한다.
+- 종료 서비스는 IngestionModule에 등록했다. 새 제품 파일은 소유 모듈의 services, 새 테스트는 기존 API test 위치에 배치했다. 실제 CLI/Cron의 실행 기록 연결은 Step 24에서 진행한다. API 계약, DB 스키마, Migration, 패키지와 화면 변경은 없다.
+
+검증:
+
+```bash
+npm run typecheck
+npm run build --workspace apps/api
+npm run test --workspace apps/api -- --runTestsByPath test/ingestion-runs.spec.ts test/ingestion-runs.integration.spec.ts test/ingestion-log.spec.ts test/ingestion-run.spec.ts test/ingestion-run-repository.integration.spec.ts test/ingestion-lock.spec.ts
+npm run test --workspace apps/api -- --runTestsByPath test/ingestion-runs.integration.spec.ts
+npm run test --workspace apps/api -- --runTestsByPath test/import-policies.integration.spec.ts
+git diff --check
+```
+
+전체 타입 검사, API 빌드와 변경 공백 검사 통과. 첫 6개 suite의 82개 테스트가 통과했고, 실제 다음 실행의 새 접수 경쟁과 종료 COMMIT 응답 유실 사례를 보강한 종료 통합 테스트 10개도 통과했다. 기존 CLI 통합 테스트 5개까지 통과해 고유 테스트는 7개 suite, 총 88개다. 별도 DB `mvp3_step22_<UUID>`를 생성하고 종료 후 제거했다. 실제 6초 SQL에 대한 클라이언트의 5초 대기 중단, DB에서 이미 확정된 종료 COMMIT 응답 유실, 실행 행 잠금 경쟁과 종료 상태 보존을 검증했다. 가상 시간으로 연결, SQL, COMMIT, 반환의 무응답과 20초 전체 상한, 파일 및 대체 로그의 5초 상한과 늦은 완료를 확인했다. 외부 온통청년 호출은 실행하지 않았다.
+
+Step 22의 미해결 실패는 없다. 종료 기록 자체가 실패해 남은 활성 행을 판정하는 복구는 Step 23에서 구현한다. 종료 COMMIT 응답이 불명확하면 새 연결이 실제 DB 결과를 확인하며, 원래 수집의 반영 증거와 이미 확정된 종료 상태를 되돌리지 않는다. T3-35~37, T3-42, T3-45 중 이번 종료 경계를 검증했고 전체 수집 연결 및 운영 조회 인수는 후속 Step에 남겼다.
+
+핵심 코드 읽는 순서: `ingestion-runs.service.ts`의 finish → `ingestion-run.repository.ts`의 lockForFinish와 조건부 갱신 → `ingestion-log.service.ts`의 제한된 기록 및 대체 기록 → `ingestion-runs.integration.spec.ts`의 확정 결과 보존과 다음 실행 경쟁.
+
+추천 커밋: `feat: 수집 실행 종료 기록과 오류 처리 추가`.

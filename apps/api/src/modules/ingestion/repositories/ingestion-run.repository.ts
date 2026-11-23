@@ -46,6 +46,16 @@ export class IngestionRunRepository {
     return manager.getRepository(IngestionRun).findOneBy({ id });
   }
 
+  /** 종료 처리 동안 소유 세션이 일치하는 실행 행을 잠그고 최신 결과 조회 */
+  async lockForFinish(manager: EntityManager, id: string, owner: IngestionRunOwner): Promise<IngestionRun> {
+    const run = await manager.getRepository(IngestionRun).createQueryBuilder('run')
+      .where('run.id = :id AND run.source = :source', { id, source: 'youthcenter' })
+      .andWhere('run.ownerPid = :pid AND run.ownerBackendStart = :backendStart', owner)
+      .setLock('pessimistic_write').getOne();
+    if (!run || !['ACCEPTED', 'RUNNING'].includes(run.status)) throw new IngestionRunStateConflictError();
+    return run;
+  }
+
   /** 웹 요청 ID로 기존 접수 확인 */
   async findByRequestId(manager: EntityManager, requestId: string): Promise<IngestionRun | null> {
     return manager.getRepository(IngestionRun).findOneBy({ requestId });

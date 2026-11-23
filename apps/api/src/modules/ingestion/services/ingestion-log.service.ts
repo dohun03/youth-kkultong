@@ -10,7 +10,7 @@ export const INGESTION_LOG_DIRECTORY = Symbol('INGESTION_LOG_DIRECTORY');
 
 /** 수집 실패 위치 구분 */
 export type IngestionStage = 'LOCK' | 'API' | 'PAGE_VALIDATION' | 'COLLECTION_VALIDATION'
-  | 'TRANSFORMATION' | 'HASH' | 'DATABASE' | 'LOCK_RELEASE' | 'LOG' | 'COMPLETE';
+  | 'TRANSFORMATION' | 'HASH' | 'DATABASE' | 'LOCK_RELEASE' | 'LOG' | 'COMPLETE' | 'RUN_STATE';
 
 /** 원본 오류 대신 기록할 실패 원인과 위치 */
 export interface IngestionFailure {
@@ -45,7 +45,7 @@ export interface IngestionLogEntry {
 
 /** 파일과 기본 로그에 모두 기록하지 못했음을 알리는 오류 */
 export class IngestionLogError extends Error {
-  constructor() {
+  constructor(readonly reason = 'FILE_AND_FALLBACK_FAILED') {
     super('수집 결과를 파일과 기본 로그에 기록하지 못했습니다.');
     this.name = 'IngestionLogError';
   }
@@ -62,7 +62,10 @@ export class IngestionLogService {
   ) {}
 
   /** 원본·SQL·오류 메시지를 제외한 기록만 JSON 한 줄로 저장 */
-  async write(entry: IngestionLogEntry): Promise<void> {
+  async write(entry: IngestionLogEntry, options?: {
+    fallbackOnly?: boolean;
+    onFailure: (reason: 'OPERATION_TIMEOUT' | 'FILE_LOG_FAILED') => void;
+  }): Promise<void> {
     // 허용한 항목만 복사해 실수로 원본 응답이나 DB 오류를 넘겨도 기록하지 않음
     const record = {
       timestamp: new Date().toISOString(), runId: entry.runId, event: entry.event,
@@ -86,16 +89,39 @@ export class IngestionLogService {
       return secrets.reduce<string>((text, secret) => secret ? text.replaceAll(secret, '[REDACTED]') : text, value);
     });
 
-    try {
-      await mkdir(this.directory, { recursive: true, mode: 0o700 });
-      await appendFile(resolve(this.directory, 'policies-import.jsonl'), `${line}\n`, { encoding: 'utf8', mode: 0o600 });
-    } catch {
-      // 파일 경로나 원본 오류를 출력하지 않고 같은 기록을 기본 로그에 남김
+    /** 실행 기록 호출에서는 기록 수단마다 최대 5초만 대기 */
+    async function writeWithLimit(operation: () => Promise<void>): Promise<void> {
+      if (!options) return operation();
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        this.logger.warn(`FILE_LOG_FAILED ${line}`);
-      } catch {
-        throw new IngestionLogError();
+        await Promise.race([Promise.resolve().then(operation), new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new IngestionLogError('OPERATION_TIMEOUT')), 5000);
+        })]);
+      } finally { clearTimeout(timer); }
+    }
+
+    let fallbackLine = line;
+    if (!options?.fallbackOnly) {
+      try {
+        await writeWithLimit(async () => {
+          await mkdir(this.directory, { recursive: true, mode: 0o700 });
+          await appendFile(resolve(this.directory, 'policies-import.jsonl'), `${line}\n`, { encoding: 'utf8', mode: 0o600 });
+        });
+        return;
+      } catch (error) {
+        const reason = error instanceof IngestionLogError ? 'OPERATION_TIMEOUT' : 'FILE_LOG_FAILED';
+        options?.onFailure(reason);
+        if (options) {
+          const safeRecord = JSON.parse(line);
+          fallbackLine = JSON.stringify({ ...safeRecord, status: 'FAILED', stage: 'LOG',
+            failures: [...(safeRecord.failures ?? []), { stage: 'LOG', reason }] });
+        }
       }
+    }
+    // 파일 지연 뒤 늦게 완료되는 Promise는 기록만 끝내며 실행 상태를 바꾸지 않음
+    try { await writeWithLimit(async () => { await this.logger.warn(`FILE_LOG_FAILED ${fallbackLine}`); }); }
+    catch (error) {
+      throw error instanceof IngestionLogError ? error : new IngestionLogError();
     }
   }
 }

@@ -1,3 +1,4 @@
+import { IngestionRunsService } from './services/ingestion-runs.service';
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../../database/database.module';
 import { YouthCenterClient } from './youth-center/youth-center.client';
@@ -10,7 +11,7 @@ import { IngestionRunRepository } from './repositories/ingestion-run.repository'
 /** 외부 API 클라이언트·전체 수집·중복 실행 잠금 서비스를 제공한다. */
 @Module({
   imports: [DatabaseModule, PoliciesModule],
-  providers: [YouthCenterClient, IngestionService, IngestionLockService, IngestionLogService, IngestionRunRepository],
-  exports: [YouthCenterClient, IngestionService, IngestionLockService, IngestionRunRepository],
+  providers: [YouthCenterClient, IngestionService, IngestionLockService, IngestionLogService, IngestionRunRepository, IngestionRunsService],
+  exports: [YouthCenterClient, IngestionService, IngestionLockService, IngestionRunRepository, IngestionRunsService],
 })
 export class IngestionModule {}

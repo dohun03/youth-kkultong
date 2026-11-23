@@ -191,7 +191,7 @@ export class IngestionService {
   /** 오류 메시지·SQL·원본 대신 정해진 실패 코드와 위치만 추출 */
   private describeFailure(error: unknown, stage: IngestionStage): IngestionFailure[] {
     if (error instanceof AggregateError) return error.errors.flatMap((item: unknown) => this.describeFailure(item, stage));
-    if (error instanceof IngestionLogError) return [{ stage: 'LOG', reason: 'FILE_AND_FALLBACK_FAILED' }];
+    if (error instanceof IngestionLogError) return [{ stage: 'LOG', reason: error.reason }];
     if (error instanceof IngestionLockError) return [{ stage: error.stage, reason: error.reason }];
     if (error instanceof PolicyCollectionCommitError) return [{ stage: 'DATABASE', reason: 'COMMIT_OUTCOME_UNKNOWN' }];
     if (error instanceof YouthCenterPageError) return [{
