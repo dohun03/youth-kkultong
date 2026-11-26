@@ -1,16 +1,16 @@
+import { IngestionError } from '../errors/ingestion-error';
 import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
-import { DataSource, QueryFailedError } from 'typeorm';
 import type { QueryRunner } from 'typeorm';
 import type { SafeIngestionFailure } from '@youth-kkultong/shared';
 import { safeIngestionFailureSchema } from '@youth-kkultong/shared';
 import { IngestionRunRepository } from '../repositories/ingestion-run.repository';
 import type { IngestionRunOwner } from '../repositories/ingestion-run.repository';
-import { IngestionLogError, IngestionLogService } from './ingestion-log.service';
-import type { IngestionFailure, IngestionLogEntry } from './ingestion-log.service';
-import { IngestionLockError, IngestionLockService, YOUTH_CENTER_INGESTION_LOCK_KEY } from './ingestion-lock.service';
+import { describeFailure, IngestionLogService, logResult } from './ingestion-log.service';
+import type { IngestionLogEntry } from './ingestion-log.service';
+import { IngestionConnection, IngestionLockService, throwCollectedErrors } from './ingestion-lock.service';
 import type { IngestionRun } from '../entities/ingestion-run.entity';
 
-/** 실제 잠금 관측과 조회 가능한 실행 기록을 구분한 내부 복구 결과 */
+/** 실제 잠금 보유 여부와 DB에 남은 실행 기록을 구분해 담은 복구 상태 */
 export interface IngestionRecoveryState {
   isRunning: boolean | null;
   activityWarning: 'STATE_UNVERIFIED' | 'LOCK_WITHOUT_RUN' | null;
@@ -18,7 +18,7 @@ export interface IngestionRecoveryState {
   lastRun: IngestionRun | null;
 }
 
-/** 복구와 별도 기록 조회가 모두 실패했을 때 전달할 안전한 오류 */
+/** 복구와 후속 기록 조회가 모두 실패했을 때 외부로 던지는 503 계열 오류 */
 export class IngestionRunRecoveryError extends ServiceUnavailableException {
   readonly stage = 'RUN_STATE';
   constructor(readonly reason: 'STATE_UNVERIFIED' | 'OPERATION_TIMEOUT') {
@@ -27,280 +27,186 @@ export class IngestionRunRecoveryError extends ServiceUnavailableException {
   }
 }
 
-/** 종료 기록 실패의 안전한 코드 */
-export class IngestionRunFinishError extends Error {
-  readonly stage = 'RUN_STATE';
-  constructor(readonly reason: 'RECORD_WRITE_FAILED' | 'OPERATION_TIMEOUT') {
-    super(`수집 종료 기록 실패: ${reason}`);
-    this.name = 'IngestionRunFinishError';
-  }
-}
-
-/** 실제 PostgreSQL 연결을 풀에서 제거하기 위한 기능 */
-type RunStateRunner = QueryRunner & { releasePostgresConnection(error: Error): Promise<void> };
-
-/** 실행 결과의 확정 증거를 보존하면서 종료 기록, 복구와 자원 정리 순서를 관리 */
+/** 실행 이력의 복구와 종료 상태 확정을 맡는 서비스 */
 @Injectable()
 export class IngestionRunsService {
   private readonly logger = new Logger(IngestionRunsService.name);
 
   constructor(
-    @Inject(DataSource) private readonly source: DataSource,
-    @Inject(IngestionRunRepository) private readonly runs: IngestionRunRepository,
-    @Inject(IngestionLogService) private readonly logs: IngestionLogService,
-    @Inject(IngestionLockService) private readonly locks: IngestionLockService,
+    @Inject(IngestionRunRepository) private readonly runRepository: IngestionRunRepository,
+    @Inject(IngestionLogService) private readonly logService: IngestionLogService,
+    @Inject(IngestionLockService) private readonly lockService: IngestionLockService,
   ) {}
 
-  /** COMMIT 응답 유실 뒤 별도 연결에서 실제 확정 증거 조회 */
-  async readEvidence(id: string): Promise<IngestionRun | null> {
-    return this.withRecoveryConnection((runner) => this.runs.findById(runner.manager, id));
-  }
-
-  /** 새 전용 연결에서 실제 수집 잠금을 확인하고 중단된 기록 복구 */
+  /** 새 연결로 수집 잠금과 실행 기록을 점검하고 중단된 실행을 복구 */
   async recover(): Promise<IngestionRecoveryState> {
     try {
+      // inspectLock = true를 넘겨 수집 잠금 획득 가능 여부를 함께 확인
       return await this.withRecoveryConnection(async (runner, acquired) => {
+        // 잠금을 직접 잡았다면 이전 세션이 남긴 미완료 실행 기록을 먼저 정리
         if (acquired) await this.recoverWhileLocked(runner);
-        // 잠금을 못 얻었으면 실제 보유 세션과 활성 기록을 비교. 경과 시간은 판정에 사용하지 않음
-        const owner = acquired ? null : await this.locks.findOwner(runner);
-        const currentRun = owner ? await this.runs.findActiveByOwner(runner.manager, owner) : null;
-        return { isRunning: !acquired, currentRun,
+        // 잠금을 못 잡았을 때만 현재 잠금을 쥔 세션과 연결된 활성 실행 기록을 조회
+        const owner = acquired ? null : await this.lockService.findOwner(runner);
+        const currentRun = owner ? await this.runRepository.findActiveByOwner(runner.manager, owner) : null;
+        return {
+          isRunning: !acquired,
+          currentRun,
+          // 잠금이 잡혀 있는데 연결된 활성 실행 행이 없으면 비정상 잠금 상태로 경고 표시
           activityWarning: !acquired && !currentRun ? 'LOCK_WITHOUT_RUN' : null,
-          lastRun: await this.runs.findLatest(runner.manager) };
+          lastRun: await this.runRepository.findLatest(runner.manager),
+        };
       }, true);
     } catch (error) {
       const reason = error instanceof IngestionRunRecoveryError ? error.reason : 'STATE_UNVERIFIED';
-      this.logger.warn(`수집 상태 확인 실패: RUN_STATE / ${reason}`);
-      // 잠금 검사나 복구가 실패한 연결은 폐기한 뒤 새 연결로 읽기만 재시도
-      // 실제 소유 일치가 불명확하므로 현재 실행은 비워 두고 확인 가능한 최근 기록만 제공
-      const lastRun = await this.withRecoveryConnection((runner) => this.runs.findLatest(runner.manager));
+      // 경고 로그 출력 자체가 실패하더라도 최근 실행 이력 조회는 멈추지 않음
+      try { this.logger.warn(`수집 상태 확인 실패: RUN_STATE / ${reason}`); }
+      catch { /* 경고 로그 출력 실패 무시 */ }
+
+      // 잠금 조회나 복구 중 망가졌을 수 있는 연결은 버리고, 새 연결로 최근 기록만 최소 조회
+      const lastRun = await this.withRecoveryConnection((runner) => this.runRepository.findLatest(runner.manager));
       return { isRunning: null, activityWarning: 'STATE_UNVERIFIED', currentRun: null, lastRun };
     }
   }
 
-  /** 새 접수도 같은 잠금을 유지한 채 사용할 복구 경계. 호출자가 잠금과 연결의 정리를 담당 */
-  async recoverWhileLocked(runner: QueryRunner): Promise<void> {
-    if (runner.isTransactionActive) throw new IngestionRunRecoveryError('STATE_UNVERIFIED');
-    await this.locks.getOwner(runner);
+  /** 이미 수집 잠금을 확보한 연결 안에서 미완료(ACCEPTED, RUNNING), 미커밋(UNKNOWN) 건을 정리하고 소유자 정보를 반환 */
+  async recoverWhileLocked(runner: QueryRunner): Promise<IngestionRunOwner> {
+    // 이미 열린 트랜잭션이 있으면 꼬여버리기 때문에 즉시 중단
+    if (runner.isTransactionActive) throw new IngestionError('RUN_STATE', 'STATE_UNVERIFIED');
+    const owner = await this.lockService.getOwner(runner);
     await runner.startTransaction();
-    // 종료 서비스가 행을 잠그고 있으면 기다린 뒤 최신 상태를 다시 읽음
-    for (const { run, owner } of await this.runs.lockForRecovery(runner.manager)) {
+
+    // 복구 대상 실행 행을 잠근 뒤 미완료 상태를 정리
+    for (const { run, owner } of await this.runRepository.lockForRecovery(runner.manager)) {
+      // 끝맺지 못한 채 멈춘 실행은 프로세스 중단으로 기록
       if (run.status === 'ACCEPTED' || run.status === 'RUNNING') {
-        await this.runs.markInterrupted(runner.manager, run.id, owner, [
+        await this.runRepository.markInterrupted(runner.manager, run.id, owner, [
           { stage: 'RUN_STATE', reason: 'PROCESS_INTERRUPTED' },
         ]);
+      // 실행 상태는 끝났지만 DB 커밋 반영 여부가 불확실했던 건은 실제 결과 기준으로 확정
       } else if (run.commitOutcome === 'UNKNOWN') {
-        await this.runs.resolveUnknown(runner.manager, run.id, owner);
+        await this.runRepository.resolveUnknown(runner.manager, run.id, owner);
       }
     }
+
     await runner.commitTransaction();
-    // 오류는 호출자의 연결 관리로 전달해 미완료 트랜잭션과 잠금을 함께 정리
+    return owner;
   }
 
-  /** 복구 전용 연결의 확보, SQL 응답, 잠금 반환 대기를 제한하고 실패한 연결 폐기 */
+  /** 복구용 DB 연결을 열고 검사한 뒤, 오류 발생 시 연결을 폐기하고 표준 오류로 변환 */
   private async withRecoveryConnection<T>(
     work: (runner: QueryRunner, acquired: boolean) => Promise<T>, inspectLock = false,
   ): Promise<T> {
-    const runner = this.source.createQueryRunner() as RunStateRunner;
-    let client: { connection: { stream: { destroy(): void } }; end(): Promise<void> } | undefined;
-    let stopped = false;
-    let cleaning = false;
-    let discarded: Promise<void> | undefined;
-
-    /** 대기 종료 이후의 SQL과 늦은 결과 사용 차단 */
-    function check(): void { if (stopped) throw new IngestionRunRecoveryError('OPERATION_TIMEOUT'); }
-    /** 명령 실행과 별개로 클라이언트가 응답을 기다리는 시간 제한 */
-    async function wait<TValue>(operation: () => Promise<TValue>, ms: number): Promise<TValue> {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([Promise.resolve().then(operation), new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => { stopped = true; reject(new IngestionRunRecoveryError('OPERATION_TIMEOUT')); }, ms);
-        })]);
-      } finally { clearTimeout(timer); }
-    }
-    /** 늦게 확보한 연결도 한 번만 폐기. 정리 실패도 확인 불가 오류로 전달 */
-    async function discard(): Promise<void> {
-      stopped = true;
-      if (!client) return;
-      discarded ??= (async () => {
-        try { client.connection.stream.destroy(); }
-        catch { await wait(() => client!.end(), 5000); }
-      })().finally(() => wait(() => runner.releasePostgresConnection(new Error('수집 복구 연결 폐기')), 5000));
-      await discarded;
-    }
-    const query = runner.query.bind(runner);
-    runner.query = async (...args: Parameters<QueryRunner['query']>) => {
-      check();
-      const result = await wait(() => query(...args), cleaning ? 5000 : 30000);
-      check();
-      return result;
-    };
+    const connection = this.lockService.createConnection();
+    const errors: unknown[] = [];
     try {
-      await wait(async () => {
-        client = await runner.connect();
-        if (stopped) { await discard(); check(); }
-      }, 5000);
-      let acquired = false;
-      if (inspectLock) {
-        const rows: { acquired: boolean }[] = await runner.query(
-          'SELECT pg_try_advisory_lock($1::bigint) AS acquired', [YOUTH_CENTER_INGESTION_LOCK_KEY],
-        );
-        if (typeof rows[0]?.acquired !== 'boolean') throw new IngestionRunRecoveryError('STATE_UNVERIFIED');
-        acquired = rows[0].acquired;
-      }
-      const result = await work(runner, acquired);
-      check();
-      cleaning = true;
-      if (runner.isTransactionActive) throw new IngestionRunRecoveryError('STATE_UNVERIFIED');
-      if (acquired) {
-        const rows: { released: boolean }[] = await runner.query(
-          'SELECT pg_advisory_unlock($1::bigint) AS released', [YOUTH_CENTER_INGESTION_LOCK_KEY],
-        );
-        if (rows[0]?.released !== true) throw new IngestionRunRecoveryError('STATE_UNVERIFIED');
-      }
-      await wait(() => runner.release(), 5000);
+      await connection.connect();
+      // inspectLock이 true일 때만 잠금 시도를 하고, false면 읽기/점검 전용 연결로 사용
+      const acquired = inspectLock && await connection.tryLock(false);
+      const result = await work(connection.runner, acquired);
+      // 연결 상태나 타임아웃 이상 여부를 점검
+      connection.check();
+      // 콜백이 트랜잭션을 열어 둔 채 끝냈다면 미확정 상태로 간주하고 오류 발생
+      if (connection.runner.isTransactionActive) throw new IngestionError('RUN_STATE', 'STATE_UNVERIFIED');
+      await connection.close(errors);
+      throwCollectedErrors(errors);
       return result;
     } catch (error) {
-      const failure = error instanceof IngestionRunRecoveryError
-        ? error : new IngestionRunRecoveryError(stopped ? 'OPERATION_TIMEOUT' : 'STATE_UNVERIFIED');
-      try { await discard(); }
-      catch { throw new IngestionRunRecoveryError('STATE_UNVERIFIED'); }
-      throw failure;
+      // 중간에 실패한 연결은 재사용하지 않고 폐기
+      await connection.discard(errors);
+      const timedOut = error instanceof IngestionError && error.reason === 'OPERATION_TIMEOUT';
+      throw new IngestionRunRecoveryError(timedOut ? 'OPERATION_TIMEOUT' : 'STATE_UNVERIFIED');
     }
   }
 
-  /** 잠금 서비스의 finish 콜백에서 실행 행 잠금, 원래 연결 정리, 최종 기록 순서로 종료 */
+  /** 별도의 종료 전용 연결로 실행 행을 잠그고 최종 성공/실패 기록과 자원 정리를 수행 */
   async finish(
-    id: string, owner: IngestionRunOwner, entry: IngestionLogEntry,
-    cleanup: () => Promise<void>, errors: readonly unknown[],
-    describeError?: (error: unknown) => IngestionFailure[],
+    entry: IngestionLogEntry,
+    owner: IngestionRunOwner,
+    original: Pick<IngestionConnection, 'close'>,
+    errors: unknown[],
   ): Promise<void> {
-    const runner = this.source.createQueryRunner() as RunStateRunner;
-    let client: { connection: { stream: { destroy(): void } } } | undefined;
-    let stopped = false;
-    let cleaned: Promise<void> | undefined;
-    let discarded: Promise<void> | undefined;
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    const ownErrors: unknown[] = [];
-    const failures: SafeIngestionFailure[] = [];
-    let finalEntry: IngestionLogEntry = { ...entry, runId: id, event: 'RUN_FINISHED' };
-
-    /** 원래 잠금 연결의 정리를 한 번만 실행 */
-    function clean(): Promise<void> { return cleaned ??= Promise.resolve().then(cleanup); }
-    /** 전체 상한 이후 늦은 실행의 로그와 DB 변경을 차단 */
-    function check(): void { if (stopped) throw new IngestionRunFinishError('OPERATION_TIMEOUT'); }
-    /** 작업 응답이 없으면 연결을 사용 불가로 표시 */
-    async function wait<T>(operation: () => Promise<T>, ms: number): Promise<T> {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([Promise.resolve().then(operation), new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => { stopped = true; reject(new IngestionRunFinishError('OPERATION_TIMEOUT')); }, ms);
-        })]);
-      } finally { clearTimeout(timer); }
-    }
-    /** 시간 초과와 실패한 연결의 소켓 종료 및 풀 제거 */
-    async function discard(): Promise<void> {
-      stopped = true;
-      if (!client) return;
-      discarded ??= (async () => {
-        try { client.connection.stream.destroy(); }
-        catch { ownErrors.push(new IngestionLockError('LOCK_RELEASE', 'CONNECTION_CLOSE_FAILED')); }
-        try { await wait(() => runner.releasePostgresConnection(new Error('종료 기록 연결 폐기')), 5000); }
-        catch { ownErrors.push(new IngestionLockError('LOCK_RELEASE', 'CONNECTION_RELEASE_FAILED')); }
-      })();
-      await discarded;
-    }
-    const query = runner.query.bind(runner);
-    runner.query = async (...args: Parameters<QueryRunner['query']>) => {
-      check();
-      const result = await wait(() => query(...args), 5000);
-      check();
-      return result;
-    };
+    // 종료 기록을 안전하게 남기기 위해 5초 연결 타임아웃으로 새 DB 연결 생성
+    const connection = this.lockService.createConnection(5000);
+    const finishErrors: unknown[] = [];
+    const finalEntry: IngestionLogEntry = { ...entry, event: 'RUN_FINISHED' };
 
     try {
-      await wait(async () => {
-        client = await runner.connect();
-        if (stopped) { await discard(); check(); }
-      }, 5000);
-      // 트랜잭션 전체 상한은 BEGIN 요청 직전부터 계산. 뒤늦은 흐름은 check로 차단
-      const timeout = new Promise<never>((_resolve, reject) => {
-        deadline = setTimeout(() => { stopped = true; reject(new IngestionRunFinishError('OPERATION_TIMEOUT')); }, 20000);
-      });
-      await Promise.race([timeout, (async () => {
-        await runner.startTransaction();
-        await runner.query("SET LOCAL lock_timeout = '5s'");
-        await runner.query("SET LOCAL statement_timeout = '5s'");
-        await runner.query("SET LOCAL idle_in_transaction_session_timeout = '20s'");
-        const run = await this.runs.lockForFinish(runner.manager, id, owner);
-        check();
-        // 실행 행을 잠근 동안 수집 잠금을 반환해 다음 실행의 복구와 종료 기록이 엇갈리지 않게 처리
-        await clean();
-        check();
-        // 수집의 상세 업무 오류와 정리 중 추가된 오류를 같은 안전 형식으로 변환
-        const observed = errors.flatMap((error) => describeError
-          ? describeError(error) : this.describeFailure(error, entry.stage));
-        for (const failure of [...observed, ...(entry.failures ?? [])]) {
-          const { stage, reason, pageNum, attempts, httpStatus, code } = failure;
-          const parsed = safeIngestionFailureSchema.safeParse({ stage, reason, pageNum, attempts, httpStatus, code });
-          failures.push(parsed.success ? parsed.data : { stage: entry.stage, reason: 'UNEXPECTED_ERROR' });
-        }
-        if (run.commitOutcome !== 'COMMITTED' && failures.length === 0) {
-          failures.push({ stage: 'RUN_STATE', reason: 'RECORD_WRITE_FAILED' });
-          ownErrors.push(new IngestionRunFinishError('RECORD_WRITE_FAILED'));
-        }
-        // 메모리의 오래된 건수와 반영 여부 대신 잠금 아래에서 읽은 DB 증거로 최종 로그 구성
-        const result = run.result;
-        finalEntry = { ...finalEntry, commitOutcome: run.commitOutcome,
-          saved: run.commitOutcome === 'COMMITTED' ? true : run.commitOutcome === 'UNKNOWN' ? null : false,
-          counts: result ? { NEW: result.counts.NEW, CHANGED: result.counts.CHANGED, UNCHANGED: result.counts.UNCHANGED } : null,
-          missingCount: result?.counts.MISSING ?? null, reviewCreatedCount: result?.reviewCreatedCount ?? null,
-          reviewSupersededCount: result?.reviewSupersededCount ?? null, publicViewUpdatedCount: result?.publicViewUpdatedCount ?? null,
-          status: failures.length ? 'FAILED' : 'SUCCESS', stage: failures[0]?.stage ?? 'COMPLETE', failures: [...failures] };
-        try {
-          await this.logs.write(finalEntry, { onFailure: (reason) => {
-            if (!stopped) { failures.push({ stage: 'LOG', reason }); ownErrors.push(new IngestionLogError(reason)); }
-          } });
-        } catch (error) { check(); failures.push(...this.describeFailure(error, 'LOG')); ownErrors.push(error); }
-        check();
-        if (failures.length) await this.runs.markFailed(runner.manager, id, owner, failures[0].stage, failures);
-        else await this.runs.markSuccess(runner.manager, id, owner);
-        check();
-        await runner.commitTransaction();
-        check();
-      })()]);
-      clearTimeout(deadline);
+      await connection.connect();
+      // 종료 트랜잭션 전체가 20초 안에 끝나도록 제한하며 실행
+      await connection.wait(this.finishTransaction(connection, original, owner, finalEntry, errors), 20000);
     } catch (error) {
-      ownErrors.push(error instanceof IngestionRunFinishError ? error : new IngestionRunFinishError('RECORD_WRITE_FAILED'));
-      // 실패한 종료 연결을 먼저 폐기하고 원래 수집 연결의 정리도 반드시 계속 실행
-      await discard();
-      try { await clean(); } catch (cleanupError) { ownErrors.push(cleanupError); }
-      try {
-        await this.logs.write({ ...finalEntry, status: 'FAILED', stage: 'RUN_STATE', failures: [
-          ...failures, { stage: 'RUN_STATE', reason: 'RECORD_WRITE_FAILED' },
-          ...ownErrors.flatMap((failure) => this.describeFailure(failure, 'RUN_STATE')),
-        ] }, { fallbackOnly: true, onFailure: () => {} });
-      } catch (logError) { ownErrors.push(logError); }
+      const timedOut = error instanceof IngestionError && error.reason === 'OPERATION_TIMEOUT';
+      finishErrors.push(new IngestionError('RUN_STATE', timedOut ? 'OPERATION_TIMEOUT' : 'RECORD_WRITE_FAILED'));
+      // 종료 트랜잭션 중 실패했으면 종료용 연결 폐기
+      await connection.discard(finishErrors);
     } finally {
-      clearTimeout(deadline);
-      try { await clean(); } catch (error) { if (!ownErrors.includes(error)) ownErrors.push(error); }
-      if (!stopped) {
-        try { await wait(() => runner.release(), 5000); }
-        catch (error) { ownErrors.push(error); await discard(); }
-      }
+      // 종료 처리 도중 실패했어도 수집 연결 정리를 시도하고 종료용 연결도 반환
+      // 앞서 닫은 수집 연결은 최초 close() 작업을 다시 기다림
+      await original.close(errors);
+      await connection.close(finishErrors);
     }
-    if (ownErrors.length) throw new AggregateError(ownErrors, '수집 종료 기록 또는 정리에 실패했습니다.');
+
+    // 종료 기록 자체에 실패한 경우 최종 로그를 FAILED / RUN_STATE로 남기고 오류를 던짐
+    if (finishErrors.length) {
+      finalEntry.status = 'FAILED';
+      finalEntry.stage = 'RUN_STATE';
+      finalEntry.failures = [...errors, ...finishErrors].flatMap((error) => describeFailure(error, entry.stage));
+      await this.logService.write(finalEntry, 'warning');
+      throwCollectedErrors(finishErrors);
+    } else {
+      // 종료 기록 정상 반영되었으면 최종 로그 기록
+      await this.logService.write(finalEntry);
+    }
   }
 
-  /** 원본 메시지를 제외하고 알려진 오류의 위치와 코드만 추출 */
-  private describeFailure(error: unknown, stage: IngestionLogEntry['stage']): SafeIngestionFailure[] {
-    if (error instanceof AggregateError) return error.errors.flatMap((item: unknown) => this.describeFailure(item, stage));
-    if (error instanceof IngestionLockError || error instanceof IngestionRunFinishError) return [{ stage: error.stage, reason: error.reason }];
-    if (error instanceof IngestionLogError) return [{ stage: 'LOG', reason: error.reason }];
-    if (error instanceof QueryFailedError) {
-      const code = (error.driverError as { code?: string }).code;
-      return [{ stage: 'DATABASE', reason: 'QUERY_FAILED', ...(/^[0-9A-Z]{5}$/.test(code ?? '') ? { code } : {}) }];
+  /** 트랜잭션 안에서 실행 행을 잠근 뒤 원래 수집 연결을 닫고 최종 상태를 DB에 확정 */
+  private async finishTransaction(
+    connection: IngestionConnection, original: Pick<IngestionConnection, 'close'>,
+    owner: IngestionRunOwner, entry: IngestionLogEntry, errors: unknown[],
+  ): Promise<void> {
+    const { runner } = connection;
+    const { runId } = entry;
+
+    await runner.startTransaction();
+    // 잠금 대기, 쿼리 실행, 트랜잭션 방치 시간 제한을 걸어 DB 교착이나 무한 대기를 방지
+    await runner.query("SET LOCAL lock_timeout = '5s'");
+    await runner.query("SET LOCAL statement_timeout = '5s'");
+    await runner.query("SET LOCAL idle_in_transaction_session_timeout = '20s'");
+
+    // 이 실행 행을 조회 및 잠금
+    const run = await this.runRepository.lockForFinish(runner.manager, runId, owner);
+    connection.check();
+    // DB에 기록된 실제 커밋 결과와 집계 수치를 로그 엔트리에 반영
+    Object.assign(entry, logResult(run.commitOutcome, run.result));
+
+    // 실행 행을 잠근 상태에서 수집 연결을 반환해 세션 잠금 해제
+    // 다음 수집이 시작되어도 이 실행 행의 복구는 아래 종료 트랜잭션이 끝날 때까지 대기
+    await original.close(errors);
+    connection.check();
+
+    // 앞선 단계에서 오류가 없었더라도 DB 커밋 결과가 COMMITTED가 아니면 성공으로 인정하지 않음
+    if (!errors.length && run.commitOutcome !== 'COMMITTED') {
+      errors.push(new IngestionError('RUN_STATE', 'RECORD_WRITE_FAILED'));
     }
-    return [{ stage, reason: 'UNEXPECTED_ERROR' }];
+
+    // 발생 오류들을 안전한 로그 스키마 형태로 정규화
+    const failures: SafeIngestionFailure[] = errors.flatMap((error) => describeFailure(error, entry.stage))
+      .map(({ stage, reason, pageNum, attempts, httpStatus, code }) => {
+        const parsed = safeIngestionFailureSchema.safeParse({ stage, reason, pageNum, attempts, httpStatus, code });
+        return parsed.success ? parsed.data : { stage: entry.stage, reason: 'UNEXPECTED_ERROR' };
+      });
+
+    // 실패 내역이 있으면 FAILED로, 없으면 SUCCESS로 실행 행 상태 확정
+    if (failures.length) await this.runRepository.markFailed(runner.manager, runId, owner, failures[0].stage, failures);
+    else await this.runRepository.markSuccess(runner.manager, runId, owner);
+    connection.check();
+
+    // 실행 행의 종료 상태를 커밋하고, 이 트랜잭션이 잡은 실행 행 잠금 해제
+    await runner.commitTransaction();
+    connection.check();
+
+    entry.failures = failures;
+    entry.status = failures.length ? 'FAILED' : 'SUCCESS';
+    entry.stage = failures[0]?.stage ?? 'COMPLETE';
   }
 }

@@ -139,7 +139,7 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     let work: Promise<void> | undefined;
     let competitorError: unknown;
     let conflict: unknown;
-    const sourceWriter = service['sources'];
+    const sourceWriter = service['sourcePolicyRepository'];
     const find = sourceWriter.findBySourceForUpdate.bind(sourceWriter);
     const start = runner.startTransaction.bind(runner);
     const starts = jest.spyOn(runner, 'startTransaction').mockImplementation(async (level) => {
@@ -210,10 +210,10 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     const starts = jest.spyOn(runner, 'startTransaction').mockImplementation(() => start('REPEATABLE READ'));
     const rollbacks = jest.spyOn(runner, 'rollbackTransaction');
     const commits = jest.spyOn(runner, 'commitTransaction');
-    const sourceReads = jest.spyOn(service['sources'], 'findBySourceForUpdate');
+    const sourceReads = jest.spyOn(service['sourcePolicyRepository'], 'findBySourceForUpdate');
     const publicReads = jest.spyOn(repository, 'findPublicSnapshots');
-    const pendingReads = jest.spyOn(service['reviews'], 'findPendingReviews');
-    const rejectedReads = jest.spyOn(service['reviews'], 'findRejectedHashes');
+    const pendingReads = jest.spyOn(service['policyReviewRepository'], 'findPendingReviews');
+    const rejectedReads = jest.spyOn(service['policyReviewRepository'], 'findRejectedHashes');
     const collectedAt = new Date('2026-11-01T01:00:00Z');
     const competitorAt = new Date('2026-11-01T00:00:00Z');
     let competingReviews: PolicyReview[] = [];

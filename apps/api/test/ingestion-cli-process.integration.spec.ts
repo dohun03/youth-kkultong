@@ -174,6 +174,42 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 복구', ()
     }
   });
 
+  it.each([['', 0, 'SUCCESS'], ['API_FAIL', 1, 'FAILED']] as const)(
+    '파일 경로가 막혀도 CLI 결과 %s와 종료 코드 %i를 보존한다', async (mode, code, status) => {
+      await writeFile(join(directory, 'blocked'), '로그 디렉터리 생성 차단');
+      const cli = startCli('blocked', mode);
+      processes.push(cli);
+      const output = await cli.finished;
+      expect(output.code).toBe(code);
+      const diagnostic = output.stdout + output.stderr;
+      expect(diagnostic).toContain('FILE_LOG_FAILED');
+      expect(diagnostic).not.toContain('step27-process-key');
+      const last = await dataSource.getRepository(IngestionRun).findOneOrFail({
+        where: { trigger: 'CLI' }, order: { acceptedAt: 'DESC' },
+      });
+      expect(last.status).toBe(status);
+      expect(last.commitOutcome).toBe(code === 0 ? 'COMMITTED' : 'NOT_COMMITTED');
+      expect(last.failures.map(({ stage }) => stage)).toEqual(code === 0 ? [] : ['API']);
+      await expectUnlocked();
+    },
+  );
+
+  it('중복 실행의 파일 경고도 CLI 코드 2와 기존 실행 기록을 보존한다', async () => {
+    await writeFile(join(directory, 'blocked'), '로그 디렉터리 생성 차단');
+    const runs = dataSource.getRepository(IngestionRun);
+    const before = await runs.count();
+    await new IngestionLockService(dataSource).runWithLock(async () => {
+      const cli = startCli('blocked');
+      processes.push(cli);
+      const output = await cli.finished;
+      expect(output.code).toBe(2);
+      expect(output.stdout + output.stderr).toContain('FILE_LOG_FAILED');
+      expect(cli.events).not.toContain('API_REQUEST');
+      expect(await runs.count()).toBe(before);
+    });
+    await expectUnlocked();
+  });
+
   it.each(['API_PAUSE', 'SAVE_PAUSE', 'REVIEW_PAUSE', 'COMMIT_PAUSE'])(
     'T2-23: %s 중인 CLI만 API를 호출하고 다른 CLI는 종료 코드 2로 종료한다', async (mode) => {
     const before = await state();

@@ -5,7 +5,8 @@ import { IngestionLockService } from '../src/modules/ingestion/services/ingestio
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import { createCollectionWriter } from './helpers/policy-collection';
 import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
-import { IngestionService, validateYouthCenterCollection, YouthCenterCollectionValidationError } from '../src/modules/ingestion/services/ingestion.service';
+import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
+import { validateYouthCenterCollection, YouthCenterCollectionValidationError } from '../src/modules/ingestion/youth-center/youth-center-page.validation';
 import { YouthCenterClient } from '../src/modules/ingestion/youth-center/youth-center.client';
 import type { YouthCenterListResponse, YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 

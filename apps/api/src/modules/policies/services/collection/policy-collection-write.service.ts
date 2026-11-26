@@ -23,7 +23,14 @@ export interface PolicyCollectionSaveResult {
   publicViewUpdatedCount: number;
 }
 
-/** 정책 저장과 같은 트랜잭션 안에서 확정 예정 결과를 기록하는 연결점 */
+/** PostgreSQL이 해당 트랜잭션의 취소를 확정한 충돌만 한 번 재시도 */
+export function isRetryableCollectionConflict(error: unknown): boolean {
+  if (!(error instanceof QueryFailedError)) return false;
+  const code = error.driverError.code;
+  return code === '40P01' || code === '40001';
+}
+
+/** 정책 저장 직후, 커밋 전에 같은 트랜잭션으로 실행 결과를 기록할 콜백 함수 타입 */
 export type PolicyCollectionBeforeCommit = (
   manager: EntityManager, result: PolicyCollectionSaveResult,
 ) => Promise<void>;
@@ -40,10 +47,10 @@ export class PolicyCollectionCommitError extends Error {
 @Injectable()
 export class PolicyCollectionWriteService {
   constructor(
-    @Inject(SourcePolicyRepository) private readonly sources: SourcePolicyRepository,
-    @Inject(PolicyRepository) private readonly policies: PolicyRepository,
-    @Inject(PolicyReviewRepository) private readonly reviews: PolicyReviewRepository,
-    @Inject(PolicyReviewsWriteService) private readonly reviewWriter: PolicyReviewsWriteService,
+    @Inject(SourcePolicyRepository) private readonly sourcePolicyRepository: SourcePolicyRepository,
+    @Inject(PolicyRepository) private readonly policyRepository: PolicyRepository,
+    @Inject(PolicyReviewRepository) private readonly policyReviewRepository: PolicyReviewRepository,
+    @Inject(PolicyReviewsWriteService) private readonly reviewsWriteService: PolicyReviewsWriteService,
     @Inject(ENVIRONMENT) private readonly environment: Environment,
   ) {}
 
@@ -59,146 +66,129 @@ export class PolicyCollectionWriteService {
     if (runner.isTransactionActive || runner.isReleased) {
       throw new Error('수집 저장에는 사용 가능한 새 트랜잭션 연결이 필요합니다.');
     }
-    await onAttempt?.(1);
-    
-    try {
-      // 메인 로직 시작
-      return await this.saveTransaction(runner, source, incoming, collectedAt, beforeCommit);
-    } catch (error) {
-      // 재시도할 수 있는지 확인 후 재시도
-      const code = error instanceof QueryFailedError && 'code' in error.driverError ? error.driverError.code : undefined;
-      if ((code !== '40P01' && code !== '40001') || runner.isTransactionActive || runner.isReleased) throw error;
-      // DB 연결 체크
+    let previousConflict: unknown;
+    for (let attempt = 1; ; attempt += 1) {
       try {
-        await runner.manager.sql`SELECT 1`;
-      } catch (connectionError) {
-        throw new AggregateError([error, connectionError], 'DB 연결 확인에 실패해 수집 저장 재시도를 중단했습니다.');
+        await onAttempt?.(attempt, previousConflict);
+      } catch {
+        // 시도 기록은 진단 전용이므로 원본 예외 없이 경고하고 저장을 계속 진행
+        try { process.stderr.write('수집 진단 경고 SAVE_ATTEMPT_LOG_FAILED\n'); } catch { /* 출력 수단 소진 */ }
       }
-      // 재시도
-      await onAttempt?.(2, error);
-      return this.saveTransaction(runner, source, incoming, collectedAt, beforeCommit);
+
+      try {
+        await runner.startTransaction('READ COMMITTED');
+        const result = await this.writePolicies(runner.manager, source, incoming, collectedAt);
+        // 정책 저장에 성공한 뒤 같은 트랜잭션으로 실행 결과를 기록해 두 기록을 함께 확정
+        await beforeCommit?.(runner.manager, result);
+
+        // 원본, 검수 후보, 조회수와 실행 증거를 한 번에 확정
+        try { await runner.commitTransaction(); }
+        catch (error) {
+          if (isRetryableCollectionConflict(error)) throw error;
+          // 커밋 응답을 못 받으면 실제 저장 여부가 불확실하므로 별도 오류로 상위 종료 처리에 전달
+          throw new PolicyCollectionCommitError(error);
+        }
+        return result;
+      } catch (error) {
+        // 저장이나 커밋 중 실패하면 아직 열려 있는 트랜잭션을 취소한 뒤 재시도 가능 여부 판단
+        if (runner.isTransactionActive) {
+          try { await runner.rollbackTransaction(); }
+          catch (rollbackError) {
+            throw new AggregateError([error, rollbackError], '수집 저장과 트랜잭션 취소에 모두 실패했습니다.');
+          }
+        }
+
+        // DB가 취소를 확인한 충돌만 같은 잠금 연결에서 한 번 재시도
+        if (attempt === 2 || !isRetryableCollectionConflict(error) || runner.isTransactionActive || runner.isReleased) throw error;
+        try { await runner.manager.sql`SELECT 1`; }
+        catch (connectionError) {
+          throw new AggregateError([error, connectionError], 'DB 연결 확인에 실패해 수집 저장 재시도를 중단했습니다.');
+        }
+        previousConflict = error;
+      }
     }
   }
 
-  /** 원본 잠금부터 모든 저장의 확정 또는 취소까지 같은 DB 관리자로 처리 */
-  private async saveTransaction(
-    runner: QueryRunner,
-    source: string,
-    incoming: readonly PolicyWriteInput[],
-    collectedAt: Date,
-    beforeCommit?: PolicyCollectionBeforeCommit,
+  /** 기존 원본과 이번 수집분을 비교해 원본, 누락 상태, 검수 후보, 공개 정책 조회수를 차례로 저장 */
+  private async writePolicies(
+    manager: EntityManager, source: string, incoming: readonly PolicyWriteInput[], collectedAt: Date,
   ): Promise<PolicyCollectionSaveResult> {
-    try {
-      await runner.startTransaction('READ COMMITTED');
-      const manager = runner.manager;
+    // 기존 원본 행에 수정 잠금을 걸고 이번 수집분과 비교해 신규, 변경, 동일, 누락 목록 생성
+    const previous = await this.sourcePolicyRepository.findBySourceForUpdate(manager, source);
+    const plan = classifyPolicyCollection(source, previous, incoming);
+    const resultByExternalId = new Map(plan.collected.map((policy) => [policy.externalId, policy.lastCollectionResult]));
 
-      // 기존 원본을 조회하고 수정 잠금
-      const previous = await this.sources.findBySourceForUpdate(manager, source);
-      // 위에서 조회한 기존 원본(previous) vs 수집(incoming) 비교 후 (신규 / 변경 / 동일 / 누락) 판정
-      const plan = classifyPolicyCollection(source, previous, incoming);
-      // (정책 외부 ID + 판정)을 Map 형태로 저장
-      const results = new Map(plan.collected.map((policy) => [policy.externalId, policy.lastCollectionResult]));
+    // 원본 갱신과 누락 처리를 같은 수집 시각의 결과로 저장
+    await this.sourcePolicyRepository.upsertCollectedPolicies(manager, incoming.map((policy) => ({
+      source: policy.source,
+      externalId: policy.externalId,
+      title: policy.title,
+      rawJson: policy.rawJson as Record<string, JsonValue>,
+      contentHash: policy.contentHash,
+      viewCount: policy.viewCount,
+      lastCollectionResult: resultByExternalId.get(policy.externalId)!,
+    })), collectedAt);
+    await this.sourcePolicyRepository.updateMissingPolicies(manager, plan.missing);
 
-      // 위에서 판정 끝내고 sources 테이블에 반영
-      await this.sources.upsertCollectedPolicies(manager, incoming.map((policy) => ({
-        source: policy.source,
-        externalId: policy.externalId,
-        title: policy.title,
-        rawJson: policy.rawJson as Record<string, JsonValue>,
-        contentHash: policy.contentHash,
-        viewCount: policy.viewCount,
-        lastCollectionResult: results.get(policy.externalId)!,
-      })), collectedAt);
-      // 누락 횟수도 반영
-      await this.sources.updateMissingPolicies(manager, plan.missing);
+    // 새로 저장한 원본의 저장 결과를 UUID까지 다시 일괄 조회
+    const current = await this.sourcePolicyRepository.findBySourceForUpdate(manager, source);
+    const sourceByExternalId = new Map(current.map((policy) => [policy.externalId, policy]));
+    const collectedSources = plan.collected.map(({ externalId }) => {
+      const original = sourceByExternalId.get(externalId);
+      if (!original) throw new Error('저장한 수집 원본을 찾을 수 없습니다.');
+      return original;
+    });
 
-      // 새로 저장한 원본의 저장 결과를 UUID까지 다시 일괄 조회
-      const current = await this.sources.findBySourceForUpdate(manager, source);
-      const originals = new Map(current.map((policy) => [policy.externalId, policy]));
-      const observed = plan.collected.map(({ externalId }) => {
-        const original = originals.get(externalId);
-        if (!original) throw new Error('저장한 수집 원본을 찾을 수 없습니다.');
-        return original;
-      });
-
-      // 현재 공개본 조회
-      const publicPolicies: PublicPolicySnapshot[] = [];
-      const batchSize = this.environment.POLICY_IMPORT_BATCH_SIZE;
-      for (let offset = 0; offset < observed.length; offset += batchSize) {
-        publicPolicies.push(...await this.policies.findPublicSnapshots(manager, observed.slice(offset, offset + batchSize)));
-      }
-
-      // 대기, 거절 상태의 정책 리뷰들 묶음 조회
-      const ids = observed.map(({ id }) => id);
-      const pending = await this.reviews.findPendingReviews(manager, ids);
-      const rejected = await this.reviews.findRejectedHashes(manager, ids);
-
-      // 위에서 조회한 정책들을 Map으로 저장
-      const publicByExternalId = new Map(publicPolicies.map((policy) => [policy.externalId, policy]));
-      const pendingBySourceId = new Map(pending.map((review) => [review.sourcePolicyId, review]));
-      const rejectedBySourceId = new Map<string, typeof rejected>();
-      for (const review of rejected) {
-        const history = rejectedBySourceId.get(review.sourcePolicyId) ?? [];
-        history.push(review);
-        rejectedBySourceId.set(review.sourcePolicyId, history);
-      }
-
-      // 아까 다시 조회한 원본(observed)을 순회 -> 원본 vs 공개본 스냅샷 비교 -> review에 저장 준비
-      const superseded: SupersededReviewInput[] = [];
-      const candidates: ReviewCandidateInput[] = [];
-      for (const original of observed) {
-        const publicPolicy = publicByExternalId.get(original.externalId) ?? null;
-        // 각 정책의 후보 (생성 / 유지 / 대체) 판단
-        const decision = decidePolicyReview({
-          sourcePolicy: original, publicPolicy,
-          collectionResult: results.get(original.externalId)!,
-          pendingReview: pendingBySourceId.get(original.id) ?? null,
-          rejectedHashes: rejectedBySourceId.get(original.id) ?? []
-        });
-        if (decision.action === 'KEEP') continue;
-        if (decision.superseded) superseded.push(decision.superseded);
-        if (decision.action === 'CREATE') candidates.push({ sourcePolicy: original, basePolicy: publicPolicy });
-      }
-
-      // 기존 review 테이블의 대기를 모두 대체 후 새 후보 스냅샷을 저장
-      await this.reviewWriter.saveReviewChanges(manager, superseded, candidates, new Date());
-
-      // 수집된 정책 중 공개 행이 있는 정책의 조회수만 묶음으로 갱신
-      let publicViewUpdatedCount = 0;
-      for (let offset = 0; offset < observed.length; offset += batchSize) {
-        publicViewUpdatedCount += await this.policies.refreshViewCounts(manager, observed.slice(offset, offset + batchSize));
-      }
-
-      // 저장한 정책과 실행 증거에 같은 확정 예정 집계를 적용
-      const result: PolicyCollectionSaveResult = {
-        counts: plan.counts,
-        reviewCreatedCount: candidates.length,
-        reviewSupersededCount: superseded.length,
-        publicViewUpdatedCount,
-      };
-      await beforeCommit?.(manager, result);
-
-      // 정책과 실행 증거를 한 번에 확정
-      try {
-        await runner.commitTransaction();
-      } catch (error) {
-        // DB가 취소를 확정한 충돌 외에는 확정 여부 불명으로 전달해 저장 재실행을 예방
-        const code = error instanceof QueryFailedError && 'code' in error.driverError ? error.driverError.code : undefined;
-        if (code === '40P01' || code === '40001') throw error;
-        throw new PolicyCollectionCommitError(error);
-      }
-
-      // 실제 반영 건수를 반환
-      return result;
-    } catch (error) {
-      if (runner.isTransactionActive) {
-        try {
-          await runner.rollbackTransaction();
-        } catch (rollbackError) {
-          throw new AggregateError([error, rollbackError], '수집 저장과 트랜잭션 취소에 모두 실패했습니다.');
-        }
-      }
-      throw error;
+    // 검수 후보 생성 여부를 판단할 공개 정책을 설정된 건수씩 조회한 뒤 기존 대기 후보와 거절 이력 조회
+    const publicPolicies: PublicPolicySnapshot[] = [];
+    const batchSize = this.environment.POLICY_IMPORT_BATCH_SIZE;
+    for (let offset = 0; offset < collectedSources.length; offset += batchSize) {
+      publicPolicies.push(...await this.policyRepository.findPublicSnapshots(manager, collectedSources.slice(offset, offset + batchSize)));
     }
+
+    const ids = collectedSources.map(({ id }) => id);
+    const pending = await this.policyReviewRepository.findPendingReviews(manager, ids);
+    const rejected = await this.policyReviewRepository.findRejectedHashes(manager, ids);
+
+    const publicByExternalId = new Map(publicPolicies.map((policy) => [policy.externalId, policy]));
+    const pendingBySourceId = new Map(pending.map((review) => [review.sourcePolicyId, review]));
+    const rejectedBySourceId = new Map<string, typeof rejected>();
+    for (const review of rejected) {
+      const history = rejectedBySourceId.get(review.sourcePolicyId) ?? [];
+      history.push(review);
+      rejectedBySourceId.set(review.sourcePolicyId, history);
+    }
+
+    // 원본별로 변경 여부와 검수 이력을 비교해 유지할 후보, 종료할 후보, 새로 만들 후보 결정
+    const superseded: SupersededReviewInput[] = [];
+    const candidates: ReviewCandidateInput[] = [];
+    for (const original of collectedSources) {
+      const publicPolicy = publicByExternalId.get(original.externalId) ?? null;
+      const decision = decidePolicyReview({
+        sourcePolicy: original, publicPolicy,
+        collectionResult: resultByExternalId.get(original.externalId)!,
+        pendingReview: pendingBySourceId.get(original.id) ?? null,
+        rejectedHashes: rejectedBySourceId.get(original.id) ?? []
+      });
+      if (decision.action === 'KEEP') continue;
+      if (decision.superseded) superseded.push(decision.superseded);
+      if (decision.action === 'CREATE') candidates.push({ sourcePolicy: original, basePolicy: publicPolicy });
+    }
+
+    // 새 원본으로 대체된 대기 후보를 종료 처리하고, 새로 검수가 필요한 원본의 후보 저장
+    await this.reviewsWriteService.saveReviewChanges(manager, superseded, candidates, new Date());
+
+    // 수집된 정책 중 공개 행이 있는 정책의 조회수만 묶음으로 갱신
+    let publicViewUpdatedCount = 0;
+    for (let offset = 0; offset < collectedSources.length; offset += batchSize) {
+      publicViewUpdatedCount += await this.policyRepository.refreshViewCounts(manager, collectedSources.slice(offset, offset + batchSize));
+    }
+
+    return {
+      counts: plan.counts,
+      reviewCreatedCount: candidates.length,
+      reviewSupersededCount: superseded.length,
+      publicViewUpdatedCount,
+    };
   }
 }

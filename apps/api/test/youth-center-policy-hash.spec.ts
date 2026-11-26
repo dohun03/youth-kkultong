@@ -1,5 +1,6 @@
+import { IngestionError } from '../src/modules/ingestion/errors/ingestion-error';
 import { createHash } from 'node:crypto';
-import { createYouthCenterPolicyContentHash, YouthCenterPolicyHashError } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
+import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import sample from './fixtures/youth-center-policy.json';
 
@@ -139,7 +140,7 @@ describe('온통청년 정책 내용 해시', () => {
       createYouthCenterPolicyContentHash(raw);
       throw new Error('직렬화 오류를 허용했습니다.');
     } catch (error) {
-      expect(error).toBeInstanceOf(YouthCenterPolicyHashError);
+      expect(error).toBeInstanceOf(IngestionError);
       expect(error).toMatchObject({ policyId: sample.plcyNo, field: '$', reason: 'HASH_FAILED', stage: 'HASH' });
       expect(String(error) + JSON.stringify(error) + (error as Error).stack).not.toMatch(/hash-unit-secret|apiKeyNm|https:\/\/|example\.com/);
       expect(error).not.toHaveProperty('cause');

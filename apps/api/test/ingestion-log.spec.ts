@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnvironment } from '../src/common/environment';
-import { IngestionLogError, IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
+import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
 
 describe('수집 전용 파일 로그', () => {
@@ -84,7 +84,9 @@ describe('수집 전용 파일 로그', () => {
     const blocked = join(directory, 'blocked');
     await writeFile(blocked, '폴더 대신 파일');
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => { throw new Error(apiKey); });
-    await expect(new IngestionLogService(environment, blocked).write(entry)).rejects.toBeInstanceOf(IngestionLogError);
+    const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await expect(new IngestionLogService(environment, blocked).write(entry)).resolves.toBeUndefined();
+    expect(stderr).toHaveBeenCalledWith('수집 진단 경고 FILE_AND_FALLBACK_FAILED\n');
   });
 
   it('여러 실행이 동시에 추가해도 각 JSON 기록이 분리된다', async () => {
@@ -94,30 +96,33 @@ describe('수집 전용 파일 로그', () => {
     expect(new Set(lines.map((record) => record.runId)).size).toBe(10);
   });
 
-  it('파일 기록이 5초 지연되면 안전한 실패 결과로 대체 기록하고 늦은 완료를 회수한다', async () => {
+  it('파일 기록이 5초 지연되면 원래 결과와 별도 경고로 대체 기록하고 늦은 완료를 회수한다', async () => {
     jest.useFakeTimers();
     const fs = require('node:fs/promises') as typeof import('node:fs/promises');
     jest.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
     let resolve!: () => void;
     jest.spyOn(fs, 'appendFile').mockImplementationOnce(() => new Promise<void>((done) => { resolve = done; }));
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-    const onFailure = jest.fn();
-    const operation = new IngestionLogService(environment, directory).write(entry, { onFailure });
+    const operation = new IngestionLogService(environment, directory).write(entry);
     await jest.advanceTimersByTimeAsync(5000);
     await operation;
-    expect(onFailure).toHaveBeenCalledWith('OPERATION_TIMEOUT');
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"status":"FAILED"'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('OPERATION_TIMEOUT'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"status":"SUCCESS"'));
     resolve(); await jest.advanceTimersByTimeAsync(0);
-    expect(onFailure).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it('대체 로그도 5초 동안 응답하지 않으면 LOG 시간 초과로 종료한다', async () => {
+  it('대체 로그도 5초 동안 응답하지 않으면 별도 경고로 종료한다', async () => {
     jest.useFakeTimers();
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => new Promise<void>(() => {}) as never);
-    const operation = new IngestionLogService(environment, directory).write(entry, { fallbackOnly: true, onFailure: jest.fn() });
+    const fs = require('node:fs/promises') as typeof import('node:fs/promises');
+    jest.spyOn(fs, 'mkdir').mockRejectedValueOnce(new Error('기록 실패'));
+    const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const operation = new IngestionLogService(environment, directory).write(entry);
     const outcome = operation.catch((error: unknown) => error);
     await jest.advanceTimersByTimeAsync(5000);
-    expect(await outcome).toMatchObject({ reason: 'OPERATION_TIMEOUT' });
+    expect(await outcome).toBeUndefined();
+    expect(stderr).toHaveBeenCalledWith('수집 진단 경고 FILE_AND_FALLBACK_FAILED\n');
   });
 
 });

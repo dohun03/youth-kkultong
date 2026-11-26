@@ -1,3 +1,10 @@
+import { QueryFailedError } from 'typeorm';
+import type { IngestionCommitOutcome, IngestionRunStage, SafeIngestionFailure } from '@youth-kkultong/shared';
+import { PolicyCollectionCommitError } from '../../policies/services/collection/policy-collection-write.service';
+import { IngestionError } from '../errors/ingestion-error';
+import { YouthCenterCollectionValidationError, YouthCenterPageValidationError } from '../youth-center/youth-center-page.validation';
+import { YouthCenterResponseValidationError } from '../youth-center/youth-center-response.schema';
+import { YouthCenterPageError, YouthCenterRequestError } from '../youth-center/youth-center.client';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -8,34 +15,24 @@ import type { PolicyCollectionSaveResult } from '../../policies/services/collect
 /** 테스트에서 로그를 임시 폴더에 저장할 때 사용하는 설정 이름 */
 export const INGESTION_LOG_DIRECTORY = Symbol('INGESTION_LOG_DIRECTORY');
 
-/** 수집 실패 위치 구분 */
-export type IngestionStage = 'LOCK' | 'API' | 'PAGE_VALIDATION' | 'COLLECTION_VALIDATION'
-  | 'TRANSFORMATION' | 'HASH' | 'DATABASE' | 'LOCK_RELEASE' | 'LOG' | 'COMPLETE' | 'RUN_STATE';
-
-/** 원본 오류 대신 기록할 실패 원인과 위치 */
-export interface IngestionFailure {
-  stage: IngestionStage;
-  reason: string;
-  pageNum?: number;
-  attempts?: number;
+/** 파일 진단에만 포함하는 정책 식별자와 검증 필드 */
+export interface IngestionFailure extends SafeIngestionFailure {
   policyId?: string;
   fields?: string[];
-  code?: string;
-  httpStatus?: number;
 }
 
 /** 한 줄에 기록할 수집 진행 상황과 결과 */
 export interface IngestionLogEntry {
   runId: string;
   event: 'RUN_STARTED' | 'PAGE_ATTEMPT' | 'SAVE_ATTEMPT' | 'WORK_FINISHED' | 'RUN_FINISHED';
-  stage: IngestionStage;
+  stage: IngestionRunStage;
   status: 'RUNNING' | 'SUCCESS' | 'FAILED' | 'ALREADY_RUNNING';
   counts: Pick<PolicyCollectionSaveResult['counts'], 'NEW' | 'CHANGED' | 'UNCHANGED'> | null;
   missingCount: number | null;
   reviewCreatedCount: number | null;
   reviewSupersededCount: number | null;
   publicViewUpdatedCount: number | null;
-  commitOutcome: 'NOT_COMMITTED' | 'COMMITTED' | 'UNKNOWN';
+  commitOutcome: IngestionCommitOutcome;
   pageNum?: number;
   attempts?: number;
   saveAttempts: number;
@@ -43,15 +40,58 @@ export interface IngestionLogEntry {
   failures?: IngestionFailure[];
 }
 
-/** 파일과 기본 로그에 모두 기록하지 못했음을 알리는 오류 */
-export class IngestionLogError extends Error {
-  constructor(readonly reason = 'FILE_AND_FALLBACK_FAILED') {
-    super('수집 결과를 파일과 기본 로그에 기록하지 못했습니다.');
-    this.name = 'IngestionLogError';
+/** 오류 종류를 확인해 실패 단계, 원인 코드, 페이지 번호 등 로그에 허용된 진단 정보로 변환 */
+export function describeFailure(error: unknown, stage: IngestionRunStage): IngestionFailure[] {
+  // 수집 작업과 연결 정리에서 함께 발생한 오류를 각각의 실패 정보로 펼침
+  if (error instanceof AggregateError) return error.errors.flatMap((item: unknown) => describeFailure(item, stage));
+  if (error instanceof IngestionError) return [{
+    stage: error.stage, reason: error.reason, policyId: error.policyId, fields: error.field ? [error.field] : undefined,
+  }];
+  if (error instanceof PolicyCollectionCommitError) return [{ stage: 'DATABASE', reason: 'COMMIT_OUTCOME_UNKNOWN' }];
+  if (error instanceof YouthCenterPageError) return [{
+    stage: 'API', reason: `${error.reason}_${error.failure}`, pageNum: error.pageNum, attempts: error.attempts, httpStatus: error.httpStatus,
+  }];
+  if (error instanceof YouthCenterRequestError) return [{ stage: 'API', reason: error.kind, pageNum: error.pageNum }];
+  if (error instanceof YouthCenterResponseValidationError) return [{
+    stage: 'PAGE_VALIDATION', reason: 'INVALID_RESPONSE', fields: error.fields, pageNum: error.pageNum, attempts: error.attempts,
+  }];
+  if (error instanceof YouthCenterPageValidationError) return [{
+    stage: 'PAGE_VALIDATION', reason: error.reason, fields: [error.field], policyId: error.details.policyId,
+    pageNum: error.pageNum, attempts: error.attempts,
+  }];
+  if (error instanceof YouthCenterCollectionValidationError) return [{
+    stage: 'COLLECTION_VALIDATION', reason: error.reason, policyId: error.details.policyId, pageNum: error.pageNum, attempts: error.attempts,
+  }];
+  // DB 오류는 SQL이나 매개변수에 비밀정보가 섞일 수 있으므로 5자리 오류 코드만 추출
+  if (error instanceof QueryFailedError) {
+    const code = 'code' in error.driverError && typeof error.driverError.code === 'string' && /^[0-9A-Z]{5}$/.test(error.driverError.code)
+      ? error.driverError.code : undefined;
+    return [{ stage: 'DATABASE', reason: 'QUERY_FAILED', code }];
   }
+  return [{ stage, reason: 'UNEXPECTED_ERROR' }];
 }
 
-/** 수집 기록을 파일에 추가하고 파일 기록 실패 시 기본 로그로 대체 */
+/** DB 커밋 상태와 저장 건수를 로그용 데이터로 변환 (반영 여부가 불확실하면 saved를 null로 표시) */
+export function logResult(commitOutcome: IngestionCommitOutcome, result: PolicyCollectionSaveResult | null) {
+  return {
+    commitOutcome, saved: commitOutcome === 'UNKNOWN' ? null : commitOutcome === 'COMMITTED',
+    counts: result ? { NEW: result.counts.NEW, CHANGED: result.counts.CHANGED, UNCHANGED: result.counts.UNCHANGED } : null,
+    missingCount: result?.counts.MISSING ?? null, reviewCreatedCount: result?.reviewCreatedCount ?? null,
+    reviewSupersededCount: result?.reviewSupersededCount ?? null, publicViewUpdatedCount: result?.publicViewUpdatedCount ?? null,
+  };
+}
+
+/** 로그 쓰기 작업을 최대 5초까지만 기다려 파일이나 경고 출력 지연으로 수집이 멈추는 상황 방지 */
+async function writeWithLimit(operation: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([operation, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new IngestionError('LOG', 'OPERATION_TIMEOUT')), 5000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+/** 수집 진행 상황을 파일에 기록하고, 기록 실패는 경고로 출력해 수집 결과와 분리 */
 @Injectable()
 export class IngestionLogService {
   private readonly logger = new Logger(IngestionLogService.name);
@@ -61,11 +101,36 @@ export class IngestionLogService {
     @Optional() @Inject(INGESTION_LOG_DIRECTORY) private readonly directory = resolve(__dirname, '../../../../../../logs'),
   ) {}
 
-  /** 원본·SQL·오류 메시지를 제외한 기록만 JSON 한 줄로 저장 */
-  async write(entry: IngestionLogEntry, options?: {
-    fallbackOnly?: boolean;
-    onFailure: (reason: 'OPERATION_TIMEOUT' | 'FILE_LOG_FAILED') => void;
-  }): Promise<void> {
+  /** 진단 정보를 안전한 JSON 한 줄로 만들어 파일에 저장하고, 실패 시 경고 출력 수단을 순서대로 시도 */
+  async write(entry: IngestionLogEntry, destination: 'file' | 'warning' = 'file'): Promise<void> {
+    let line = '';
+    let warning = 'RUN_STATE_RECORD_FAILED';
+    try {
+      // 비밀정보를 가리고 허용된 필드만 추려 파일과 경고 출력에 공통으로 사용할 문자열 생성
+      line = this.serialize(entry);
+      if (destination === 'file') {
+        await writeWithLimit(this.append(line));
+        return;
+      }
+    } catch (error) {
+      warning = error instanceof IngestionError ? error.reason : 'FILE_LOG_FAILED';
+    }
+    // 파일 기록 실패 또는 명시적인 경고 요청은 Nest 기본 로거로 출력
+    try { await writeWithLimit(Promise.resolve(this.logger.warn(`${warning} ${line}`))); }
+    catch {
+      // 기본 로거도 실패하면 비밀정보가 없는 고정 경고 문구를 표준 오류 출력으로 전달
+      try { process.stderr.write('수집 진단 경고 FILE_AND_FALLBACK_FAILED\n'); } catch { /* 출력 수단 소진 */ }
+    }
+  }
+
+  /** 로그 폴더와 파일을 생성해 실행 계정만 접근할 권한을 지정하고, 파일 끝에 이벤트 한 줄 추가 */
+  private async append(line: string): Promise<void> {
+    await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    await appendFile(resolve(this.directory, 'policies-import.jsonl'), `${line}\n`, { encoding: 'utf8', mode: 0o600 });
+  }
+
+  /** 기록할 필드를 명시적으로 선택하고 API 키, DB 접속 주소, 비밀번호를 가린 JSON 문자열 생성 */
+  private serialize(entry: IngestionLogEntry): string {
     // 허용한 항목만 복사해 실수로 원본 응답이나 DB 오류를 넘겨도 기록하지 않음
     const record = {
       timestamp: new Date().toISOString(), runId: entry.runId, event: entry.event,
@@ -84,44 +149,9 @@ export class IngestionLogService {
     const password = new URL(this.environment.DATABASE_URL).password;
     const secrets = [this.environment.YOUTH_CENTER_API_KEY, this.environment.DATABASE_URL, password];
     try { secrets.push(decodeURIComponent(password)); } catch { /* 잘못 인코딩된 비밀번호는 원문으로 제거 */ }
-    const line = JSON.stringify(record, (_key, value: unknown) => {
+    return JSON.stringify(record, (_key, value: unknown) => {
       if (typeof value !== 'string') return value;
       return secrets.reduce<string>((text, secret) => secret ? text.replaceAll(secret, '[REDACTED]') : text, value);
     });
-
-    /** 실행 기록 호출에서는 기록 수단마다 최대 5초만 대기 */
-    async function writeWithLimit(operation: () => Promise<void>): Promise<void> {
-      if (!options) return operation();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([Promise.resolve().then(operation), new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new IngestionLogError('OPERATION_TIMEOUT')), 5000);
-        })]);
-      } finally { clearTimeout(timer); }
-    }
-
-    let fallbackLine = line;
-    if (!options?.fallbackOnly) {
-      try {
-        await writeWithLimit(async () => {
-          await mkdir(this.directory, { recursive: true, mode: 0o700 });
-          await appendFile(resolve(this.directory, 'policies-import.jsonl'), `${line}\n`, { encoding: 'utf8', mode: 0o600 });
-        });
-        return;
-      } catch (error) {
-        const reason = error instanceof IngestionLogError ? 'OPERATION_TIMEOUT' : 'FILE_LOG_FAILED';
-        options?.onFailure(reason);
-        if (options) {
-          const safeRecord = JSON.parse(line);
-          fallbackLine = JSON.stringify({ ...safeRecord, status: 'FAILED', stage: 'LOG',
-            failures: [...(safeRecord.failures ?? []), { stage: 'LOG', reason }] });
-        }
-      }
-    }
-    // 파일 지연 뒤 늦게 완료되는 Promise는 기록만 끝내며 실행 상태를 바꾸지 않음
-    try { await writeWithLimit(async () => { await this.logger.warn(`FILE_LOG_FAILED ${fallbackLine}`); }); }
-    catch (error) {
-      throw error instanceof IngestionLogError ? error : new IngestionLogError();
-    }
   }
 }

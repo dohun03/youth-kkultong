@@ -371,7 +371,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     const attempts = jest.fn(async () => {});
     expect(await service.saveCollection(runner, 'youthcenter', [incoming('retry')], firstAt, attempts))
       .toMatchObject({ counts: { NEW: 1 }, reviewCreatedCount: 1 });
-    expect(attempts).toHaveBeenNthCalledWith(1, 1);
+    expect(attempts).toHaveBeenNthCalledWith(1, 1, undefined);
     expect(attempts).toHaveBeenNthCalledWith(2, 2, conflict);
     expect((await state()).sources).toHaveLength(1);
     expect((await state()).reviews).toHaveLength(1);

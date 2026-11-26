@@ -53,5 +53,5 @@ export async function seedMigratedPolicies(connection: DataSource, raw: readonly
 /** 실제 실행 기록과 종료 서비스를 같은 DB 및 로그 설정으로 구성 */
 export function createRunServices(source: DataSource, logs: IngestionLogService): [IngestionRunsService, IngestionRunRepository] {
   const records = new IngestionRunRepository();
-  return [new IngestionRunsService(source, records, logs, new IngestionLockService(source)), records];
+  return [new IngestionRunsService(records, logs, new IngestionLockService(source)), records];
 }

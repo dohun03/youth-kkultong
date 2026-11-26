@@ -1,4 +1,5 @@
-import { transformYouthCenterPolicyBasicInfo, YouthCenterPolicyTransformError } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { IngestionError } from '../src/modules/ingestion/errors/ingestion-error';
+import { transformYouthCenterPolicyBasicInfo } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import sample from './fixtures/youth-center-policy.json';
 
@@ -120,7 +121,7 @@ describe('온통청년 정책 기본 정보 변환', () => {
         transformYouthCenterPolicyBasicInfo({ ...sample, [field]: timestamp });
         throw new Error('잘못된 시각을 허용했습니다.');
       } catch (error) {
-        expect(error).toBeInstanceOf(YouthCenterPolicyTransformError);
+        expect(error).toBeInstanceOf(IngestionError);
         expect(error).toMatchObject({ policyId: sample.plcyNo, field, stage: 'TRANSFORMATION', reason: 'INVALID_TIMESTAMP' });
       }
     }
@@ -156,9 +157,8 @@ describe('온통청년 정책 기본 정보 변환', () => {
       transformYouthCenterPolicyBasicInfo(raw);
       throw new Error('잘못된 시각을 허용했습니다.');
     } catch (error) {
-      expect(error).toBeInstanceOf(YouthCenterPolicyTransformError);
-      expect(String(error)).toContain(sample.plcyNo);
-      expect(String(error)).toContain('frstRegDt');
+      expect(error).toBeInstanceOf(IngestionError);
+      expect(error).toMatchObject({ policyId: sample.plcyNo, field: 'frstRegDt' });
       expect(String(error) + JSON.stringify(error) + (error as Error).stack).not.toMatch(/transform-unit-secret|apiKeyNm|https:\/\/|example\.com/);
       expect(error).not.toHaveProperty('cause');
     }

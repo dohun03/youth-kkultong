@@ -157,7 +157,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     } else if (stage === 'HASH') {
       jest.spyOn(service, 'collectPolicies').mockResolvedValueOnce([{ plcyNo: 'invalid', plcyNm: '검증', extra: undefined }]);
     } else {
-      const sourceWriter = writer['sources'];
+      const sourceWriter = writer['sourcePolicyRepository'];
     const upsert = sourceWriter.upsertCollectedPolicies.bind(sourceWriter);
       let batch = 0;
       jest.spyOn(sourceWriter, 'upsertCollectedPolicies').mockImplementation(async (manager, policies, collectedAt) => {
@@ -180,7 +180,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
       return requests === 1 ? Response.json({}, { status: 503, headers: { 'Retry-After': '0' } })
         : Response.json(page(Number(new URL(String(input)).searchParams.get('pageNum'))));
     });
-    const sourceWriter = writer['sources'];
+    const sourceWriter = writer['sourcePolicyRepository'];
     const upsert = sourceWriter.upsertCollectedPolicies.bind(sourceWriter);
     let first = true;
     jest.spyOn(sourceWriter, 'upsertCollectedPolicies').mockImplementation(async (manager, policies, collectedAt) => {
@@ -203,21 +203,21 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     expect(await dataSource.getRepository(SourcePolicy).count()).toBe(3);
   });
 
-  it('파일 기록 실패는 기본 로그와 실행 행에 남기고 잠금을 해제한다', async () => {
+  it('파일 기록 실패는 별도 경고로 남기고 수집과 실행 행은 정상 종료한다', async () => {
     const blocked = join(directory, 'blocked');
     await writeFile(blocked, '폴더 대신 파일');
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, blocked), ...createRunServices(dataSource, new IngestionLogService(environment, blocked)));
-    await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
-    expect(await dataSource.getRepository(IngestionRun).find()).toMatchObject([{ status: 'FAILED', failures: expect.arrayContaining([{ stage: 'LOG', reason: 'FILE_LOG_FAILED' }]) }]);
+    await expect(service.importPolicies()).resolves.toMatchObject({ status: 'COMPLETED' });
+    expect(await dataSource.getRepository(IngestionRun).find()).toMatchObject([{ status: 'SUCCESS', commitOutcome: 'COMMITTED', failures: [], result: { counts: { NEW: 3 } } }]);
     const lines = warn.mock.calls.map(([line]) => String(line));
     expect(lines.every((line) => line.startsWith('FILE_LOG_FAILED '))).toBe(true);
     expect(lines.join('')).not.toContain(environment.YOUTH_CENTER_API_KEY);
-    expect(JSON.parse(lines.at(-1)!.slice('FILE_LOG_FAILED '.length))).toMatchObject({ event: 'RUN_FINISHED', status: 'FAILED', saved: false, counts: null });
+    expect(JSON.parse(lines.at(-1)!.slice('FILE_LOG_FAILED '.length))).toMatchObject({ event: 'RUN_FINISHED', status: 'SUCCESS', saved: true, counts: { NEW: 3 } });
     await expect(lock.runWithLock(async () => true)).resolves.toEqual({ status: 'COMPLETED', value: true });
   });
 
-  it.each(['PAGE_ATTEMPT', 'SAVE_ATTEMPT', 'WORK_FINISHED', 'RUN_FINISHED'] as const)('%s에서 파일·기본 로그가 모두 실패해도 DB 잠금은 남지 않는다', async (event) => {
+  it.each(['RUN_STARTED', 'PAGE_ATTEMPT', 'SAVE_ATTEMPT', 'WORK_FINISHED', 'RUN_FINISHED'] as const)('%s에서 파일·기본 로그가 모두 실패해도 DB 잠금은 남지 않는다', async (event) => {
     const blocked = join(directory, 'blocked');
     await writeFile(blocked, '폴더 대신 파일');
     const failedLog = new IngestionLogService(environment, blocked);
@@ -233,28 +233,28 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     const starts = jest.spyOn(runner, 'startTransaction');
     const commits = jest.spyOn(runner, 'commitTransaction');
     const release = jest.spyOn(runner, 'release');
-    const committed = ['WORK_FINISHED', 'RUN_FINISHED'].includes(event);
-    await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
-    expect(attempted.at(-1)).toMatchObject({ event: 'RUN_FINISHED', saved: committed,
-      commitOutcome: committed ? 'COMMITTED' : 'NOT_COMMITTED',
-      counts: committed ? { NEW: 3, CHANGED: 0, UNCHANGED: 0 } : null,
-      missingCount: committed ? 0 : null, reviewCreatedCount: committed ? 3 : null, reviewSupersededCount: committed ? 0 : null, publicViewUpdatedCount: committed ? 0 : null,
+    await expect(service.importPolicies()).resolves.toMatchObject({ status: 'COMPLETED' });
+    expect(await dataSource.getRepository(IngestionRun).find()).toMatchObject([{ status: 'SUCCESS', commitOutcome: 'COMMITTED', failures: [] }]);
+    expect(attempted.at(-1)).toMatchObject({ event: 'RUN_FINISHED', status: 'SUCCESS', saved: true,
+      commitOutcome: 'COMMITTED',
+      counts: { NEW: 3, CHANGED: 0, UNCHANGED: 0 },
+      missingCount: 0, reviewCreatedCount: 3, reviewSupersededCount: 0, publicViewUpdatedCount: 0,
     });
-    expect(starts).toHaveBeenCalledTimes(committed ? 2 : 1);
-    expect(commits).toHaveBeenCalledTimes(committed ? 2 : 1);
+    expect(starts).toHaveBeenCalledTimes(2);
+    expect(commits).toHaveBeenCalledTimes(2);
     expect(release).toHaveBeenCalledTimes(1);
     expect(runner.isReleased).toBe(true);
     const after = await state();
-    expect(after.sources).toHaveLength(committed ? 3 : 0);
-    expect(after.reviews).toHaveLength(committed ? 3 : 0);
+    expect(after.sources).toHaveLength(3);
+    expect(after.reviews).toHaveLength(3);
     expect(after.policies).toEqual([]);
     await expect(lock.runWithLock(async () => true)).resolves.toEqual({ status: 'COMPLETED', value: true });
     writes.mockRestore();
     warn.mockRestore();
     await expect(service.importPolicies()).resolves.toMatchObject({ value: {
-      counts: { NEW: committed ? 0 : 3, UNCHANGED: committed ? 3 : 0 }, reviewCreatedCount: committed ? 0 : 3,
+      counts: { NEW: 0, UNCHANGED: 3 }, reviewCreatedCount: 0,
     } });
-    if (committed) expect((await state()).reviews).toEqual(after.reviews);
+    expect((await state()).reviews).toEqual(after.reviews);
   });
 
   it.each(['DURING_SAVE', 'BEFORE_COMMIT', 'AFTER_COMMIT'] as const)('%s 실제 연결 종료 후 확정 여부와 정리 결과를 구분하고 다음 수집을 실행한다', async (stage) => {
@@ -329,15 +329,15 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
       }
       return write(entry);
     });
-    await expect(service.importPolicies()).rejects.toBeInstanceOf(AggregateError);
+    await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
     expect((await records()).at(-1)).toMatchObject({ status: 'FAILED', saved: committed ? true : null, commitOutcome: committed ? 'COMMITTED' : 'UNKNOWN', counts: committed ? { NEW: 3, CHANGED: 0, UNCHANGED: 0 } : null,
       missingCount: committed ? 0 : null, reviewCreatedCount: committed ? 3 : null, reviewSupersededCount: committed ? 0 : null, publicViewUpdatedCount: committed ? 0 : null,
       failures: expect.arrayContaining([
         { stage: 'DATABASE', reason: 'COMMIT_OUTCOME_UNKNOWN' },
-        { stage: 'LOG', reason: 'FILE_AND_FALLBACK_FAILED' },
         ...(committed ? [] : [{ stage: 'DATABASE', reason: 'UNEXPECTED_ERROR' }]),
       ]),
     });
+    expect((await records()).at(-1)?.failures?.some(({ stage }) => stage === 'LOG')).toBe(false);
     expect(starts).toHaveBeenCalledTimes(2);
     expect(commits).toHaveBeenCalledTimes(2);
     expect(runner.isReleased).toBe(true);

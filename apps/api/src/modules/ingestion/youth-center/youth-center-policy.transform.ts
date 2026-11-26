@@ -1,3 +1,4 @@
+import { IngestionError } from '../errors/ingestion-error';
 import type { YouthCenterRawPolicy } from './youth-center-response.schema';
 
 /** 자격 조건·기간·해시를 붙이기 전의 정책 기본 정보 */
@@ -37,31 +38,17 @@ export interface YouthCenterPolicy extends YouthCenterPolicyBasicInfo {
   applicationEndDate: string | null;
 }
 
-/** 변환 실패의 정책·필드·원인을 전달 */
-export class YouthCenterPolicyTransformError extends Error {
-  /** 수집 실패 단계 */
-  readonly stage = 'TRANSFORMATION';
-
-  constructor(
-    readonly policyId: string,
-    readonly field: string,
-    readonly reason: 'INVALID_TYPE' | 'REQUIRED' | 'TOO_LONG' | 'INVALID_TIMESTAMP' | 'INVALID_INTEGER',
-  ) {
-    super(`온통청년 정책 ${policyId} 변환에 실패했습니다 (필드: ${field}, 원인: ${reason}).`);
-    this.name = 'YouthCenterPolicyTransformError';
-  }
-}
 
 /** 빈 문자열·공백·누락 -> NULL로 변경, 내용이 있는 문자열 -> 줄바꿈·공백까지 보존 */
 function readText(raw: YouthCenterRawPolicy, field: string, maxLength?: number): string | null {
   const value = raw[field];
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') {
-    throw new YouthCenterPolicyTransformError(raw.plcyNo, field, 'INVALID_TYPE');
+    throw new IngestionError('TRANSFORMATION', 'INVALID_TYPE', raw.plcyNo, field);
   }
   if (value.trim() === '') return null;
   if (maxLength !== undefined && [...value].length > maxLength) {
-    throw new YouthCenterPolicyTransformError(raw.plcyNo, field, 'TOO_LONG');
+    throw new IngestionError('TRANSFORMATION', 'TOO_LONG', raw.plcyNo, field);
   }
   return value;
 }
@@ -69,7 +56,7 @@ function readText(raw: YouthCenterRawPolicy, field: string, maxLength?: number):
 /** 필수 ID·제목의 빈 값은 거부함 */
 function readRequiredText(raw: YouthCenterRawPolicy, field: string, maxLength?: number): string {
   const value = readText(raw, field, maxLength);
-  if (value === null) throw new YouthCenterPolicyTransformError(raw.plcyNo, field, 'REQUIRED');
+  if (value === null) throw new IngestionError('TRANSFORMATION', 'REQUIRED', raw.plcyNo, field);
   return value;
 }
 
@@ -87,7 +74,7 @@ function readAge(raw: YouthCenterRawPolicy, field: string): number | null {
   const age = Number(value.trim());
   if (!/^[+-]?\d+$/.test(value.trim()) || !Number.isInteger(age)
     || age < -2_147_483_648 || age > 2_147_483_647) {
-    throw new YouthCenterPolicyTransformError(raw.plcyNo, field, 'INVALID_INTEGER');
+    throw new IngestionError('TRANSFORMATION', 'INVALID_INTEGER', raw.plcyNo, field);
   }
   return age;
 }
@@ -116,7 +103,7 @@ function readTimestamp(raw: YouthCenterRawPolicy, field: string): string | null 
     if (isValidCalendarDate(year, month, day)
       && hour <= 23 && minute <= 59 && second <= 59) return value;
   }
-  throw new YouthCenterPolicyTransformError(raw.plcyNo, field, 'INVALID_TIMESTAMP');
+  throw new IngestionError('TRANSFORMATION', 'INVALID_TIMESTAMP', raw.plcyNo, field);
 }
 
 /** 단일 날짜 구간만 추출하며 복수 기간·형식 오류·날짜 역전은 양쪽 날짜를 NULL로 둔다. */

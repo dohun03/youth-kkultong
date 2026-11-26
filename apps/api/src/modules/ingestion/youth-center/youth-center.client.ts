@@ -14,13 +14,13 @@ export interface YouthCenterPageResponse {
   retryAfter: string | null;
 }
 
-/** 구조·페이지·중복 검증을 통과한 페이지 응답과 실제 시도 횟수다. */
+/** 응답 구조, 페이지 번호, 정책 ID 중복 검증을 통과한 데이터와 실제 요청 횟수 */
 export interface YouthCenterValidatedPageResponse extends YouthCenterPageResponse {
   body: YouthCenterListResponse;
   attempts: number;
 }
 
-/** 일시적 에러: 통신 오류가 발생한 페이지와 실패 종류만 전달한다. */
+/** API 통신 실패를 페이지 번호와 NETWORK, TIMEOUT, REQUEST 종류로 구분해 전달하는 오류 */
 export class YouthCenterRequestError extends Error {
   constructor(
     readonly pageNum: number,
@@ -31,7 +31,7 @@ export class YouthCenterRequestError extends Error {
   }
 }
 
-/** 최종 실패 에러: 재시도 종료 사유와 실제 시도 횟수만 전달하고 응답 원문은 오류에 담지 않는다. */
+/** 페이지 수집을 중단한 원인과 시도 횟수, HTTP 상태를 상위 수집 처리에 전달하는 오류 */
 export class YouthCenterPageError extends Error {
   constructor(
     readonly pageNum: number,
@@ -50,15 +50,15 @@ export type YouthCenterAttemptObserver = (
   pageNum: number, attempts: number, previousFailure?: Pick<YouthCenterPageError, 'failure' | 'httpStatus'>,
 ) => Promise<void>;
 
-/** 온통청년 목록 API의 지정한 한 페이지만 호출 */
+/** 온통청년 정책 목록을 페이지별로 요청하고, 요청 간격 조절과 재시도, 응답 검증 수행 */
 @Injectable()
 export class YouthCenterClient {
-  // 마지막 페이지 수집 시간 기록
+  // 다음 페이지 요청까지 설정된 간격을 확보하기 위해 직전 페이지 처리 종료 시각 보관
   private lastPageFinishedAt?: number;
 
   constructor(@Inject(ENVIRONMENT) private readonly environment: Environment) {}
 
-  /** 현재 페이지를 재시도·검증한다. 전체 수집에서는 작업별 ID 집합을 전달한다. */
+  /** 지정한 페이지를 요청하고 일시 오류만 재시도한 뒤, 응답 구조와 전체 수집 내 정책 ID 중복 검증 */
   async fetchPageWithRetry(
     pageNum: number, seenIds = new Set<string>(), onAttempt?: YouthCenterAttemptObserver,
   ): Promise<YouthCenterValidatedPageResponse> {
@@ -72,7 +72,10 @@ export class YouthCenterClient {
       let previousFailure: Pick<YouthCenterPageError, 'failure' | 'httpStatus'> | undefined;
       for (let attempt = 1; ; attempt += 1) {
         // 재시도를 포함해 실제 요청 직전에 페이지와 시도 횟수 기록
-        await onAttempt?.(pageNum, attempt, previousFailure);
+        try { await onAttempt?.(pageNum, attempt, previousFailure); }
+        catch {
+          try { process.stderr.write('수집 진단 경고 PAGE_ATTEMPT_LOG_FAILED\n'); } catch { /* 출력 수단 소진 */ }
+        }
         // 현재 시도의 HTTP 응답 또는 통신 오류 보관
         let response: YouthCenterPageResponse | undefined;
         let requestError: YouthCenterRequestError | undefined;
@@ -86,7 +89,7 @@ export class YouthCenterClient {
 
         const body = response?.body;
 
-        // E003 에러 확인
+        // 응답의 errorCode 또는 resultCode에서 재시도 없이 중단할 e003 오류 코드 확인
         const isE003 = typeof body === 'object' && body !== null
           && (('errorCode' in body && body.errorCode === 'e003')
             || ('resultCode' in body && body.resultCode === 'e003'));
@@ -99,7 +102,7 @@ export class YouthCenterClient {
           return { ...response, body: validatedBody, attempts: attempt };
         }
 
-        // 재시도 대상과 최종 실패 원인 분류
+        // 통신 장애, 시간 초과, HTTP 429와 5xx만 재시도 대상으로 분류하고 실패 원인 결정
         const status = response?.httpStatus;
         const retryable = !isE003 && (requestError
           ? requestError.kind !== 'REQUEST'
@@ -121,7 +124,7 @@ export class YouthCenterClient {
     }
   }
 
-  /** HTTP 오류도 응답으로 반환, 통신 오류만 안전한 예외로 전달한다. */
+  /** GET 요청으로 정책 한 페이지를 가져와 HTTP 상태와 본문을 반환하고, 통신 실패는 안전한 오류로 변환 */
   async fetchPage(pageNum: number): Promise<YouthCenterPageResponse> {
     if (!Number.isSafeInteger(pageNum) || pageNum < 1) {
       throw new RangeError('온통청년 요청 페이지는 1 이상의 안전한 정수여야 합니다.');
@@ -184,7 +187,7 @@ export class YouthCenterClient {
     };
   }
 
-  /** 재시도 딜레이 로직: Retry-After의 값을 우선하고, 해석할 수 없으면 1초·2초를 적용 */
+  /** 서버가 Retry-After 헤더로 지정한 대기 시간을 계산하고, 유효한 값이 없으면 시도 횟수당 1초 적용 */
   private retryDelay(retryAfter: string | null, attempt: number): number {
     const value = retryAfter?.trim() ?? '';
     if (/^\d+$/.test(value)) {
@@ -198,7 +201,7 @@ export class YouthCenterClient {
     return attempt * 1000;
   }
 
-  /** Node.js 타이머 상한을 넘는 대기도 잘라 기다려 즉시 재요청되는 것을 막는다. */
+  /** 지정된 시간만큼 다음 요청을 미루고, 타이머 최대 시간을 넘는 대기는 여러 번으로 나눠 처리 */
   private async wait(milliseconds: number): Promise<void> {
     let remaining = Math.ceil(milliseconds);
     while (remaining > 0) {

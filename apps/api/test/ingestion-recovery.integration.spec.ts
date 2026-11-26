@@ -47,7 +47,7 @@ describe('재시작 후 수집 실행 복구', () => {
     lock = new IngestionLockService(db);
     logs = new IngestionLogService(environment);
     jest.spyOn(logs, 'write').mockResolvedValue();
-    service = new IngestionRunsService(db, repository, logs, lock);
+    service = new IngestionRunsService(repository, logs, lock);
   });
   afterEach(async () => {
     for (const child of children.splice(0)) {
@@ -108,7 +108,7 @@ describe('재시작 후 수집 실행 복구', () => {
       });
       const before = await readback(id);
       // API 재생성과 같은 별도 서비스 및 연결은 살아 있는 CLI 소유자를 중단으로 판정할 수 없음
-      const restarted = new IngestionRunsService(db, repository, logs, new IngestionLockService(db));
+      const restarted = new IngestionRunsService(repository, logs, new IngestionLockService(db));
       expect(await restarted.recover()).toMatchObject({ isRunning: true, activityWarning: null,
         currentRun: { id, trigger: 'CLI', ownerPid: owner.pid } });
       expect(await readback(id)).toEqual(before);
@@ -187,7 +187,7 @@ describe('재시작 후 수집 실행 복구', () => {
     const entry: IngestionLogEntry = { runId: '', event: 'RUN_FINISHED', stage: 'DATABASE', status: 'RUNNING',
       commitOutcome: 'UNKNOWN', saved: null, counts: null, missingCount: null, reviewCreatedCount: null,
       reviewSupersededCount: null, publicViewUpdatedCount: null, saveAttempts: 1 };
-    jest.spyOn(logs, 'write').mockImplementationOnce(async () => {
+    const verifyWaiting = async () => {
       let completed = false;
       pending = service.recover().then((value) => { completed = true; return value; });
       // 행 잠금 대기를 DB에서 확인한 다음에만 기존 종료 트랜잭션을 진행
@@ -198,11 +198,16 @@ describe('재시작 후 수집 실행 복구', () => {
         await delay(10);
       }
       expect(waiting).toBe(true); expect(completed).toBe(false);
-    });
-    await lock.runWithLock(async () => {}, {
-      onAcquired: async (runner) => { ({ id, owner } = await prepare(runner, 'COMMITTED')); },
-      finish: (cleanup, errors) => service.finish(id, owner, entry, cleanup, success ? errors : [new Error('종료 오류')]),
-    });
+    };
+    const mark = repository.markSuccess.bind(repository);
+    const fail = repository.markFailed.bind(repository);
+    jest.spyOn(repository, 'markSuccess').mockImplementationOnce(async (...args) => { await verifyWaiting(); await mark(...args); });
+    jest.spyOn(repository, 'markFailed').mockImplementationOnce(async (...args) => { await verifyWaiting(); await fail(...args); });
+    const connection = lock.createConnection();
+    await connection.connect();
+    expect(await connection.tryLock()).toBe(true);
+    ({ id, owner } = await prepare(connection.runner, 'COMMITTED'));
+    await service.finish({ ...entry, runId: id }, owner, connection, success ? [] : [new Error('종료 오류')]);
     expect(await pending).toMatchObject({ isRunning: false, lastRun: { id, status: success ? 'SUCCESS' : 'FAILED', commitOutcome: 'COMMITTED', result } });
   });
 
@@ -237,7 +242,7 @@ describe('재시작 후 수집 실행 복구', () => {
 
   it('DB 전체 조회 실패를 빈 기록이나 대기 상태 대신 503 오류로 전달한다', async () => {
     const unavailable = createDataSource({ ...environment, DATABASE_URL: url.href }).setOptions({ entities: [IngestionRun] });
-    const disconnected = new IngestionRunsService(unavailable, repository, logs, new IngestionLockService(unavailable));
+    const disconnected = new IngestionRunsService(repository, logs, new IngestionLockService(unavailable));
     const error = await disconnected.recover().catch((failure: unknown) => failure);
     expect(error).toBeInstanceOf(IngestionRunRecoveryError);
     expect((error as IngestionRunRecoveryError).getStatus()).toBe(503);

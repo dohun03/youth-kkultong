@@ -1,20 +1,7 @@
+import { IngestionError } from '../errors/ingestion-error';
 import { createHash } from 'node:crypto';
 import type { YouthCenterRawPolicy } from './youth-center-response.schema';
 
-/** 원본을 노출하지 않고 해시 계산에 실패한 정책·필드·원인을 전달 */
-export class YouthCenterPolicyHashError extends Error {
-  /** 수집 실패 단계 */
-  readonly stage = 'HASH';
-
-  constructor(
-    readonly policyId: string,
-    readonly field: string,
-    readonly reason: 'INVALID_JSON_VALUE' | 'CYCLIC_REFERENCE' | 'HASH_FAILED',
-  ) {
-    super(`온통청년 정책 ${policyId} 해시 계산에 실패했습니다 (필드: ${field}, 원인: ${reason}).`);
-    this.name = 'YouthCenterPolicyHashError';
-  }
-}
 
 /**
  * 원본 정책 데이터는 중첩된 트리 구조 형태기에 재귀 함수로 구현함.
@@ -33,16 +20,16 @@ function serializePolicyContent(
   }
   // JSON으로 표현 불가능한 값이 들어오면 해시 오염을 막기 위해 에러 발생
   if (typeof value !== 'object' || value === null) {
-    throw new YouthCenterPolicyHashError(policyId, field, 'INVALID_JSON_VALUE');
+    throw new IngestionError('HASH', 'INVALID_JSON_VALUE', policyId, field);
   }
   // 커스텀 클래스 인스턴스 차단: 일반 객체만 허용하고 Date, Map 등 특수 객체는 해시 값이 달라지므로 거부
   const prototype = Object.getPrototypeOf(value);
   if (!Array.isArray(value) && prototype !== null && Object.getPrototypeOf(prototype) !== null) {
-    throw new YouthCenterPolicyHashError(policyId, field, 'INVALID_JSON_VALUE');
+    throw new IngestionError('HASH', 'INVALID_JSON_VALUE', policyId, field);
   }
   // 이미 방문한 객체인지 Set로 검사하여 무한 루프 방지
   if (ancestors.has(value)) {
-    throw new YouthCenterPolicyHashError(policyId, field, 'CYCLIC_REFERENCE');
+    throw new IngestionError('HASH', 'CYCLIC_REFERENCE', policyId, field);
   }
 
   ancestors.add(value);
@@ -73,8 +60,8 @@ export function createYouthCenterPolicyContentHash(raw: YouthCenterRawPolicy): s
     const serialized = serializePolicyContent(content, raw.plcyNo, '$', new Set());
     return createHash('sha256').update(serialized, 'utf8').digest('hex');
   } catch (error) {
-    if (error instanceof YouthCenterPolicyHashError) throw error;
+    if (error instanceof IngestionError) throw error;
     // 예상 밖 오류도 원본 메시지 없이 안전한 오류로 전달
-    throw new YouthCenterPolicyHashError(raw.plcyNo, '$', 'HASH_FAILED');
+    throw new IngestionError('HASH', 'HASH_FAILED', raw.plcyNo, '$');
   }
 }

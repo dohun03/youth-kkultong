@@ -1,4 +1,4 @@
-import type { YouthCenterListResponse } from './youth-center-response.schema';
+import type { YouthCenterRawPolicy, YouthCenterListResponse } from './youth-center-response.schema';
 
 /** 페이지 불일치·건수 오류·중복 정책의 위치와 원인을 전달한다. */
 export class YouthCenterPageValidationError extends Error {
@@ -67,4 +67,56 @@ export function validateYouthCenterPage(
 
   // 페이지 전체가 유효할 때만 수집 작업의 ID 집합에 반영
   for (const policyId of pageIds) seenIds.add(policyId);
+}
+
+/** 전체 수집의 총 건수 변화·누락·중복을 구분해 전달한다. */
+export class YouthCenterCollectionValidationError extends Error {
+  /** 검증 실패 단계 */
+  readonly stage = 'COLLECTION_VALIDATION';
+
+  constructor(
+    readonly reason: 'TOTAL_COUNT_CHANGED' | 'TOTAL_COUNT_MISMATCH' | 'PAGE_MISSING' | 'PAGE_COUNT_MISMATCH' | 'DUPLICATE_POLICY_ID',
+    readonly details: { expected?: number; actual?: number; policyId?: string },
+    readonly pageNum?: number,
+    readonly attempts?: number,
+  ) {
+    super(`온통청년 전체 수집 검증에 실패했습니다 (${reason}).`);
+    this.name = 'YouthCenterCollectionValidationError';
+  }
+}
+
+/** 반환 직전에 전체 페이지 누락·정책 총합·ID 중복을 다시 검사한다. */
+export function validateYouthCenterCollection(
+  policies: readonly YouthCenterRawPolicy[],
+  totalCount: number,
+  totalPages: number,
+  receivedPages: ReadonlySet<number>,
+): void {
+  // 첫 페이지부터 마지막 페이지까지 누락 여부 확인
+  for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
+    if (!receivedPages.has(pageNum)) {
+      throw new YouthCenterCollectionValidationError('PAGE_MISSING', {}, pageNum);
+    }
+  }
+  if (receivedPages.size !== totalPages) {
+    throw new YouthCenterCollectionValidationError('PAGE_COUNT_MISMATCH', {
+      expected: totalPages, actual: receivedPages.size,
+    });
+  }
+
+  // 첫 응답의 총 건수와 최종 수집 건수 비교
+  if (policies.length !== totalCount) {
+    throw new YouthCenterCollectionValidationError('TOTAL_COUNT_MISMATCH', {
+      expected: totalCount, actual: policies.length,
+    });
+  }
+
+  // 최종 정책 배열 자체의 ID 중복 재검증
+  const finalIds = new Set<string>();
+  for (const policy of policies) {
+    if (finalIds.has(policy.plcyNo)) {
+      throw new YouthCenterCollectionValidationError('DUPLICATE_POLICY_ID', { policyId: policy.plcyNo });
+    }
+    finalIds.add(policy.plcyNo);
+  }
 }

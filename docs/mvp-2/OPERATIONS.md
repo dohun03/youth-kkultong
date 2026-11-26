@@ -210,11 +210,12 @@ dc=(docker compose -p youth-kkultong -f compose.yaml -f compose.local.yaml)
 
 수집 결과 파일은 API의 `/app/logs/policies-import.jsonl`, 영구 볼륨은 `youth-kkultong_ingestion_logs`다. 예정 시각 이후 새로운 `runId`와 `timestamp`의 `RUN_FINISHED`를 확인한다. 활성화 전의 수동 수집 로그를 새 예약 실행의 결과로 취급하지 않는다.
 
-| 최종 결과 | 확인과 조치 |
+| 최종 결과 또는 진단 경고 | 확인과 조치 |
 | --- | --- |
 | `SUCCESS`, `saved=true`, `COMMITTED` | 원본과 후보 저장 완료. 공개 본문은 관리자 승인 후 반영 |
 | `FAILED`, `saved=false`, `NOT_COMMITTED` | DB 반영 전 실패. `failures`의 단계·원인을 확인한 뒤 수동 재실행 판단 |
-| `FAILED`, `saved=true`, `COMMITTED` | DB 확정 후 로그나 자원 정리 실패. 저장 결과를 먼저 확인 |
+| `FILE_LOG_FAILED` 또는 진단 로그 시간 초과 | 파일 기록 경고. 같은 실행 ID의 `ingestion_runs`에서 실제 종료 상태와 반영 결과 확인 |
+| `FAILED`, `saved=true`, `COMMITTED` | DB 확정 후 자원 정리 실패. 저장 결과를 먼저 확인 |
 | `FAILED`, `saved=null`, `UNKNOWN` | DB 확정 여부를 먼저 확인한 뒤 재실행 판단 |
 | `ALREADY_RUNNING` | 다른 수집과 겹쳐 추가 실행을 건너뜀 |
 

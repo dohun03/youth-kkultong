@@ -1224,3 +1224,9 @@ Step 24의 미해결 실패는 없다. 외부 온통청년 응답은 모의 자�
 핵심 코드 읽는 순서: `ingestion.service.ts`의 importPolicies → 같은 함수의 onAcquired, beforeCommit과 finish 연결 → `ingestion-runs.service.ts`의 readEvidence와 finish → CLI 및 policy-schedule.service.ts의 실행 출처 전달.
 
 추천 커밋: `feat: CLI와 예약 수집에 공통 실행 기록 연결`.
+
+## 39. Step 24 후속 수집 리팩토링 (2026-11-24)
+
+`56d3aac` 이후 CLI와 예약 수집의 접수, 수집, 저장 및 종료를 직접 호출하도록 정리했다. 파일과 대체 로그 장애는 별도 경고이며 업무 결과는 DB 실행 기록으로 판정한다. 정책과 실행 증거는 같은 트랜잭션에서 확정하며, 종료 행 잠금 아래 원래 연결을 정리한다. 수집, 복구, 종료에서 쓰는 연결 대기 및 폐기 처리를 공유한다.
+
+실시간 온통청년 호출은 외부 HTTP 400 및 403에서 부분 저장 없이 종료했다. 별도 DB에서 보관 원문 3,860건을 실제 CLI로 저장하고 파일 로그를 차단한 동일 자료 재수집까지 확인했다. 전체 API 테스트 2,925건과 타입 검사, 빌드가 통과했으며 같은 빌드의 개발 API에서 04시 예약 등록을 확인했다. 실행 ID, DB 조회 결과와 핵심 코드 읽는 순서는 [Step 24 후속 검증 리포트](reports/step-24-refactor.md)에 기록했다.

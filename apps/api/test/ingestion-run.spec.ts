@@ -5,9 +5,10 @@ import { DataSource, QueryFailedError } from 'typeorm';
 import type { QueryRunner } from 'typeorm';
 import { parseEnvironment } from '../src/common/environment';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
-import { IngestionLogError, IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
+import { describeFailure, IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
-import { IngestionService, YouthCenterCollectionValidationError } from '../src/modules/ingestion/services/ingestion.service';
+import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
+import { YouthCenterCollectionValidationError } from '../src/modules/ingestion/youth-center/youth-center-page.validation';
 import { YouthCenterClient } from '../src/modules/ingestion/youth-center/youth-center.client';
 import { PolicyCollectionCommitError, PolicyCollectionWriteService } from '../src/modules/policies/services/collection/policy-collection-write.service';
 import { createCollectionWriter, clearPolicyTables, seedMigratedPolicies } from './helpers/policy-collection';
@@ -66,13 +67,12 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
     for (const method of ['markRunning', 'updateStage', 'markCommitUnknown', 'markNotCommitted'] as const) {
       jest.spyOn(repository, method).mockResolvedValue();
     }
-    const runs = new IngestionRunsService(source, repository, log, lock);
-    jest.spyOn(runs, 'recoverWhileLocked').mockResolvedValue();
-    jest.spyOn(runs, 'readEvidence').mockResolvedValue(null);
+    const runs = new IngestionRunsService(repository, log, lock);
+    jest.spyOn(runs, 'recoverWhileLocked').mockResolvedValue({ pid: 1, backendStart: '2026-11-23' });
     // 종료 서비스의 DB 경계는 별도 단위 및 통합 테스트에서 검증. 이 테스트는 전달 내용과 정리 순서 확인
-    jest.spyOn(runs, 'finish').mockImplementation(async (_id, _owner, entry, cleanup, errors) => {
-      await cleanup();
-      const failures = errors.flatMap((error) => service['describeFailure'](error, entry.stage));
+    jest.spyOn(runs, 'finish').mockImplementation(async (entry, _owner, connection, errors) => {
+      await connection.close(errors);
+      const failures = errors.flatMap((error) => describeFailure(error, entry.stage));
       await log.write({ ...entry, event: 'RUN_FINISHED', status: failures.length ? 'FAILED' : 'SUCCESS',
         stage: failures[0]?.stage ?? 'COMPLETE', failures });
     });
@@ -182,45 +182,23 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
     expect(runner.release).not.toHaveBeenCalled();
   });
 
-  it('요청 기록 실패로 중단돼도 잠금과 연결을 정리한다', async () => {
-    const write = jest.mocked(log.write).getMockImplementation()!;
-    jest.mocked(log.write).mockImplementation(async (entry) => {
-      if (entry.event === 'PAGE_ATTEMPT') throw new IngestionLogError();
-      await write(entry);
-    });
-    await expect(service.importPolicies()).rejects.toBeInstanceOf(IngestionLogError);
-    expect(records.at(-1)?.failures).toEqual([{ stage: 'LOG', reason: 'FILE_AND_FALLBACK_FAILED' }]);
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(runner.release).toHaveBeenCalledTimes(1);
-  });
-
-  it('저장 이후 기록 실패는 저장 완료 사실을 유지하며 정리 후 실패로 전달한다', async () => {
-    const write = jest.mocked(log.write).getMockImplementation()!;
-    jest.mocked(log.write).mockImplementation(async (entry) => {
-      if (entry.event === 'WORK_FINISHED' && entry.status === 'SUCCESS') throw new IngestionLogError();
-      await write(entry);
-    });
-    await expect(service.importPolicies()).rejects.toBeInstanceOf(IngestionLogError);
-    expect(records.at(-1)).toMatchObject({ status: 'FAILED', saved: true, counts: { NEW: 1 } });
-    expect(runner.release).toHaveBeenCalledTimes(1);
-  });
-
-  it('최종 기록이 실패해도 이미 끝난 잠금·연결 정리는 유지한다', async () => {
-    jest.mocked(log.write).mockImplementation(async (entry) => {
-      if (entry.event === 'RUN_FINISHED') {
-        expect(order).toContain('RELEASE');
-        throw new IngestionLogError();
-      }
-    });
-    await expect(service.importPolicies()).rejects.toBeInstanceOf(IngestionLogError);
-    expect(runner.release).toHaveBeenCalledTimes(1);
-  });
-
-  it('접수 뒤 시작 기록이 실패하면 API 호출을 막고 잠금을 정리한다', async () => {
-    jest.mocked(log.write).mockRejectedValue(new IngestionLogError());
-    await expect(service.importPolicies()).rejects.toMatchObject({ errors: [expect.any(IngestionLogError), expect.any(IngestionLogError)] });
-    expect(runner.connect).toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(runner.release).toHaveBeenCalled();
-  });
+  it.each(['RUN_STARTED', 'PAGE_ATTEMPT', 'SAVE_ATTEMPT', 'WORK_FINISHED', 'RUN_FINISHED'])(
+    '%s 파일 기록이 실패해도 처음부터 끝까지 수집을 한 번 수행한다', async (event) => {
+      const fs = require('node:fs/promises') as typeof import('node:fs/promises');
+      jest.spyOn(fs, 'mkdir').mockRejectedValue(new Error('기록 경로 오류'));
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      const record = jest.mocked(log.write).getMockImplementation()!;
+      const failedFile = new IngestionLogService(environment);
+      jest.mocked(log.write).mockImplementation(async (entry) => {
+        if (entry.event === event) await failedFile.write(entry);
+        await record(entry);
+      });
+      await expect(service.importPolicies()).resolves.toMatchObject({ status: 'COMPLETED' });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('FILE_LOG_FAILED'));
+      expect(records.at(-1)).toMatchObject({ status: 'SUCCESS', saved: true, failures: [] });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(writer.saveCollection).toHaveBeenCalledTimes(1);
+      expect(runner.release).toHaveBeenCalledTimes(1);
+    },
+  );
 });

@@ -39,7 +39,7 @@ describe('수집 복구의 대기 상한', () => {
     const latest = jest.spyOn(runs, 'findLatest').mockResolvedValue(record);
     const candidates = jest.spyOn(runs, 'lockForRecovery').mockResolvedValue([]);
     const mark = jest.spyOn(runs, 'markInterrupted').mockResolvedValue();
-    const service = new IngestionRunsService(source, runs, new IngestionLogService(environment), new IngestionLockService(source));
+    const service = new IngestionRunsService(runs, new IngestionLogService(environment), new IngestionLockService(source));
     return { service, connections, latest, candidates, mark, record };
   }
 

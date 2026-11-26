@@ -8,14 +8,14 @@ import { SourcePolicyRepository } from '../../repositories/source-policy.reposit
 export class MissingPoliciesReadService {
   constructor(
     @Inject(DataSource) private readonly dataSource: DataSource,
-    @Inject(SourcePolicyRepository) private readonly sources: SourcePolicyRepository,
+    @Inject(SourcePolicyRepository) private readonly sourcePolicyRepository: SourcePolicyRepository,
   ) {}
 
   /** 누락 목록을 조회하고 실제 수집 시각은 ISO 문자열 또는 NULL로 전달 */
   async findList(query: MissingPolicyQuery): Promise<MissingPolicyResponse> {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-    const { rows, total } = await this.sources.findMissingPolicies(this.dataSource.manager, query);
+    const { rows, total } = await this.sourcePolicyRepository.findMissingPolicies(this.dataSource.manager, query);
     return {
       items: rows.map((row) => ({ ...row, lastCollectedAt: row.lastCollectedAt?.toISOString() ?? null })),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },

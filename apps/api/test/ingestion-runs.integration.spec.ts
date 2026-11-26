@@ -1,3 +1,4 @@
+import { IngestionError } from '../src/modules/ingestion/errors/ingestion-error';
 import { randomUUID } from 'node:crypto';
 import type { DataSource } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
@@ -6,8 +7,8 @@ import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/179
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
 import { IngestionRunRepository } from '../src/modules/ingestion/repositories/ingestion-run.repository';
 import { IngestionRunsService } from '../src/modules/ingestion/services/ingestion-runs.service';
-import { IngestionLockService, IngestionLockError } from '../src/modules/ingestion/services/ingestion-lock.service';
-import { IngestionLogService, IngestionLogError } from '../src/modules/ingestion/services/ingestion-log.service';
+import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
+import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
 
 /** 실제 실행 행 잠금과 확정 결과 보존 및 종료 경쟁 검증 */
@@ -41,7 +42,7 @@ describe('수집 실행 종료', () => {
     await db.query('TRUNCATE ingestion_runs');
     log = new IngestionLogService(environment);
     write = jest.spyOn(log, 'write').mockResolvedValue();
-    service = new IngestionRunsService(db, repository, log, new IngestionLockService(db));
+    service = new IngestionRunsService(repository, log, new IngestionLockService(db));
   });
   afterEach(() => jest.restoreAllMocks());
   afterAll(async () => {
@@ -56,55 +57,52 @@ describe('수집 실행 종료', () => {
   async function execute(committed = true, errors: unknown[] = []) {
     let id = '';
     let owner!: { pid: number; backendStart: string };
-    const outcome = await new IngestionLockService(db).runWithLock(async () => true, {
-      onAcquired: async (runner, session) => {
-        owner = session;
-        const run = await repository.createAccepted(runner.manager, { trigger: 'CLI', requestId: null, requestedBy: null, owner });
-        id = run.id;
-        await repository.markRunning(runner.manager, id, owner);
-        if (committed) {
-          await repository.markCommitUnknown(runner.manager, id, owner);
-          await runner.startTransaction();
-          await repository.saveCommittedResult(runner.manager, id, owner, result, new Date());
-          await runner.commitTransaction();
-        }
-      },
-      finish: (cleanup, cleanupErrors) => service.finish(id, owner, entry, cleanup, [...errors, ...cleanupErrors]),
-    }).catch((error: unknown) => error);
+    const lock = new IngestionLockService(db);
+    const connection = lock.createConnection();
+    await connection.connect();
+    expect(await connection.tryLock()).toBe(true);
+    const { runner } = connection;
+    owner = await lock.getOwner(runner);
+    const run = await repository.createAccepted(runner.manager, { trigger: 'CLI', requestId: null, requestedBy: null, owner });
+    id = run.id;
+    await repository.markRunning(runner.manager, id, owner);
+    if (committed) {
+      await repository.markCommitUnknown(runner.manager, id, owner);
+      await runner.startTransaction();
+      await repository.saveCommittedResult(runner.manager, id, owner, result, new Date());
+      await runner.commitTransaction();
+    }
+    const outcome = await service.finish({ ...entry, runId: id }, owner, connection, errors).catch((error: unknown) => error);
     return { id, owner, outcome, run: await repository.findById(db.manager, id) };
   }
 
   it('메모리의 UNKNOWN 대신 실제 확정 증거로 성공과 로그를 저장한다', async () => {
     const { run, id } = await execute();
     expect(run).toMatchObject({ status: 'SUCCESS', commitOutcome: 'COMMITTED', result, failures: [] });
-    expect(write).toHaveBeenCalledWith(expect.objectContaining({ runId: id, saved: true, counts: { NEW: 2, CHANGED: 0, UNCHANGED: 0 } }), expect.anything());
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ runId: id, saved: true, counts: { NEW: 2, CHANGED: 0, UNCHANGED: 0 } }));
   });
   it('정리 실패에도 확정 결과를 보존하고 안전한 원인을 저장한다', async () => {
-    const { run } = await execute(true, [new IngestionLockError('LOCK_RELEASE', 'UNLOCK_FAILED')]);
+    const { run } = await execute(true, [new IngestionError('LOCK_RELEASE', 'UNLOCK_FAILED')]);
     expect(run).toMatchObject({ status: 'FAILED', commitOutcome: 'COMMITTED', result,
       failures: [{ stage: 'LOCK_RELEASE', reason: 'UNLOCK_FAILED' }] });
   });
-  it('로그 실패는 FAILED로 기록하고 반영 증거를 유지한다', async () => {
-    write.mockRejectedValueOnce(new IngestionLogError());
-    const { run, outcome } = await execute();
-    expect(outcome).toBeInstanceOf(AggregateError);
-    expect(run).toMatchObject({ status: 'FAILED', commitOutcome: 'COMMITTED', result,
-      failures: [{ stage: 'LOG', reason: 'FILE_AND_FALLBACK_FAILED' }] });
-  });
-  it('파일 시간 초과 뒤 대체 기록 성공도 시간 초과 원인을 보존한다', async () => {
-    write.mockImplementationOnce(async (_entry, options) => { options!.onFailure('OPERATION_TIMEOUT'); });
-    const { run } = await execute();
-    expect(run).toMatchObject({ status: 'FAILED', result, failures: [{ stage: 'LOG', reason: 'OPERATION_TIMEOUT' }] });
+  it('종료 로그를 쓸 때 이미 다른 연결에서 SUCCESS와 집계를 읽을 수 있다', async () => {
+    write.mockImplementationOnce(async ({ runId }) => {
+      expect(await repository.findById(db.manager, runId)).toMatchObject({ status: 'SUCCESS', result, failures: [] });
+    });
+    const { outcome } = await execute();
+    expect(outcome).toBeUndefined();
+    expect(write).toHaveBeenCalledTimes(1);
   });
   it('증거 없는 실행을 성공으로 바꾸지 않는다', async () => {
     const { run } = await execute(false);
     expect(run).toMatchObject({ status: 'FAILED', commitOutcome: 'NOT_COMMITTED', result: null });
   });
-  it('종료 기록 실패 뒤에도 수집 잠금을 반환하고 대체 로그를 남긴다', async () => {
+  it('종료 기록 실패 뒤에도 수집 잠금을 반환하고 종료 기록 실패를 로그에 남긴다', async () => {
     jest.spyOn(repository, 'markSuccess').mockRejectedValueOnce(new Error('private SQL'));
     const { run } = await execute();
     expect(run).toMatchObject({ status: 'RUNNING', commitOutcome: 'COMMITTED', result });
-    expect(write).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'FAILED', stage: 'RUN_STATE' }), expect.objectContaining({ fallbackOnly: true }));
+    expect(write).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'FAILED', stage: 'RUN_STATE', saved: true }), 'warning');
     expect(JSON.stringify(write.mock.calls)).not.toContain('private SQL');
     await expect(new IngestionLockService(db).runWithLock(async () => true)).resolves.toMatchObject({ status: 'COMPLETED' });
   });
@@ -112,20 +110,22 @@ describe('수집 실행 종료', () => {
     let next!: Promise<unknown>;
     let previous: IngestionRun | null = null;
     let accepted: IngestionRun | undefined;
-    write.mockImplementationOnce(async (record) => {
+    const mark = repository.markSuccess.bind(repository);
+    jest.spyOn(repository, 'markSuccess').mockImplementationOnce(async (...args) => {
       let observed = false;
       const lock = new IngestionLockService(db);
       next = lock.runWithLock(async (runner) => {
         const owner = await lock.getOwner(runner);
         await runner.startTransaction();
         previous = await runner.manager.getRepository(IngestionRun).createQueryBuilder('run')
-          .where('run.id = :id', { id: record.runId }).setLock('pessimistic_write').getOne();
+          .where('run.id = :id', { id: args[1] }).setLock('pessimistic_write').getOne();
         observed = true;
         accepted = await repository.createAccepted(runner.manager, { trigger: 'CRON', requestId: null, requestedBy: null, owner });
         await runner.commitTransaction();
       });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(observed).toBe(false);
+      await mark(...args);
     });
     const { id } = await execute();
     await next;
@@ -136,7 +136,7 @@ describe('수집 실행 종료', () => {
   it('이미 종료한 실행은 지연된 종료 호출로 덮어쓰지 않는다', async () => {
     const { id, owner, run } = await execute();
     const cleanup = jest.fn(async () => {});
-    await expect(service.finish(id, owner, entry, cleanup, [new Error('late')])).rejects.toBeInstanceOf(AggregateError);
+    await expect(service.finish({ ...entry, runId: id }, owner, { close: cleanup }, [new Error('late')])).rejects.toBeInstanceOf(IngestionError);
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect(await repository.findById(db.manager, id)).toEqual(run);
   });
@@ -147,7 +147,7 @@ describe('수집 실행 종료', () => {
       return lock(...args);
     });
     const { run, outcome } = await execute();
-    expect(outcome).toBeInstanceOf(AggregateError);
+    expect(outcome).toBeInstanceOf(IngestionError);
     expect(run).toMatchObject({ status: 'RUNNING', result });
     await expect(new IngestionLockService(db).runWithLock(async () => true)).resolves.toMatchObject({ status: 'COMPLETED' });
   });
@@ -165,7 +165,7 @@ describe('수집 실행 종료', () => {
       });
     });
     const { run, outcome, id } = await execute();
-    expect(outcome).toBeInstanceOf(AggregateError);
+    expect(outcome).toBeInstanceOf(IngestionError);
     expect(run).toMatchObject({ status: 'SUCCESS', result, commitOutcome: 'COMMITTED' });
     await new Promise((resolve) => setTimeout(resolve, 1100));
     expect(await repository.findById(db.manager, id)).toEqual(run);

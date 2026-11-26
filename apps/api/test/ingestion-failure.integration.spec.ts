@@ -1,3 +1,4 @@
+import { IngestionError } from '../src/modules/ingestion/errors/ingestion-error';
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
 import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
 import { createRunServices } from './helpers/policy-collection';
@@ -156,7 +157,7 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
     else {
       const hash = hashing.createYouthCenterPolicyContentHash;
       jest.spyOn(hashing, 'createYouthCenterPolicyContentHash').mockImplementation((policy) => {
-        if (policy.plcyNo === 'policy-2') throw new hashing.YouthCenterPolicyHashError(policy.plcyNo, '$', 'HASH_FAILED');
+        if (policy.plcyNo === 'policy-2') throw new IngestionError('HASH', 'HASH_FAILED', policy.plcyNo, '$');
         return hash(policy);
       });
     }
@@ -226,8 +227,8 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
     });
     await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
     expect(save).toHaveBeenCalledTimes(1);
-    expect(runners).toHaveLength(3);
-    // 원래 저장 연결 외의 두 연결은 반영 증거 조회와 종료 기록에만 사용
+    expect(runners).toHaveLength(2);
+    // 종료 연결에서 실행 증거까지 읽고 정책 쓰기를 재실행하지 않는지 확인
     for (const runner of runners.slice(1)) {
       expect(runner.isReleased).toBe(true);
       expect(statements.get(runner)!.some((sql) => sql.includes('source_policies'))).toBe(false);

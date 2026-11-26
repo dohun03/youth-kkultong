@@ -1,337 +1,196 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { IngestionRunTrigger } from '@youth-kkultong/shared';
 import { randomUUID } from 'node:crypto';
-import { QueryFailedError } from 'typeorm';
-import { PolicyCollectionCommitError, PolicyCollectionWriteService } from '../../policies/services/collection/policy-collection-write.service';
+import type { QueryRunner } from 'typeorm';
+import { isRetryableCollectionConflict, PolicyCollectionCommitError, PolicyCollectionWriteService } from '../../policies/services/collection/policy-collection-write.service';
 import type { PolicyCollectionSaveResult } from '../../policies/services/collection/policy-collection-write.service';
-import type { PolicyWriteInput } from '../../policies/types/policy-write.types';
-import { IngestionLockError, IngestionLockService } from './ingestion-lock.service';
-import type { IngestionLockResult } from './ingestion-lock.service';
-import { IngestionRunsService, IngestionRunFinishError, IngestionRunRecoveryError } from './ingestion-runs.service';
+import { IngestionError } from '../errors/ingestion-error';
 import { IngestionRunRepository } from '../repositories/ingestion-run.repository';
 import type { IngestionRunOwner } from '../repositories/ingestion-run.repository';
-import type { IngestionRunTrigger } from '@youth-kkultong/shared';
-import { IngestionLogError, IngestionLogService } from './ingestion-log.service';
-import type { IngestionFailure, IngestionLogEntry, IngestionStage } from './ingestion-log.service';
-import { YouthCenterClient, YouthCenterPageError, YouthCenterRequestError } from '../youth-center/youth-center.client';
+import { YouthCenterClient } from '../youth-center/youth-center.client';
 import type { YouthCenterAttemptObserver } from '../youth-center/youth-center.client';
-import { YouthCenterResponseValidationError } from '../youth-center/youth-center-response.schema';
-import { YouthCenterPageValidationError } from '../youth-center/youth-center-page.validation';
-import { transformYouthCenterPolicy, YouthCenterPolicyTransformError } from '../youth-center/youth-center-policy.transform';
-import { createYouthCenterPolicyContentHash, YouthCenterPolicyHashError } from '../youth-center/youth-center-policy.hash';
+import { validateYouthCenterCollection, YouthCenterCollectionValidationError } from '../youth-center/youth-center-page.validation';
+import { transformYouthCenterPolicy } from '../youth-center/youth-center-policy.transform';
+import { createYouthCenterPolicyContentHash } from '../youth-center/youth-center-policy.hash';
 import type { YouthCenterRawPolicy } from '../youth-center/youth-center-response.schema';
+import { IngestionLockService, throwCollectedErrors } from './ingestion-lock.service';
+import type { IngestionLockResult } from './ingestion-lock.service';
+import { describeFailure, IngestionLogService, logResult } from './ingestion-log.service';
+import type { IngestionLogEntry } from './ingestion-log.service';
+import { IngestionRunsService } from './ingestion-runs.service';
 
-/** 전체 수집의 총 건수 변화·누락·중복을 구분해 전달한다. */
-export class YouthCenterCollectionValidationError extends Error {
-  /** 검증 실패 단계 */
-  readonly stage = 'COLLECTION_VALIDATION';
-
-  constructor(
-    readonly reason: 'TOTAL_COUNT_CHANGED' | 'TOTAL_COUNT_MISMATCH' | 'PAGE_MISSING' | 'PAGE_COUNT_MISMATCH' | 'DUPLICATE_POLICY_ID',
-    readonly details: { expected?: number; actual?: number; policyId?: string },
-    readonly pageNum?: number,
-    readonly attempts?: number,
-  ) {
-    super(`온통청년 전체 수집 검증에 실패했습니다 (${reason}).`);
-    this.name = 'YouthCenterCollectionValidationError';
-  }
-}
-
-/** 반환 직전에 전체 페이지 누락·정책 총합·ID 중복을 다시 검사한다. */
-export function validateYouthCenterCollection(
-  policies: readonly YouthCenterRawPolicy[],
-  totalCount: number,
-  totalPages: number,
-  receivedPages: ReadonlySet<number>,
-): void {
-  // 첫 페이지부터 마지막 페이지까지 누락 여부 확인
-  for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
-    if (!receivedPages.has(pageNum)) {
-      throw new YouthCenterCollectionValidationError('PAGE_MISSING', {}, pageNum);
-    }
-  }
-  if (receivedPages.size !== totalPages) {
-    throw new YouthCenterCollectionValidationError('PAGE_COUNT_MISMATCH', {
-      expected: totalPages, actual: receivedPages.size,
-    });
-  }
-
-  // 첫 응답의 총 건수와 최종 수집 건수 비교
-  if (policies.length !== totalCount) {
-    throw new YouthCenterCollectionValidationError('TOTAL_COUNT_MISMATCH', {
-      expected: totalCount, actual: policies.length,
-    });
-  }
-
-  // 최종 정책 배열 자체의 ID 중복 재검증
-  const finalIds = new Set<string>();
-  for (const policy of policies) {
-    if (finalIds.has(policy.plcyNo)) {
-      throw new YouthCenterCollectionValidationError('DUPLICATE_POLICY_ID', { policyId: policy.plcyNo });
-    }
-    finalIds.add(policy.plcyNo);
-  }
-}
-
-/** 수집·검증·변환·저장을 실행하고 결과 기록과 잠금 정리를 연결 */
+/** 수집의 잠금 획득부터 저장과 종료 기록까지 진행 */
 @Injectable()
 export class IngestionService {
   constructor(
     @Inject(YouthCenterClient) private readonly youthCenterClient: YouthCenterClient,
     @Inject(IngestionLockService) private readonly lockService: IngestionLockService,
-    @Inject(PolicyCollectionWriteService) private readonly writeService: PolicyCollectionWriteService,
+    @Inject(PolicyCollectionWriteService) private readonly collectionWriteService: PolicyCollectionWriteService,
     @Inject(IngestionLogService) private readonly logService: IngestionLogService,
-    @Inject(IngestionRunsService) private readonly runs: IngestionRunsService,
-    @Inject(IngestionRunRepository) private readonly records: IngestionRunRepository,
+    @Inject(IngestionRunsService) private readonly runsService: IngestionRunsService,
+    @Inject(IngestionRunRepository) private readonly runRepository: IngestionRunRepository,
   ) {}
 
-  /** 자동 수집과 CLI가 공유하는 잠금 획득부터 수집 결과 기록까지 실행 */
+  /**
+   * 명령줄과 예약 작업이 공유하는 수집 진입점
+   * 중복 실행 확인 → 이전 미완료 실행 복구와 이번 실행 접수 → 전체 수집과 DB 저장 → 종료 기록과 자원 정리 순서로 동작
+   */
   async importPolicies(trigger: Extract<IngestionRunTrigger, 'CLI' | 'CRON'> = 'CLI'): Promise<IngestionLockResult<PolicyCollectionSaveResult>> {
-    // 상태, 에러, 결과를 담을 변수 선언
-    const state: IngestionLogEntry = {
-      runId: randomUUID(),
-      event: 'RUN_STARTED',
-      stage: 'LOCK',
-      status: 'RUNNING',
-      counts: { NEW: 0, CHANGED: 0, UNCHANGED: 0 },
-      saveAttempts: 0,
-      saved: false,
-      missingCount: 0, reviewCreatedCount: 0, reviewSupersededCount: 0, publicViewUpdatedCount: 0,
-      commitOutcome: 'NOT_COMMITTED',
-    };
+    // 잠금 유지와 실행 기록과 본 저장을 함께 다룰 전용 DB 연결 생성
+    const connection = this.lockService.createConnection();
+    const { runner } = connection;
     const errors: unknown[] = [];
-    let owner: IngestionRunOwner | undefined;
-    let accepted = false;
-    let finished = false;
-    let result: IngestionLockResult<PolicyCollectionSaveResult> = { status: 'ALREADY_RUNNING' };
-
-    /** 실행 중 파일 로그의 대기 상한을 적용하고 대체 기록 성공에도 오류 원인 전달 */
-    const writeLog = async (entry: IngestionLogEntry): Promise<void> => {
-      let failure: IngestionLogError | undefined;
-      await this.logService.write(entry, {
-        onFailure: (reason) => { failure = new IngestionLogError(reason); }
-      });
-      if (failure) throw failure;
+    // 단계별 결과를 추적하는 진행 상태
+    const progress: IngestionLogEntry = {
+      runId: randomUUID(), event: 'RUN_STARTED', stage: 'LOCK', status: 'RUNNING', saveAttempts: 0,
+      counts: { NEW: 0, CHANGED: 0, UNCHANGED: 0 }, missingCount: 0, reviewCreatedCount: 0,
+      reviewSupersededCount: 0, publicViewUpdatedCount: 0, commitOutcome: 'NOT_COMMITTED', saved: false,
     };
+    // 실행 행이 정상 접수된 뒤에만 할당되며, 실패나 종료 정리를 어디까지 해야 하는지 구분하는 기준
+    let acceptedOwner: IngestionRunOwner | undefined;
 
-    /** 실행 기록 오류를 원본 DB 메시지와 분리해 안전한 단계와 코드로 전달 */
-    const record = async <T>(operation: () => Promise<T>): Promise<T> => {
-      try {
-        return await operation();
-      } catch (error) {
-        // 정책 저장 내부의 기존 충돌 재시도가 SQLSTATE를 그대로 판단할 수 있게 전달
-        if (error instanceof QueryFailedError && ['40P01', '40001'].includes(error.driverError.code)) throw error;
-        throw new IngestionRunFinishError(error instanceof IngestionLockError && error.reason === 'OPERATION_TIMEOUT'
-          ? 'OPERATION_TIMEOUT' : 'RECORD_WRITE_FAILED');
-      }
-    };
-
-    // 작업 시작
     try {
-      // 수집 락 획득 후 작업 실행
-      result = await this.lockService.runWithLock(async (runner) => {
-        try {
-          state.stage = 'API';
-          // DB(ingestion_runs)에 이번 실행 단계를 "API"로 기록
-          await record(() =>
-            this.records.updateStage(runner.manager, state.runId, owner!, 'API')
-          );
-          // 정책 수집
-          const raw = await this.collectPolicies(async (pageNum, attempts, previousFailure) => {
-            state.pageNum = pageNum;
-            state.attempts = attempts;
-            await writeLog({
-              ...state, event: 'PAGE_ATTEMPT', failures: previousFailure ? [{
-                stage: 'API', reason: previousFailure.failure, httpStatus: previousFailure.httpStatus, pageNum, attempts: attempts - 1,
-              }] : [],
-            });
-          });
-          // DB(ingestion_runs)에 이번 실행 단계를 "TRANSFORMATION"로 기록
-          await record(() =>
-            this.records.updateStage(runner.manager, state.runId, owner!, 'TRANSFORMATION')
-          );
-          // 검증된 원본만 변환 후 해시 계산과 함께 policies 배열에 저장
-          const policies: PolicyWriteInput[] = [];
-          for (const policy of raw) {
-            state.stage = 'TRANSFORMATION';
-            const transformed = transformYouthCenterPolicy(policy);
-            state.stage = 'HASH';
-            policies.push({ ...transformed, contentHash: createYouthCenterPolicyContentHash(policy) });
-          }
-          // 전체 검증과 변환이 끝난 시각을 모든 원본의 실제 수집 시각으로 사용
-          const [{ collectedAt }]: { collectedAt: Date }[] = await runner.query('SELECT clock_timestamp() AS "collectedAt"');
-          state.stage = 'DATABASE';
-          // 저장 직전 DB(ingestion_runs)에 커밋 결과를 UNKNOWN으로 기록
-          await record(() =>
-            this.records.markCommitUnknown(runner.manager, state.runId, owner!)
-          );
-          state.commitOutcome = 'UNKNOWN';
-          state.saved = null;
-          // DB에 수집한 정책들을 저장 및 기록
-          const saved = await this.writeService.saveCollection(
-            runner,
-            'youthcenter',
-            policies,
-            collectedAt,
-            async (attempts, previousError) => {
-              state.saveAttempts = attempts;
-              // 로그 기록
-              await writeLog({
-                ...state, event: 'SAVE_ATTEMPT', failures: previousError ? this.describeFailure(previousError, 'DATABASE') : [],
-              });
-              // DB(ingestion_runs)에 커밋 상태를 "COMMITTED", 결과, 수집 시각 등을 갱신
-            }, (manager, saved) => record(() =>
-              this.records.saveCommittedResult(manager, state.runId, owner!, saved, collectedAt)
-            )
-          );
-          // DB가 확정한 건수만 기록하고 수집 반영과 공개 승인을 구분
-          const { NEW, CHANGED, UNCHANGED, MISSING } = saved.counts;
-          state.counts = { NEW, CHANGED, UNCHANGED };
-          state.missingCount = MISSING;
-          state.reviewCreatedCount = saved.reviewCreatedCount;
-          state.reviewSupersededCount = saved.reviewSupersededCount;
-          state.publicViewUpdatedCount = saved.publicViewUpdatedCount;
-          state.saved = true;
-          state.commitOutcome = 'COMMITTED';
-          // 저장 결과를 기록
-          await writeLog({ ...state, event: 'WORK_FINISHED', status: 'SUCCESS' });
-          return saved;
-        } catch (error) {
-          // COMMIT 응답 유실은 실제 반영 건수를 알 수 없으므로 저장 상태와 건수를 NULL로 기록
-          if (this.hasUnknownCommit(error)) {
-            state.saved = null;
-            state.commitOutcome = 'UNKNOWN';
-            state.counts = null;
-            state.missingCount = null;
-            state.reviewCreatedCount = null;
-            state.reviewSupersededCount = null;
-            state.publicViewUpdatedCount = null;
-          }
-          // 일반 오류는 정상 롤백이 확인된 경우에만 미반영으로 변경
-          if (!this.hasUnknownCommit(error) && state.stage === 'DATABASE' && state.commitOutcome === 'UNKNOWN' && !runner.isTransactionActive && !runner.isReleased) {
-            try {
-              await record(() => this.records.markNotCommitted(runner.manager, state.runId, owner!));
-              state.commitOutcome = 'NOT_COMMITTED';
-              state.saved = false;
-            } catch (recordError) { errors.push(recordError); }
-          }
-          try {
-            await writeLog({ ...state, event: 'WORK_FINISHED', status: 'FAILED', failures: this.describeFailure(error, state.stage) });
-          } catch (logError) {
-            throw new AggregateError([error, logError], '정책 수집과 실패 기록에 모두 실패했습니다.');
-          }
-          throw error;
-        }
-      }, {
-        shouldDiscard: (error) => this.hasUnknownCommit(error),
-        onAcquired: async (runner, session) => {
-          owner = session;
-          state.stage = 'RUN_STATE';
-          await this.runs.recoverWhileLocked(runner);
-          const run = await record(() => this.records.createAccepted(runner.manager, {
-            trigger, requestId: null, requestedBy: null, owner: session,
-          }));
-          state.runId = run.id;
-          accepted = true;
-          await writeLog(state);
-          await record(() => this.records.markRunning(runner.manager, state.runId, session));
-        },
-        finish: async (cleanup, lockErrors) => {
-          if (!accepted || !owner) { await cleanup(); return; }
-          // 잠금 서비스가 불량 연결을 먼저 폐기한 뒤 새 연결에서 COMMIT 증거 조회
-          if (state.commitOutcome === 'UNKNOWN') {
-            try {
-              const observed = await this.runs.readEvidence(state.runId);
-              if (observed?.commitOutcome === 'COMMITTED' && observed.result) {
-                const saved = observed.result;
-                state.commitOutcome = 'COMMITTED'; state.saved = true;
-                state.counts = { NEW: saved.counts.NEW, CHANGED: saved.counts.CHANGED, UNCHANGED: saved.counts.UNCHANGED };
-                state.missingCount = saved.counts.MISSING;
-                state.reviewCreatedCount = saved.reviewCreatedCount;
-                state.reviewSupersededCount = saved.reviewSupersededCount;
-                state.publicViewUpdatedCount = saved.publicViewUpdatedCount;
-              }
-            } catch (readError) { errors.push(readError); }
-          }
-          finished = true;
-          await this.runs.finish(state.runId, owner, {
-            ...state, failures: errors.flatMap((error) => this.describeFailure(error, state.stage)),
-          }, cleanup, lockErrors, (error) => this.describeFailure(error, state.stage));
-        },
-      });
+      // DB 연결을 열고, 수집이 이미 돌고 있으면 즉시 중단 및 반환
+      await connection.connect();
+      if (!await connection.tryLock()) return { status: 'ALREADY_RUNNING' };
+
+      // 이전 실행의 미완료 건을 먼저 정리
+      progress.stage = 'RUN_STATE';
+      const owner = await this.runsService.recoverWhileLocked(runner);
+      // 이후 이번 실행을 ACCEPTED 상태로 DB에 등록
+      const run = await recordRunWrite(
+        this.runRepository.createAccepted(runner.manager, { trigger, owner, requestId: null, requestedBy: null, })
+      );
+
+      // 여기부터는 실행이 공식 접수된 상태이므로 이후 실패 시 종료 기록과 정리가 필요함
+      acceptedOwner = owner;
+      progress.runId = run.id;
+      await this.logService.write(progress);
+
+      // 수집 본 작업 시작 직전에 실행 상태를 RUNNING으로 전환
+      await recordRunWrite(this.runRepository.markRunning(runner.manager, run.id, owner));
+
+      // [외부 API 수집 -> 변환 -> DB 저장] 한 번에 수행
+      const result = await this.collectAndSave(runner, owner, progress);
+
+      // 저장 확정을 진행 상태(progress)에 반영
+      Object.assign(progress, logResult('COMMITTED', result));
+      // 해당 상태를 로그에 기록
+      await this.logService.write({ ...progress, event: 'WORK_FINISHED', status: 'SUCCESS' });
+
+      // 완료 결과 반환
+      return { status: 'COMPLETED', value: result };
+
     } catch (error) {
       errors.push(error);
-    } finally {
-      // runWithLock의 잠금·연결을 정리한 뒤 최종 기록
-      const failures = errors.flatMap((error) => this.describeFailure(error, state.stage));
-      try {
-        if (!finished) await writeLog({
-          ...state, event: 'RUN_FINISHED', failures,
-          stage: failures[0]?.stage ?? (result.status === 'COMPLETED' ? 'COMPLETE' : 'LOCK'),
-          status: errors.length > 0 ? 'FAILED' : result.status === 'COMPLETED' ? 'SUCCESS' : 'ALREADY_RUNNING',
-        });
-      } catch (logError) {
-        errors.push(logError);
+
+      // DB에 이미 수집이 접수 된 상태에서 에러가 발생한 경우
+      if (acceptedOwner) {
+        // DB에 실제 반영 여부가 불확실한 경우 연결을 폐기. 후속 확인으로 넘김
+        if (hasUnknownCommit(error)) {
+          await connection.discard(errors);
+        // 미커밋 상태로 트랜잭션이 끝난 경우 DB에 기록함
+        } else if (progress.commitOutcome === 'UNKNOWN' && !runner.isTransactionActive && !runner.isReleased) {
+          try {
+            await recordRunWrite(this.runRepository.markNotCommitted(runner.manager, progress.runId, acceptedOwner));
+            Object.assign(progress, logResult('NOT_COMMITTED', null));
+          } catch (recordError) { errors.push(recordError); }
+        }
+        // 접수된 실행이 실패로 끝났음을 로그에 남김
+        await this.logService.write({ ...progress, event: 'WORK_FINISHED', status: 'FAILED', failures: describeFailure(error, progress.stage) });
       }
+
+      throw error;
+    } finally {
+      // 저장 단계에서 끝내지 못한 트랜잭션이 남아 있으면 롤백하고, 불량 연결은 폐기
+      await connection.endTransaction(errors);
+
+      // 접수된 실행이 있으면, 실행 행의 상태를 마무리하고 수집 잠금을 해제
+      if (acceptedOwner) {
+        try { await this.runsService.finish(progress, acceptedOwner, connection, errors); }
+        catch (error) { errors.push(error); }
+      }
+
+      // 실행 접수 전 실패한 경로도 연결을 정리. finish()에서 이미 닫았다면 같은 정리 결과를 기다림
+      await connection.close(errors);
+
+      if (!acceptedOwner) {
+        // 실행 접수 전에 막혔거나 실패한 경우(중복 실행 또는 초기 단계 오류) 종료 로그만 기록
+        const failures = errors.flatMap((error) => describeFailure(error, progress.stage));
+        await this.logService.write({ ...progress, event: 'RUN_FINISHED', failures,
+          status: errors.length ? 'FAILED' : 'ALREADY_RUNNING', stage: failures[0]?.stage ?? 'LOCK' });
+      }
+      // 모아 둔 오류가 있으면 호출부로 전달
+      throwCollectedErrors(errors);
     }
-    // 작업 오류와 로그 오류가 함께 발생해도 어느 한쪽을 덮어쓰지 않음
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, '수집 실행 또는 최종 결과 기록에 실패했습니다.');
-    return result;
   }
 
-  /** 취소 오류와 함께 전달된 COMMIT 결과 불명도 찾아 기록 상태를 구분 */
-  private hasUnknownCommit(error: unknown): boolean {
-    return error instanceof PolicyCollectionCommitError
-      || (error instanceof AggregateError && error.errors.some((item: unknown) => this.hasUnknownCommit(item)));
+  /** 전체 페이지 수집과 검증과 변환을 마친 뒤 정책과 실행 결과를 함께 저장 */
+  private async collectAndSave(runner: QueryRunner, owner: IngestionRunOwner, progress: IngestionLogEntry): Promise<PolicyCollectionSaveResult> {
+    const { manager } = runner;
+    const { runId } = progress;
+
+    // 1단계: 외부 API에서 전체 페이지 수집과 검증 수행
+    progress.stage = 'API';
+    await recordRunWrite(this.runRepository.updateStage(manager, runId, owner, 'API'));
+    // 모든 페이지 검증을 통과한 원본 목록만 받으며, 중간에 실패하면 저장 단계로 넘어가지 않음
+    const raw = await this.collectPolicies(progress);
+
+    // 2단계: 수집한 원본 정책을 내부 저장 형태로 변환하고 변경 감지용 해시 생성
+    progress.stage = 'TRANSFORMATION';
+    await recordRunWrite(this.runRepository.updateStage(manager, runId, owner, 'TRANSFORMATION'));
+    const policies = raw.map((policy) => ({
+      ...transformYouthCenterPolicy(policy), contentHash: createYouthCenterPolicyContentHash(policy),
+    }));
+
+    // 3단계: DB 저장 및 실행 결과 확정 기록
+    progress.stage = 'DATABASE';
+    // 트랜잭션 내 여러 작업이 같은 수집 기준 시각을 쓰도록 DB 현재 시각을 먼저 조회
+    const [{ collectedAt }] = await runner.query('SELECT clock_timestamp() AS "collectedAt"');
+    // 실제 커밋 결과가 돌아오기 전까지는 반영 여부를 UNKNOWN으로 표시
+    await recordRunWrite(this.runRepository.markCommitUnknown(manager, runId, owner));
+    Object.assign(progress, logResult('UNKNOWN', null));
+
+    return this.collectionWriteService.saveCollection(runner, 'youthcenter', policies, collectedAt,
+      // 저장 재시도 횟수와 직전 실패 원인을 로그로 남기는 콜백
+      async (attempts, previous) => {
+        progress.saveAttempts = attempts;
+        await this.logService.write({ ...progress, event: 'SAVE_ATTEMPT',
+          failures: previous ? describeFailure(previous, 'DATABASE') : [] });
+      },
+      // 정책 저장과 같은 트랜잭션 안에서 수집 건수와 완료 시각을 함께 기록해 원자성 유지
+      (transaction, result) => recordRunWrite(this.runRepository.saveCommittedResult(transaction, runId, owner, result, collectedAt)),
+    );
   }
 
-  /** 오류 메시지·SQL·원본 대신 정해진 실패 코드와 위치만 추출 */
-  private describeFailure(error: unknown, stage: IngestionStage): IngestionFailure[] {
-    if (error instanceof AggregateError) return error.errors.flatMap((item: unknown) => this.describeFailure(item, stage));
-    if (error instanceof IngestionRunFinishError || error instanceof IngestionRunRecoveryError) return [{ stage: error.stage, reason: error.reason }];
-    if (error instanceof IngestionLogError) return [{ stage: 'LOG', reason: error.reason }];
-    if (error instanceof IngestionLockError) return [{ stage: error.stage, reason: error.reason }];
-    if (error instanceof PolicyCollectionCommitError) return [{ stage: 'DATABASE', reason: 'COMMIT_OUTCOME_UNKNOWN' }];
-    if (error instanceof YouthCenterPageError) return [{
-      stage: 'API', reason: `${error.reason}_${error.failure}`, pageNum: error.pageNum, attempts: error.attempts, httpStatus: error.httpStatus,
-    }];
-    if (error instanceof YouthCenterRequestError) return [{ stage: 'API', reason: error.kind, pageNum: error.pageNum }];
-    if (error instanceof YouthCenterResponseValidationError) return [{
-      stage: 'PAGE_VALIDATION', reason: 'INVALID_RESPONSE', fields: error.fields, pageNum: error.pageNum, attempts: error.attempts,
-    }];
-    if (error instanceof YouthCenterPageValidationError) return [{
-      stage: 'PAGE_VALIDATION', reason: error.reason, fields: [error.field], policyId: error.details.policyId,
-      pageNum: error.pageNum, attempts: error.attempts,
-    }];
-    if (error instanceof YouthCenterCollectionValidationError) return [{
-      stage: 'COLLECTION_VALIDATION', reason: error.reason, policyId: error.details.policyId, pageNum: error.pageNum, attempts: error.attempts,
-    }];
-    if (error instanceof YouthCenterPolicyTransformError || error instanceof YouthCenterPolicyHashError) return [{
-      stage: error.stage, reason: error.reason, policyId: error.policyId, fields: [error.field],
-    }];
-    if (error instanceof QueryFailedError) {
-      const code = 'code' in error.driverError && typeof error.driverError.code === 'string' && /^[0-9A-Z]{5}$/.test(error.driverError.code)
-        ? error.driverError.code : undefined;
-      return [{ stage: 'DATABASE', reason: 'QUERY_FAILED', code }];
-    }
-    return [{ stage, reason: 'UNEXPECTED_ERROR' }];
-  }
+  /** 첫 페이지 응답의 전체 건수 기준으로 나머지 페이지를 순차 수집하고 검증 */
+  async collectPolicies(progress?: IngestionLogEntry): Promise<YouthCenterRawPolicy[]> {
+    // 페이지별 요청 시도 횟수와 직전 시도 실패 정보를 로그에 남기는 관찰자 함수
+    const recordAttempt: YouthCenterAttemptObserver = async (pageNum, attempts, previous) => {
+      if (!progress) return;
+      progress.pageNum = pageNum;
+      progress.attempts = attempts;
+      await this.logService.write({ ...progress, event: 'PAGE_ATTEMPT', failures: previous ? [{
+        stage: 'API', reason: previous.failure, httpStatus: previous.httpStatus, pageNum, attempts: attempts - 1,
+      }] : [] });
+    };
 
-  /** 온통청년 수집 작업 */
-  async collectPolicies(onAttempt?: YouthCenterAttemptObserver): Promise<YouthCenterRawPolicy[]> {
-    // 첫 페이지에서 실제 총 건수와 페이지 크기 확보
+    // 전체 수집 과정 동안 중복 정책 ID를 걸러내기 위한 집합
     const seenIds = new Set<string>();
-    const firstPage = await this.youthCenterClient.fetchPageWithRetry(1, seenIds, onAttempt);
+    // 1페이지를 먼저 호출해 실제 전체 건수(totCount)와 페이지 크기(pageSize)를 확보
+    const firstPage = await this.youthCenterClient.fetchPageWithRetry(1, seenIds, recordAttempt);
     const { totCount, pageSize } = firstPage.body.result.pagging;
-    // 총 0건이어도 이미 요청한 첫 페이지는 검증 대상에 포함한다.
+    // 데이터가 0건이어도 이미 1페이지는 조회했으므로 최소 1페이지까지는 확인 대상으로 잡음
     const totalPages = Math.max(1, Math.ceil(totCount / pageSize));
+    // 실제로 응답을 받은 페이지 번호를 기록해 누락 페이지가 없는지 나중에 검증
     const receivedPages = new Set([firstPage.body.result.pagging.pageNum]);
     const policies = [...firstPage.body.result.youthPolicyList];
 
-    // 같은 작업의 ID 집합을 전달하며 남은 페이지 순차 수집
+    // 2페이지부터 마지막 페이지까지 순서대로 가져오며 전체 건수 변동 여부를 감시
     for (let pageNum = 2; pageNum <= totalPages; pageNum += 1) {
-      const page = await this.youthCenterClient.fetchPageWithRetry(pageNum, seenIds, onAttempt);
+      const page = await this.youthCenterClient.fetchPageWithRetry(pageNum, seenIds, recordAttempt);
       const { pagging, youthPolicyList } = page.body.result;
+      // 수집 도중 전체 건수가 바뀌면 페이지 경계가 어긋날 수 있으므로 즉시 검증 오류 발생
       if (pagging.totCount !== totCount) {
         throw new YouthCenterCollectionValidationError('TOTAL_COUNT_CHANGED', {
           expected: totCount, actual: pagging.totCount,
@@ -341,8 +200,26 @@ export class IngestionService {
       for (const policy of youthPolicyList) policies.push(policy);
     }
 
-    // 최종 검증을 모두 통과한 결과만 다음 처리로 전달
+    // 전체 건수, 예상 페이지 수, 수신 페이지 집합이 모두 맞는지 최종 검증
     validateYouthCenterCollection(policies, totCount, totalPages, receivedPages);
     return policies;
+  }
+}
+
+/** 집계 오류(AggregateError)로 감싸진 경우까지 포함해 커밋 미확정 오류 여부 판별 */
+function hasUnknownCommit(error: unknown): boolean {
+  return error instanceof PolicyCollectionCommitError
+    || (error instanceof AggregateError && error.errors.some(hasUnknownCommit));
+}
+
+/** 재시도 가능한 DB 충돌은 그대로 통과하고, 실행 상태 기록 실패를 표준 오류로 변환 */
+async function recordRunWrite<T>(write: Promise<T>): Promise<T> {
+  try { return await write; }
+  catch (error) {
+    // 재시도 가능한 에러: 상위에서 처리할 수 있도록 원본 오류를 그대로 반환
+    if (isRetryableCollectionConflict(error)) throw error;
+    // 작업 시간 초과와 일반 기록 실패를 구분해 실행 상태 단계 오류로 감쌈
+    const timedOut = error instanceof IngestionError && error.reason === 'OPERATION_TIMEOUT';
+    throw new IngestionError('RUN_STATE', timedOut ? 'OPERATION_TIMEOUT' : 'RECORD_WRITE_FAILED');
   }
 }

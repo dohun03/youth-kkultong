@@ -1,4 +1,5 @@
-import { transformYouthCenterPolicy, transformYouthCenterPolicyBasicInfo, YouthCenterPolicyTransformError } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { IngestionError } from '../src/modules/ingestion/errors/ingestion-error';
+import { transformYouthCenterPolicy, transformYouthCenterPolicyBasicInfo } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import sample from './fixtures/youth-center-policy.json';
 
@@ -157,9 +158,8 @@ describe('온통청년 자격 조건·신청기간 변환', () => {
       transformYouthCenterPolicy({ ...sample, sprtTrgtMinAge: `https://example.com/?apiKeyNm=${secret}` });
       throw new Error('잘못된 나이를 허용했습니다.');
     } catch (error) {
-      expect(error).toBeInstanceOf(YouthCenterPolicyTransformError);
-      expect(String(error)).toContain(sample.plcyNo);
-      expect(String(error)).toContain('sprtTrgtMinAge');
+      expect(error).toBeInstanceOf(IngestionError);
+      expect(error).toMatchObject({ policyId: sample.plcyNo, field: 'sprtTrgtMinAge' });
       expect(String(error) + JSON.stringify(error) + (error as Error).stack).not.toMatch(/eligibility-unit-secret|apiKeyNm|https:\/\/|example\.com/);
     }
   });

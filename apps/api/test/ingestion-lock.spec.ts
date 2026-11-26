@@ -1,7 +1,8 @@
+import { IngestionError } from '../src/modules/ingestion/errors/ingestion-error';
 import { Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { QueryRunner } from 'typeorm';
-import { IngestionLockError, IngestionLockService, YOUTH_CENTER_INGESTION_LOCK_KEY } from '../src/modules/ingestion/services/ingestion-lock.service';
+import { IngestionLockService, YOUTH_CENTER_INGESTION_LOCK_KEY } from '../src/modules/ingestion/services/ingestion-lock.service';
 
 /** DB 모의 응답으로 잠금 경계·작업 건너뛰기·모든 자원 정리 경로를 검증한다. */
 describe('수집 중복 실행 잠금', () => {
@@ -208,101 +209,46 @@ describe('수집 중복 실행 잠금', () => {
     query.mockReset().mockResolvedValueOnce([{ acquired: false }]);
     const logError = new Error('로그 오류');
     log.mockImplementationOnce(() => { throw logError; });
-    await expect(service.runWithLock(jest.fn())).rejects.toBe(logError);
+    await expect(service.runWithLock(jest.fn())).resolves.toEqual({ status: 'ALREADY_RUNNING' });
     expect(release).toHaveBeenCalledTimes(1);
   });
 
   it('잠금 오류에 원본 DB 오류·접속 정보·cause를 포함하지 않는다', async () => {
     query.mockReset().mockRejectedValueOnce(new Error('postgresql://unit:lock-unit-secret@db/test'));
     const error = await service.runWithLock(jest.fn()).catch((failure: unknown) => failure);
-    expect(error).toBeInstanceOf(IngestionLockError);
+    expect(error).toBeInstanceOf(IngestionError);
     expect(String(error) + JSON.stringify(error) + (error as Error).stack).not.toMatch(/lock-unit-secret|postgresql:\/\//);
     expect(error).not.toHaveProperty('cause');
   });
 
-  it('소유 시각의 마이크로초를 유지하고 접수, 작업, 종료 기록 안의 정리를 순서대로 실행한다', async () => {
+  it('잠금 소유 시각의 마이크로초를 유지하고 연결 정리를 한 번만 실행한다', async () => {
     const owner = { pid: 123, backendStart: '2026-11-22 10:00:00.123456+09' };
     query.mockReset().mockResolvedValueOnce([{ acquired: true }]).mockResolvedValueOnce([owner])
       .mockResolvedValueOnce([{ released: true }]);
-    const order: string[] = [];
-    await expect(service.runWithLock(async () => { order.push('WORK'); return 1; }, {
-      onAcquired: async (received, session) => {
-        expect(received).toBe(runner);
-        expect(session).toEqual(owner);
-        order.push('ACCEPT');
-      },
-      finish: async (cleanup, errors) => {
-        order.push('ROW_LOCK');
-        expect(release).not.toHaveBeenCalled();
-        await cleanup();
-        await cleanup();
-        expect(errors).toEqual([]);
-        expect(release).toHaveBeenCalledTimes(1);
-        order.push('FINAL_RECORD');
-      },
-    })).resolves.toEqual({ status: 'COMPLETED', value: 1 });
-    expect(order).toEqual(['ACCEPT', 'WORK', 'ROW_LOCK', 'FINAL_RECORD']);
-    expect(query).toHaveBeenCalledTimes(3);
+    const connection = service.createConnection();
+    await connection.connect();
+    expect(await connection.tryLock()).toBe(true);
+    expect(await service.getOwner(runner)).toEqual(owner);
+    const errors: unknown[] = [];
+    await connection.close(errors);
+    await connection.close(errors);
+    expect(errors).toEqual([]);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
   it.each([{ rows: [] }, { rows: [{ pid: 0, backendStart: '2026-11-22' }] }, { rows: [{ pid: 1, backendStart: new Date() }] }])(
-    '소유 세션을 확인하지 못하면 접수와 외부 작업을 시작하지 않는다: $rows', async ({ rows }) => {
+    '소유 세션을 확인하지 못하면 다음 작업을 중단한다: $rows', async ({ rows }) => {
       query.mockReset().mockResolvedValueOnce([{ acquired: true }]).mockResolvedValueOnce(rows)
         .mockResolvedValueOnce([{ released: true }]);
-      const onAcquired = jest.fn();
       const work = jest.fn();
-      await expect(service.runWithLock(work, { onAcquired })).rejects.toMatchObject({ reason: 'ACQUIRE_FAILED' });
-      expect(onAcquired).not.toHaveBeenCalled();
+      await expect(service.runWithLock(async () => {
+        await service.getOwner(runner);
+        work();
+      })).rejects.toMatchObject({ reason: 'ACQUIRE_FAILED' });
       expect(work).not.toHaveBeenCalled();
       expect(release).toHaveBeenCalledTimes(1);
     },
   );
-
-  it('중복 실행에는 접수와 종료 연결점을 호출하지 않는다', async () => {
-    query.mockReset().mockResolvedValueOnce([{ acquired: false }]);
-    const onAcquired = jest.fn();
-    const finish = jest.fn();
-    await expect(service.runWithLock(jest.fn(), { onAcquired, finish })).resolves.toEqual({ status: 'ALREADY_RUNNING' });
-    expect(onAcquired).not.toHaveBeenCalled();
-    expect(finish).not.toHaveBeenCalled();
-  });
-
-  it('접수 기록 실패 시 수집을 시작하지 않고 종료 연결점에서도 원래 오류를 확인한다', async () => {
-    query.mockReset().mockResolvedValueOnce([{ acquired: true }])
-      .mockResolvedValueOnce([{ pid: 123, backendStart: '2026-11-22 10:00:00.123456+09' }])
-      .mockResolvedValueOnce([{ released: true }]);
-    const failure = new Error('접수 실패');
-    const work = jest.fn();
-    const finish = jest.fn(async (cleanup: () => Promise<void>, errors: readonly unknown[]) => {
-      expect(errors).toEqual([failure]);
-      await cleanup();
-    });
-    await expect(service.runWithLock(work, {
-      onAcquired: async () => { throw failure; }, finish,
-    })).rejects.toBe(failure);
-    expect(work).not.toHaveBeenCalled();
-    expect(finish).toHaveBeenCalledTimes(1);
-    expect(release).toHaveBeenCalledTimes(1);
-  });
-
-  it('종료 행 잠금을 얻지 못해도 원래 연결을 정리하고 오류를 보존한다', async () => {
-    const failure = new Error('종료 기록 실패');
-    await expect(service.runWithLock(async () => 1, {
-      finish: async () => { throw failure; },
-    })).rejects.toBe(failure);
-    expect(release).toHaveBeenCalledTimes(1);
-  });
-
-  it('정리 오류도 종료 연결점에 누적하고 연결점을 빠져나온 뒤 전달한다', async () => {
-    query.mockReset().mockResolvedValueOnce([{ acquired: true }]).mockRejectedValueOnce(new Error('해제 실패'));
-    await expect(service.runWithLock(async () => 1, {
-      finish: async (cleanup, errors) => {
-        await cleanup();
-        expect(errors).toMatchObject([{ reason: 'UNLOCK_FAILED' }]);
-      },
-    })).rejects.toMatchObject({ reason: 'UNLOCK_FAILED' });
-    expect(discard).toHaveBeenCalledTimes(1);
-  });
 
   it('5초 뒤 늦게 얻은 연결은 폐기하고 수집이나 정상 풀 반환을 시작하지 않는다', async () => {
     jest.useFakeTimers();
@@ -342,21 +288,17 @@ describe('수집 중복 실행 잠금', () => {
     let reject!: (error: Error) => void;
     query.mockReset().mockResolvedValueOnce([{ acquired: true }])
       .mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
-    const finish = jest.fn(async () => {
-      // 종료 행 잠금을 기다리기 전에 원래 연결의 폐기가 끝나야 함
-      expect(discard).toHaveBeenCalledTimes(1);
-    });
     const outcome = service.runWithLock(async (received) => {
       await expect(received.manager.query('SELECT 1')).rejects.toMatchObject({ reason: 'OPERATION_TIMEOUT' });
       await expect(received.query('COMMIT')).rejects.toMatchObject({ reason: 'OPERATION_TIMEOUT' });
       return 1;
-    }, { finish }).catch((error: unknown) => error);
+    }).catch((error: unknown) => error);
     await jest.advanceTimersByTimeAsync(30000);
     expect(await outcome).toMatchObject({ stage: 'DATABASE', reason: 'OPERATION_TIMEOUT' });
     reject(new Error('늦은 DB 오류'));
     await jest.advanceTimersByTimeAsync(0);
     expect(query).toHaveBeenCalledTimes(2);
-    expect(finish).toHaveBeenCalledTimes(1);
+    expect(discard).toHaveBeenCalledTimes(1);
     expect(release).not.toHaveBeenCalled();
   });
 
@@ -386,7 +328,7 @@ describe('수집 중복 실행 잠금', () => {
       expect(destroy).toHaveBeenCalledTimes(1);
       expect(query).toHaveBeenCalledTimes(operation === 'ROLLBACK' ? 1 : 2);
       expect(release).toHaveBeenCalledTimes(operation === 'RELEASE' ? 1 : 0);
-      await expect(runner.query('COMMIT')).rejects.toBeInstanceOf(IngestionLockError);
+      await expect(runner.query('COMMIT')).rejects.toBeInstanceOf(IngestionError);
     },
   );
 
@@ -398,14 +340,14 @@ describe('수집 중복 실행 잠금', () => {
       .mockResolvedValueOnce([{ pid: 123, backendStart: '2026-11-22 10:00:00.123456+09' }])
       .mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     const work = jest.fn();
-    const outcome = service.runWithLock(work, {
-      onAcquired: async (received) => {
-        await received.query('COMMIT');
-        await received.query('SELECT 1');
-      },
+    const outcome = service.runWithLock(async (received) => {
+      await service.getOwner(received);
+      await received.query('COMMIT');
+      await received.query('SELECT 1');
+      work();
     }).catch((error: unknown) => error);
     await jest.advanceTimersByTimeAsync(30000);
-    expect(await outcome).toMatchObject({ stage: 'LOCK', reason: 'OPERATION_TIMEOUT' });
+    expect(await outcome).toMatchObject({ stage: 'DATABASE', reason: 'OPERATION_TIMEOUT' });
     resolve([]);
     await jest.advanceTimersByTimeAsync(0);
     expect(work).not.toHaveBeenCalled();
@@ -425,33 +367,22 @@ describe('수집 중복 실행 잠금', () => {
     await expect(outcome).resolves.toEqual({ status: 'COMPLETED', value: 1 });
   });
 
-  it('남은 트랜잭션의 롤백이 끝난 뒤 종료 연결점을 호출하고 잠금은 정리까지 유지한다', async () => {
+  it.each([false, true])('종료 행을 잠그기 전 미완료 트랜잭션을 정리한다 (롤백 후 활성 %s)', async (active) => {
+    const connection = service.createConnection();
+    const errors: unknown[] = [];
+    await connection.connect();
+    await connection.tryLock();
+    Object.defineProperty(runner, 'isTransactionActive', { value: true, configurable: true });
     jest.spyOn(runner, 'rollbackTransaction').mockImplementation(async () => {
-      Object.defineProperty(runner, 'isTransactionActive', { value: false, configurable: true });
+      Object.defineProperty(runner, 'isTransactionActive', { value: active, configurable: true });
     });
-    await expect(service.runWithLock(async () => {
-      Object.defineProperty(runner, 'isTransactionActive', { value: true, configurable: true });
-    }, {
-      finish: async (cleanup, errors) => {
-        expect(runner.isTransactionActive).toBe(false);
-        expect(query).toHaveBeenCalledTimes(1);
-        expect(errors).toMatchObject([{ reason: 'TRANSACTION_NOT_FINISHED' }]);
-        await cleanup();
-      },
-    })).rejects.toMatchObject({ reason: 'TRANSACTION_NOT_FINISHED' });
-  });
-
-  it('롤백 응답 뒤에도 트랜잭션이 남으면 종료 연결점 전에 폐기한다', async () => {
-    jest.spyOn(runner, 'rollbackTransaction').mockResolvedValue();
-    await expect(service.runWithLock(async () => {
-      Object.defineProperty(runner, 'isTransactionActive', { value: true, configurable: true });
-    }, {
-      finish: async () => { expect(discard).toHaveBeenCalledTimes(1); },
-    })).rejects.toMatchObject({ reason: 'TRANSACTION_NOT_FINISHED' });
+    await connection.endTransaction(errors);
+    expect(errors).toMatchObject([{ reason: 'TRANSACTION_NOT_FINISHED' }]);
+    expect(discard).toHaveBeenCalledTimes(active ? 1 : 0);
     expect(query).toHaveBeenCalledTimes(1);
-    expect(release).not.toHaveBeenCalled();
+    await connection.close(errors);
+    expect(release).toHaveBeenCalledTimes(active ? 0 : 1);
   });
-
 
   it('늦게 확보한 연결의 폐기 실패는 반환한 시간 초과와 별도로 안전하게 기록한다', async () => {
     jest.useFakeTimers();

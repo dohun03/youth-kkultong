@@ -200,29 +200,24 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
   }
 
   it('실제 잠금 소유 PID와 마이크로초 시각으로 접수하고 정리 전후 종료 연결점을 유지한다', async () => {
-    let ownerPid: number | undefined;
-    await firstService.runWithLock(async (runner) => {
-      expect((await firstService.getOwner(runner)).pid).toBe(ownerPid);
+    const connection = firstService.createConnection();
+    const errors: unknown[] = [];
+    try {
+      await connection.connect();
+      expect(await connection.tryLock()).toBe(true);
+      const { runner } = connection;
+      const owner = await firstService.getOwner(runner);
+      const [actual] = await secondSource.query(
+        'SELECT pid, backend_start::text AS "backendStart" FROM pg_stat_activity WHERE pid = $1', [owner.pid],
+      );
+      expect(owner).toEqual(actual);
       await runner.startTransaction();
       await runner.commitTransaction();
-      expect((await firstService.getOwner(runner)).pid).toBe(ownerPid);
-    }, {
-      onAcquired: async (runner, owner) => {
-        ownerPid = owner.pid;
-        const [actual] = await secondSource.query(
-          'SELECT pid, backend_start::text AS "backendStart" FROM pg_stat_activity WHERE pid = $1', [owner.pid],
-        );
-        expect(owner).toEqual(actual);
-        expect(await firstService.getOwner(runner)).toEqual(owner);
-        await expect(secondService.runWithLock(jest.fn())).resolves.toEqual({ status: 'ALREADY_RUNNING' });
-      },
-      finish: async (cleanup, errors) => {
-        await expect(secondService.runWithLock(jest.fn())).resolves.toEqual({ status: 'ALREADY_RUNNING' });
-        await cleanup();
-        expect(errors).toEqual([]);
-        await expect(secondService.runWithLock(async () => true)).resolves.toEqual({ status: 'COMPLETED', value: true });
-      },
-    });
+      expect(await firstService.getOwner(runner)).toEqual(owner);
+      await expect(secondService.runWithLock(jest.fn())).resolves.toEqual({ status: 'ALREADY_RUNNING' });
+    } finally { await connection.close(errors); }
+    expect(errors).toEqual([]);
+    await expect(secondService.runWithLock(async () => true)).resolves.toEqual({ status: 'COMPLETED', value: true });
     // PID가 존재해도 해당 잠금을 가진 세션이 아니면 소유 정보로 사용할 수 없음
     const unlocked = firstSource.createQueryRunner();
     try { await expect(firstService.getOwner(unlocked)).rejects.toMatchObject({ reason: 'ACQUIRE_FAILED' }); }
