@@ -22,6 +22,7 @@ const adminErrors: Record<string, { status: number; message: string }> = {
   ADMIN_UNAUTHORIZED: { status: 401, message: '관리자 인증이 필요합니다.' },
   ADMIN_ORIGIN_FORBIDDEN: { status: 403, message: '허용되지 않은 관리자 요청 출처입니다.' },
   REVIEW_NOT_FOUND: { status: 404, message: '검수 후보를 찾을 수 없습니다.' },
+  INGESTION_RUN_NOT_FOUND: { status: 404, message: '수집 실행 기록을 찾을 수 없습니다.' },
   REVIEW_NOT_PENDING: { status: 409, message: '이미 처리된 검수 후보입니다.' },
   REVIEW_CONTENT_CONFLICT: { status: 409, message: '검수 내용이 변경되었습니다. 다시 조회해 주세요.' },
   REVIEW_BASE_CONFLICT: { status: 409, message: '공개 기준이 변경되었습니다. 다시 조회해 주세요.' },

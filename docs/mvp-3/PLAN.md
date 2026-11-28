@@ -2,7 +2,7 @@
 
 > 저장 위치: `docs/mvp-3/PLAN.md`  
 > 기준: PRD v0.14, ARCHITECTURE v0.9, MVP3 SPEC v0.3
-> 작성일: 2026-11-08, 수정일: 2026-11-23, 상태: Step 1~24 완료, 별도 관리자 UX 개선
+> 작성일: 2026-11-08, 수정일: 2026-11-27, 상태: Step 1~25 완료, 별도 관리자 UX 개선
 
 이 문서는 작업 순서와 Step별 완료 조건을 관리한다. 기능, DB, API와 예외의 세부 기준은 [SPEC](SPEC.md), 공통 작업 규칙은 [AGENT_RULES](../AGENT_RULES.md)를 따른다.
 
@@ -327,8 +327,8 @@ Step 24 후속 리팩토링에서 접수와 종료 호출을 단순화하고 진
 
 **설명:** 화면에서 현재 운영 상태, 기록 목록과 선택한 실행 상세를 각각 조회하게 한다.
 
-- [ ] 실행 서비스와 저장소에 현재 상태, 마지막 정상 실행, 목록과 상세 조회를 연결한다.
-- [ ] HTTP 부팅 복구와 Admin의 Ingestion 서비스 호출을 등록하고 세 GET API의 인증, query, 페이지와 오류 응답을 검증한다.
+- [x] 실행 서비스와 저장소에 현재 상태, 마지막 정상 실행, 목록과 상세 조회를 연결한다.
+- [x] HTTP 부팅 시 실행 기록 정리와 Admin의 Ingestion 서비스 호출을 등록하고 세 GET API의 인증, query, 페이지와 오류 응답을 검증한다.
 
 **주요 위치:** `admin/controllers/admin-ingestion.controller.ts`, `admin.module.ts`, 실행 서비스와 Repository.
 **완료 조건:** CLI가 남긴 실제 DB 기록을 세 API로 확인하고 상태 불명을 정상 대기로 표시하지 않는다.

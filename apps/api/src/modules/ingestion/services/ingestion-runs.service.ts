@@ -1,7 +1,10 @@
 import { IngestionError } from '../errors/ingestion-error';
-import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { QueryRunner } from 'typeorm';
-import type { SafeIngestionFailure } from '@youth-kkultong/shared';
+import type {
+  IngestionRunListQuery, IngestionRunListResponse, IngestionRunResponse, IngestionRunView,
+  IngestionStatusQuery, IngestionStatusResponse, SafeIngestionFailure,
+} from '@youth-kkultong/shared';
 import { safeIngestionFailureSchema } from '@youth-kkultong/shared';
 import { IngestionRunRepository } from '../repositories/ingestion-run.repository';
 import type { IngestionRunOwner } from '../repositories/ingestion-run.repository';
@@ -10,7 +13,7 @@ import type { IngestionLogEntry } from './ingestion-log.service';
 import { IngestionConnection, IngestionLockService, throwCollectedErrors } from './ingestion-lock.service';
 import type { IngestionRun } from '../entities/ingestion-run.entity';
 
-/** 실제 잠금 보유 여부와 DB에 남은 실행 기록을 구분해 담은 수집 상태 확인 결과 */
+/** 실제 잠금 보유 여부와 DB에 남은 실행 기록을 구분해 담은 정리 상태 */
 export interface IngestionRecoveryState {
   isRunning: boolean | null;
   activityWarning: 'STATE_UNVERIFIED' | 'LOCK_WITHOUT_RUN' | null;
@@ -18,7 +21,7 @@ export interface IngestionRecoveryState {
   lastRun: IngestionRun | null;
 }
 
-/** 실행 상태 확인과 후속 기록 조회가 모두 실패했을 때 외부로 던지는 503 계열 오류 */
+/** 정리와 후속 기록 조회가 모두 실패했을 때 외부로 던지는 503 계열 오류 */
 export class IngestionRunRecoveryError extends ServiceUnavailableException {
   readonly stage = 'RUN_STATE';
   constructor(readonly reason: 'STATE_UNVERIFIED' | 'OPERATION_TIMEOUT') {
@@ -27,7 +30,7 @@ export class IngestionRunRecoveryError extends ServiceUnavailableException {
   }
 }
 
-/** 남은 실행 기록 정리와 종료 상태 확정을 맡는 서비스 */
+/** 실행 이력의 정리와 종료 상태 확정을 맡는 서비스 */
 @Injectable()
 export class IngestionRunsService {
   private readonly logger = new Logger(IngestionRunsService.name);
@@ -38,33 +41,108 @@ export class IngestionRunsService {
     @Inject(IngestionLockService) private readonly lockService: IngestionLockService,
   ) {}
 
-  /** 새 연결로 수집 잠금과 실행 기록을 점검하고 중단된 실행의 기록을 정리 */
+  /** (실제 잠금 상태 + 최근 실행) 및 요청 ID(requestId)의 접수 여부 조회 */
+  async findStatus(query: IngestionStatusQuery): Promise<IngestionStatusResponse> {
+    const state = await this.recover();
+    const records = await this.withRecoveryConnection(
+      async (runner) => ({
+        // 마지막 정상 실행 조회 (SUCCESS와 COMMITTED를 모두 만족)
+        lastSuccessfulRun: await this.runRepository.findLastSuccessful(runner.manager),
+        // requestId에 해당하는 접수 행 조회
+        requestedRun: query.requestId ? await this.runRepository.findByRequestId(runner.manager, query.requestId) : null,
+      })
+    );
+
+    // 값 정제 후 반환
+    return {
+      checkedAt: new Date().toISOString(),
+      isRunning: state.isRunning,
+      activityWarning: state.activityWarning,
+      currentRun: this.toView(state.currentRun),
+      lastRun: this.toView(state.lastRun),
+      lastSuccessfulRun: this.toView(records.lastSuccessfulRun),
+      requestedRun: this.toView(records.requestedRun),
+    };
+  }
+
+  /** 전체 실행 상태와 실행 경로를 포함한 기록 목록 조회 */
+  async findList(query: IngestionRunListQuery): Promise<IngestionRunListResponse> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const { items, total } = await this.withRecoveryConnection(
+      async (runner) => {
+        // 전체 건수 + 목록 조회를 하나의 트랜잭션으로 조회 (같은 시점의 스냅샷 조회)
+        await runner.startTransaction('REPEATABLE READ');
+        await runner.query('SET TRANSACTION READ ONLY');
+        const result = await this.runRepository.findPage(runner.manager, page, limit);
+        await runner.commitTransaction();
+
+        return result;
+      }
+    );
+
+    // 값 정제 후 반환
+    return {
+      items: items.map((run) => this.toView(run)!),
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    };
+  }
+
+  /** 실행 UUID로 상세 조회 */
+  async findById(id: string): Promise<IngestionRunResponse> {
+    const run = await this.withRecoveryConnection((runner) => this.runRepository.findById(runner.manager, id));
+    if (!run) throw new NotFoundException({ code: 'INGESTION_RUN_NOT_FOUND' });
+    return { run: this.toView(run)! };
+  }
+
+  /** 목록, 상세와 상태 응답에서 사용할 실행 한 건의 필드를 명시적으로 선택 */
+  private toView(run: IngestionRun | null): IngestionRunView | null {
+    if (!run) return null;
+    return {
+      id: run.id, source: run.source, trigger: run.trigger, requestId: run.requestId, requestedBy: run.requestedBy,
+      status: run.status, stage: run.stage, commitOutcome: run.commitOutcome, result: run.result,
+      failures: run.failures.map(({ stage, reason, pageNum, attempts, httpStatus, code }) =>
+        safeIngestionFailureSchema.parse({ stage, reason, pageNum, attempts, httpStatus, code })),
+      acceptedAt: run.acceptedAt.toISOString(), startedAt: run.startedAt?.toISOString() ?? null,
+      collectedAt: run.collectedAt?.toISOString() ?? null, finishedAt: run.finishedAt?.toISOString() ?? null,
+      updatedAt: run.updatedAt.toISOString(),
+    };
+  }
+
+  /** 새 연결로 수집 잠금과 실행 기록을 점검하고 중단된 실행을 정리 */
   async recover(): Promise<IngestionRecoveryState> {
     try {
       // inspectLock = true를 넘겨 수집 잠금 획득 가능 여부를 함께 확인
       return await this.withRecoveryConnection(async (runner, acquired) => {
-        // 잠금을 직접 잡았다면 이전 세션이 남긴 미완료 실행 기록을 먼저 정리
+        // 잠금 획득: 이전 세션이 남긴 미완료 실행 기록을 먼저 정리
         if (acquired) await this.recoverWhileLocked(runner);
-        // 잠금을 못 잡았을 때만 현재 잠금을 쥔 세션과 연결된 활성 실행 기록을 조회
+
+        // 잠금 미 획득: 현재 잠금을 쥔 세션과 연결된 활성 실행 기록을 조회
         const owner = acquired ? null : await this.lockService.findOwner(runner);
         const currentRun = owner ? await this.runRepository.findActiveByOwner(runner.manager, owner) : null;
+
         return {
           isRunning: !acquired,
           currentRun,
-          // 잠금이 잡혀 있는데 연결된 활성 실행 행이 없으면 비정상 잠금 상태로 경고 표시
-          activityWarning: !acquired && !currentRun ? 'LOCK_WITHOUT_RUN' : null,
+          activityWarning: !acquired && !currentRun ? 'LOCK_WITHOUT_RUN' : null, // 잠금이 있으나 활성 실행이 없으면 경고
           lastRun: await this.runRepository.findLatest(runner.manager),
         };
       }, true);
     } catch (error) {
       const reason = error instanceof IngestionRunRecoveryError ? error.reason : 'STATE_UNVERIFIED';
-      // 경고 로그 출력 자체가 실패하더라도 최근 실행 이력 조회는 멈추지 않음
       try { this.logger.warn(`수집 상태 확인 실패: RUN_STATE / ${reason}`); }
       catch { /* 경고 로그 출력 실패 무시 */ }
 
-      // 잠금 조회나 실행 기록 정리 중 망가졌을 수 있는 연결은 버리고, 새 연결로 최근 기록만 최소 조회
-      const lastRun = await this.withRecoveryConnection((runner) => this.runRepository.findLatest(runner.manager));
-      return { isRunning: null, activityWarning: 'STATE_UNVERIFIED', currentRun: null, lastRun };
+      // 잠금 조회나 정리 중 망가졌을 수 있는 연결은 버리고, 새 연결로 최근 기록만 최소 조회
+      const lastRun = await this.withRecoveryConnection(
+        (runner) => this.runRepository.findLatest(runner.manager)
+      );
+      return {
+        isRunning: null,
+        activityWarning: 'STATE_UNVERIFIED',
+        currentRun: null,
+        lastRun
+      };
     }
   }
 
@@ -92,9 +170,10 @@ export class IngestionRunsService {
     return owner;
   }
 
-  /** 실행 상태 확인과 기록 정리에 쓸 DB 연결을 열고 검사한 뒤, 오류 발생 시 연결을 폐기하고 표준 오류로 변환 */
+  /** 정리용 DB 연결을 열고 검사한 뒤, 오류 발생 시 연결을 폐기하고 표준 오류로 변환 */
   private async withRecoveryConnection<T>(
-    work: (runner: QueryRunner, acquired: boolean) => Promise<T>, inspectLock = false,
+    work: (runner: QueryRunner, acquired: boolean) => Promise<T>,
+    inspectLock = false,
   ): Promise<T> {
     const connection = this.lockService.createConnection();
     const errors: unknown[] = [];
@@ -180,7 +259,7 @@ export class IngestionRunsService {
     Object.assign(entry, logResult(run.commitOutcome, run.result));
 
     // 실행 행을 잠근 상태에서 수집 연결을 반환해 세션 잠금 해제
-    // 다음 수집이 시작되어도 이 실행 행의 상태 정리는 아래 종료 트랜잭션이 끝날 때까지 대기
+    // 다음 수집이 시작되어도 이 실행 행의 정리는 아래 종료 트랜잭션이 끝날 때까지 대기
     await original.close(errors);
     connection.check();
 

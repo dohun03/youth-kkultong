@@ -8,6 +8,8 @@ import { AdminAuthController } from './controllers/admin-auth.controller';
 import { AdminReviewsController } from './controllers/admin-reviews.controller';
 import { AdminSourcePoliciesController } from './controllers/admin-source-policies.controller';
 import { PoliciesModule } from '../policies/policies.module';
+import { IngestionModule } from '../ingestion/ingestion.module';
+import { AdminIngestionController } from './controllers/admin-ingestion.controller';
 
 /** HTTP 전용 관리자 설정 검사 -> 인증 서비스와 전역 권한 검사 등록 */
 @Module({ controllers: [AdminAuthController] })
@@ -18,8 +20,8 @@ export class AdminModule {
     const cookie = parseAdminCookieSettings(values);
     return {
       module: AdminModule,
-      imports: [PoliciesModule],
-      controllers: [AdminReviewsController, AdminSourcePoliciesController],
+      imports: [PoliciesModule, IngestionModule],
+      controllers: [AdminReviewsController, AdminSourcePoliciesController, AdminIngestionController],
       providers: [
         { provide: AdminCredentialsService, useValue: new AdminCredentialsService(credentials) },
         { provide: AdminCookieService, useValue: new AdminCookieService(credentials.username, cookie) },

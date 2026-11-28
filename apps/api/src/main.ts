@@ -10,6 +10,7 @@ import { createRequestProtection, isBatchReviewRequest } from './common/request-
 import { AdminModule } from './modules/admin/admin.module';
 import type { AdminRequest } from './modules/admin/guards/admin.guard';
 import { IngestionScheduleModule } from './modules/ingestion/ingestion-schedule.module';
+import { IngestionRunsService } from './modules/ingestion/services/ingestion-runs.service';
 
 /** API 경로 접두사, 보안, CORS, 본문 파서, 오류 필터 등 설정 */
 export function configureApplication(
@@ -75,6 +76,9 @@ export async function createApplication(httpValues: Record<string, unknown> = lo
   try {
     // 환경변수에서 가져온 CORS 주소와 함께 공통 설정 적용
     configureApplication(app, app.get<Environment>(ENVIRONMENT).API_CORS_ORIGINS);
+    // app.listen전에 수집 상태를 확인하고 남은 실행 기록 정리
+    try { await app.get(IngestionRunsService).recover(); }
+    catch { Logger.warn('수집 실행 상태를 확인하지 못했습니다. 후속 상태 조회에서 다시 확인합니다.', 'Bootstrap'); }
     return app;
   } catch (error) {
     await app.close();

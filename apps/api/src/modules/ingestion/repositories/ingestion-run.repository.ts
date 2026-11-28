@@ -54,6 +54,26 @@ export class IngestionRunRepository {
     });
   }
 
+  /** 정상 종료/커밋을 모두 만족하는 마지막 실행 조회 */
+  async findLastSuccessful(manager: EntityManager): Promise<IngestionRun | null> {
+    return manager.getRepository(IngestionRun).findOne({
+      where: { source: 'youthcenter', status: 'SUCCESS', commitOutcome: 'COMMITTED' },
+      order: { finishedAt: 'DESC', id: 'ASC' },
+    });
+  }
+
+  /** 읽기 전용 트랜잭션에서 같은 시점의 전체 건수 + 목록 조회 */
+  async findPage(manager: EntityManager, page: number, limit: number): Promise<{ items: IngestionRun[]; total: number }> {
+    const repository = manager.getRepository(IngestionRun);
+    const total = await repository.countBy({ source: 'youthcenter' });
+    const items = await repository.find({
+      where: { source: 'youthcenter' },
+      order: { acceptedAt: 'DESC', id: 'ASC' },
+      skip: (page - 1) * limit, take: limit,
+    });
+    return { items, total };
+  }
+
   /** 미완료 및 미커밋한 실패 실행을 조회하고 행 잠금 획득 */
   async lockForRecovery(manager: EntityManager): Promise<{ run: IngestionRun; owner: IngestionRunOwner }[]> {
     const { entities, raw } = await manager.getRepository(IngestionRun).createQueryBuilder('run')
