@@ -496,3 +496,232 @@ test('모바일 실제 목록에서 선택한 행과 상세를 가로 넘침 없
     await page.screenshot({ path: '/tmp/step27-list-mobile.png', fullPage: true });
   }, { width: 390, height: 844 });
 });
+
+/** 잠금을 보유한 실제 실행을 같은 저장소 경계에서 확정하고 종료 */
+async function finishActive(active) {
+  const owner = await new IngestionLockService(db).getOwner(active.connection.runner);
+  await repository.markCommitUnknown(active.connection.runner.manager, active.id, owner);
+  await active.connection.runner.startTransaction();
+  const [{ now }] = await active.connection.runner.query('SELECT clock_timestamp() AS now');
+  await repository.saveCommittedResult(active.connection.runner.manager, active.id, owner, counts, now);
+  await active.connection.runner.commitTransaction();
+  await repository.markSuccess(active.connection.runner.manager, active.id, owner);
+  await active.connection.close([]);
+}
+
+/** 탭 숨김과 복귀 상태 및 두 이벤트를 함께 재현 */
+async function visibility(page, value) {
+  await page.evaluate((value) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value });
+    document.dispatchEvent(new Event('visibilitychange'));
+    if (value === 'visible') window.dispatchEvent(new Event('focus'));
+  }, value);
+}
+
+/** 모든 조회가 끝나 다음 주기를 기다리는 상태 확인 */
+async function settled(page) {
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll('button')].find((button) => button.textContent === '새로고침');
+    return button && !button.disabled;
+  });
+}
+
+test('자동 갱신이 실제 활성 실행의 종료 집계와 목록을 반영한 뒤 멈춘다', async () => {
+  const active = await seed({ status: 'RUNNING', committed: false });
+  try {
+    await withPage(async (page) => {
+      let requests = 0;
+      page.on('request', (request) => { if (request.url().includes('/admin/ingestion/')) requests++; });
+      await page.goto(`${origin}/admin/ingestion`);
+      await detailRegion(page).getByText('실행 중', { exact: true }).waitFor();
+      await settled(page);
+      const beforeRows = await db.query('SELECT id, status, commit_outcome, result FROM ingestion_runs WHERE id = $1', [active.id]);
+      await finishActive(active);
+      await detailRegion(page).getByText('정상 종료', { exact: true }).waitFor();
+      await currentRegion(page).getByText('수집 대기 중', { exact: true }).waitFor();
+      await listRegion(page).getByText('정상 종료', { exact: true }).waitFor();
+      await settled(page);
+      const stopped = requests;
+      await page.waitForTimeout(5600);
+      assert.equal(requests, stopped);
+      const rows = await db.query('SELECT id, status, commit_outcome, result FROM ingestion_runs WHERE id = $1', [active.id]);
+      assert.equal(rows[0].status, 'SUCCESS');
+      await writeFile('/tmp/step28-completion-evidence.json', JSON.stringify({ requests, beforeRows, rows }, null, 2));
+      await page.screenshot({ path: '/tmp/step28-completed.png', fullPage: true });
+    });
+  } finally { await active.connection.close([]); }
+});
+
+test('숨긴 탭은 자동 조회를 멈추고 복귀 때 과거 상세와 목록 2페이지를 유지한다', async () => {
+  for (let i = 0; i < 21; i++) await seed();
+  const active = await seed({ status: 'RUNNING', committed: false });
+  try {
+    await withPage(async (page) => {
+      await listAction(page, () => page.goto(`${origin}/admin/ingestion`));
+      const second = await listAction(page, () => listRegion(page).getByRole('button', { name: '다음', exact: true }).click());
+      const old = second.items.at(-1).id;
+      await listRegion(page).getByRole('button').filter({ hasText: old }).click();
+      await selected(page, old); await settled(page);
+      await page.waitForResponse((response) => response.url().endsWith('/admin/ingestion/status'));
+      await settled(page);
+      await selected(page, old);
+      await listRegion(page).getByText('총 22건 · 2페이지', { exact: true }).waitFor();
+      await visibility(page, 'hidden');
+      let requests = 0;
+      page.on('request', (request) => { if (request.url().includes('/admin/ingestion/')) requests++; });
+      await finishActive(active);
+      await page.waitForTimeout(5600);
+      assert.equal(requests, 0);
+      let release; let arrived;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const received = new Promise((resolve) => { arrived = resolve; });
+      await page.route('**/api/v1/admin/auth/me', async (route) => { arrived(); await gate; try { await route.continue(); } catch {} });
+      try {
+        await visibility(page, 'visible');
+        await received;
+        await currentRegion(page).getByText('수집 대기 중', { exact: true }).waitFor();
+        await selected(page, old);
+        await listRegion(page).getByText('총 22건 · 2페이지', { exact: true }).waitFor();
+        await settled(page);
+        assert.equal(requests, 3);
+        assert.equal(new URL(page.url()).searchParams.get('runId'), old);
+        await page.screenshot({ path: '/tmp/step28-background-auth.png', fullPage: true });
+      } finally { release(); }
+      await page.unroute('**/api/v1/admin/auth/me');
+      await listAction(page, () => page.getByRole('button', { name: '새로고침', exact: true }).click());
+      await selected(page, old);
+      await listRegion(page).getByText('총 22건 · 2페이지', { exact: true }).waitFor();
+      for (const code of [503, 429]) {
+        await page.route('**/api/v1/admin/auth/me', (route) => route.fulfill({ status: code,
+          headers: code === 429 ? { 'Retry-After': '2' } : {}, json: {} }));
+        await visibility(page, 'hidden'); await visibility(page, 'visible');
+        await page.getByRole('button', { name: '인증 다시 확인', exact: true }).waitFor();
+        await selected(page, old);
+        await listRegion(page).getByText('총 22건 · 2페이지', { exact: true }).waitFor();
+        assert.equal(await page.getByRole('region', { name: '현재 수집 상태', exact: true }).count(), 1);
+        if (code === 429) assert.equal(await page.getByRole('button', { name: '인증 다시 확인', exact: true }).isDisabled(), true);
+        await page.unroute('**/api/v1/admin/auth/me');
+        if (code === 429) await page.waitForTimeout(2100);
+        await page.getByRole('button', { name: '인증 다시 확인', exact: true }).click();
+        await page.getByRole('button', { name: '인증 다시 확인', exact: true }).waitFor({ state: 'hidden' });
+      }
+    });
+  } finally { await active.connection.close([]); }
+});
+
+test('느린 조회 중에는 자동 주기가 겹치지 않고 마지막 상세를 유지한다', async () => {
+  const active = await seed({ status: 'RUNNING', committed: false });
+  try {
+    await withPage(async (page) => {
+      await page.goto(`${origin}/admin/ingestion`);
+      await selected(page, active.id); await settled(page);
+      let release; let arrived; let requests = 0;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const received = new Promise((resolve) => { arrived = resolve; });
+      page.on('request', (request) => { if (request.url().includes('/admin/ingestion/')) requests++; });
+      await page.route(statusPath, async (route) => { arrived(); await gate; try { await route.continue(); } catch {} });
+      try {
+        await received;
+        await page.waitForTimeout(5500);
+        assert.equal(requests, 3);
+        assert.equal(await fact(detailRegion(page), '실행 ID'), active.id);
+        assert.equal(await page.getByRole('button', { name: '새로고침', exact: true }).isDisabled(), true);
+      } finally { release(); }
+      await settled(page);
+    });
+  } finally { await active.connection.close([]); }
+});
+
+for (const format of ['seconds', 'date']) {
+  test(`429 ${format} Retry-After 동안 자동과 수동 및 복귀 조회를 차단한 뒤 복구한다`, async () => {
+    const active = await seed({ status: 'RUNNING', committed: false });
+    try {
+      await withPage(async (page) => {
+        await page.goto(`${origin}/admin/ingestion`);
+        await selected(page, active.id); await settled(page);
+        let blocked = false; let until;
+        await page.route(statusPath, (route) => {
+          if (blocked) return route.continue();
+          blocked = true;
+          const header = format === 'seconds' ? '8' : new Date(Date.now() + 8000).toUTCString();
+          until = format === 'seconds' ? Date.now() + 8000 : Date.parse(header);
+          return route.fulfill({ status: 429, headers: { 'Retry-After': header }, json: {} });
+        });
+        await page.getByRole('button', { name: '새로고침', exact: true }).click();
+        await currentRegion(page).getByText('요청이 많습니다. 잠시 후 다시 조회해 주세요.', { exact: true }).waitFor();
+        assert.equal(await page.getByRole('button', { name: '새로고침', exact: true }).isDisabled(), true);
+        let premature = 0;
+        page.on('request', (request) => { if (request.url().includes('/admin/ingestion/') && Date.now() < until) premature++; });
+        await visibility(page, 'hidden'); await visibility(page, 'visible');
+        await page.waitForTimeout(Math.max(0, until - Date.now()) + 100);
+        assert.equal(premature, 0);
+        await currentRegion(page).getByText('수집 중', { exact: true }).waitFor();
+        await selected(page, active.id);
+      });
+    } finally { await active.connection.close([]); }
+  });
+}
+
+test('자동 갱신의 연결 오류는 마지막 상세를 보존하고 후속 조회로 복구한다', async () => {
+  const active = await seed({ status: 'RUNNING', committed: false });
+  try {
+    await withPage(async (page) => {
+      await page.goto(`${origin}/admin/ingestion`);
+      await selected(page, active.id); await settled(page);
+      await page.route(statusPath, (route) => route.abort('failed'));
+      await page.route(detailPath, (route) => route.abort('failed'));
+      await page.route('**/api/v1/admin/ingestion/runs?*', (route) => route.abort('failed'));
+      await currentRegion(page).getByRole('alert').waitFor();
+      await detailRegion(page).getByRole('alert').waitFor();
+      await listRegion(page).getByRole('alert').waitFor();
+      assert.equal(await currentRegion(page).getByText('수집 대기 중', { exact: true }).count(), 0);
+      assert.equal(await fact(detailRegion(page), '실행 ID'), active.id);
+      assert.equal(await detailRegion(page).getByText('0건', { exact: true }).count(), 0);
+      await page.unroute(statusPath); await page.unroute(detailPath); await page.unroute('**/api/v1/admin/ingestion/runs?*');
+      await currentRegion(page).getByText('수집 중', { exact: true }).waitFor();
+      await detailRegion(page).getByRole('alert').waitFor({ state: 'hidden' });
+      await listRegion(page).getByRole('alert').waitFor({ state: 'hidden' });
+    });
+  } finally { await active.connection.close([]); }
+});
+
+test('자동 조회의 실제 인증 만료는 보호 화면과 반복 조회를 제거한다', async () => {
+  const active = await seed({ status: 'RUNNING', committed: false });
+  try {
+    await withPage(async (page, context) => {
+      await page.goto(`${origin}/admin/ingestion`);
+      await selected(page, active.id); await settled(page);
+      await context.clearCookies();
+      await page.waitForURL('**/admin/login');
+      await page.getByLabel('비밀번호', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('region', { name: '선택한 실행 상세', exact: true }).count(), 0);
+      let requests = 0;
+      page.on('request', (request) => { if (request.url().includes('/admin/ingestion/')) requests++; });
+      await page.waitForTimeout(5600);
+      assert.equal(requests, 0);
+      const [row] = await db.query('SELECT status FROM ingestion_runs WHERE id = $1', [active.id]);
+      assert.equal(row.status, 'RUNNING');
+    });
+  } finally { await active.connection.close([]); }
+});
+
+test('상태 조회 사이에 종료돼 상세만 이전 실행 중 응답이어도 최종 결과를 다시 읽는다', async () => {
+  const active = await seed({ status: 'RUNNING', committed: false });
+  try {
+    await withPage(async (page, context) => {
+      await page.goto(`${origin}/admin/ingestion`);
+      await selected(page, active.id); await settled(page);
+      const stale = await (await context.request.get(`${origin}/api/v1/admin/ingestion/runs/${active.id}`)).json();
+      assert.equal(stale.run.status, 'RUNNING');
+      await finishActive(active);
+      await page.route(detailPath, (route) => route.fulfill({ json: stale }));
+      await page.getByRole('button', { name: '새로고침', exact: true }).click();
+      await currentRegion(page).getByText('수집 대기 중', { exact: true }).waitFor();
+      await settled(page);
+      await detailRegion(page).getByText('실행 중', { exact: true }).waitFor();
+      await page.unroute(detailPath);
+      await detailRegion(page).getByText('정상 종료', { exact: true }).waitFor();
+      assert.equal(await fact(detailRegion(page), 'DB 반영 여부'), 'DB 반영 완료');
+    });
+  } finally { await active.connection.close([]); }
+});
