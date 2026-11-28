@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { ingestionRunResponseSchema, ingestionStatusResponseSchema } from '@youth-kkultong/shared';
+import { useEffect, useRef, useState } from 'react';
+import { ingestionRunIdSchema, ingestionRunResponseSchema, ingestionStatusResponseSchema } from '@youth-kkultong/shared';
 import type { IngestionRunView, IngestionStatusResponse } from '@youth-kkultong/shared';
 import { AdminListIcon } from '../admin-list-actions';
 import { useAdminSession } from '../admin-session';
+import { IngestionRunList } from './ingestion-run-list';
 import { IngestionRunDetail } from './ingestion-run-detail';
 import { IngestionIcon, IngestionTime, stageLabels, triggerLabels } from './ingestion-display';
 
@@ -18,7 +19,35 @@ export default function IngestionPage() {
   const [detailAttempt, setDetailAttempt] = useState(0);
   const [status, setStatus] = useState<QueryState<IngestionStatusResponse>>({ status: 'loading' });
   const [selection, setSelection] = useState<{ id: string | null } | null>(null);
+  const [listAttempt, setListAttempt] = useState(0);
+  const detailVersion = useRef(0);
+  const defaultRunId = useRef<string | null>(null);
   const [detail, setDetail] = useState<QueryState<IngestionRunView | null>>({ status: 'loading' });
+
+  useEffect(() => {
+    /** 최초 주소와 뒤로/앞으로 이동에서 선택한 실행 ID 복원 */
+    function restoreSelection(): void {
+      const ids = new URLSearchParams(window.location.search).getAll('runId');
+      detailVersion.current++;
+      if (ids.length) {
+        setDetail({ status: 'loading' });
+        setSelection({ id: ids.length === 1 ? ids[0] : 'invalid' });
+      } else setSelection({ id: defaultRunId.current });
+    }
+    if (new URLSearchParams(window.location.search).has('runId')) restoreSelection();
+    window.addEventListener('popstate', restoreSelection);
+    return () => window.removeEventListener('popstate', restoreSelection);
+  }, []);
+
+  /** 선택을 즉시 반영하고 이전 상세 응답을 무효화한 뒤 주소에 실행 ID 기록 */
+  function selectRun(id: string): void {
+    detailVersion.current++;
+    setDetail({ status: 'loading' });
+    setSelection({ id });
+    const url = new URL(window.location.href);
+    url.searchParams.set('runId', id);
+    window.history.pushState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -36,7 +65,8 @@ export default function IngestionPage() {
         const result = ingestionStatusResponseSchema.parse(await response.json());
         if (!active) return;
         setStatus({ status: 'success', data: result });
-        setSelection({ id: (result.currentRun ?? result.lastRun)?.id ?? null });
+        defaultRunId.current = (result.currentRun ?? result.lastRun)?.id ?? null;
+        setSelection((previous) => previous ?? { id: defaultRunId.current });
       } catch (error) {
         // 페이지를 떠나거나 재조회한 뒤 도착한 이전 응답은 표시 상태를 변경하지 않음
         if (active) setStatus({ status: 'error', message: error instanceof Error && error.message.startsWith('요청이 많습니다.')
@@ -51,6 +81,11 @@ export default function IngestionPage() {
     if (selection === null) return;
     if (selection.id === null) { setDetail({ status: 'success', data: null }); return; }
     const runId = selection.id;
+    if (!ingestionRunIdSchema.safeParse(runId).success) {
+      setDetail({ status: 'error', message: '실행 ID 형식이 올바르지 않습니다. 목록에서 실행을 선택해 주세요.' });
+      return;
+    }
+    const version = ++detailVersion.current;
     const controller = new AbortController();
     let active = true;
     setDetail({ status: 'loading' });
@@ -60,15 +95,15 @@ export default function IngestionPage() {
         const response = await fetch(`/api/v1/admin/ingestion/runs/${runId}`, {
           credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         });
-        if (!active) return;
+        if (!active || version !== detailVersion.current) return;
         if (response.status === 401) { requireLogin(); return; }
         if (response.status === 404) { setDetail({ status: 'error', message: '실행 기록을 찾을 수 없습니다.' }); return; }
         if (!response.ok) throw new Error(response.status === 429 ? '요청이 많습니다. 잠시 후 다시 조회해 주세요.' : '실행 상세를 불러오지 못했습니다.');
         const result = ingestionRunResponseSchema.parse(await response.json());
         if (result.run.id !== runId) throw new Error('실행 ID 응답 오류');
-        if (active) setDetail({ status: 'success', data: result.run });
+        if (active && version === detailVersion.current) setDetail({ status: 'success', data: result.run });
       } catch (error) {
-        if (active) setDetail({ status: 'error', message: error instanceof Error && error.message.startsWith('요청이 많습니다.')
+        if (active && version === detailVersion.current) setDetail({ status: 'error', message: error instanceof Error && error.message.startsWith('요청이 많습니다.')
           ? error.message : '실행 상세를 불러오지 못했습니다. 다시 조회해 주세요.' });
       }
     }
@@ -80,7 +115,7 @@ export default function IngestionPage() {
   return <section className="admin-ingestion" aria-labelledby="ingestion-heading">
     <div className="admin-list-heading ingestion-page-heading"><div><h2 id="ingestion-heading">수집 운영</h2>
       <p className="admin-description">전체 정책 수집의 실행 상태와 DB 반영 결과를 확인합니다. 신규와 변경 내용은 검수 후 공개됩니다.</p></div>
-      <button type="button" className="admin-secondary" disabled={status.status === 'loading'} onClick={() => setStatusAttempt((value) => value + 1)}><AdminListIcon name="refresh" />새로고침</button>
+      <button type="button" className="admin-secondary" disabled={status.status === 'loading'} onClick={() => { setStatusAttempt((value) => value + 1); setDetailAttempt((value) => value + 1); setListAttempt((value) => value + 1); }}><AdminListIcon name="refresh" />새로고침</button>
     </div>
     <section className="ingestion-card" aria-labelledby="ingestion-current-heading" aria-busy={status.status === 'loading'}>
       <div className="ingestion-card-heading"><h3 id="ingestion-current-heading"><IngestionIcon name="activity" />현재 수집 상태</h3>
@@ -115,5 +150,6 @@ export default function IngestionPage() {
             <button type="button" className="admin-secondary" onClick={() => setDetailAttempt((value) => value + 1)}>실행 상세 다시 조회</button></div>
             : detail.data === null ? <div className="ingestion-empty-state"><p>실행 기록 없음</p><span>수집 실행이 기록되면 결과와 반영 여부를 확인할 수 있습니다.</span></div> : <IngestionRunDetail run={detail.data} />}
     </section>
+    <IngestionRunList selectedId={selection?.id ?? null} onSelect={selectRun} attempt={listAttempt} />
   </section>;
 }

@@ -427,3 +427,21 @@ body:has(.admin-page) .header-content { min-height: 64px; width: min(100% - 40px
   .ingestion-counts > div:nth-child(n+5) { grid-column: 1 / -1; padding: 9px 12px; }
   .ingestion-counts:has(.ingestion-long-count) > div:nth-child(-n+4) { grid-column: 1 / -1; }
 }
+
+/* 기록 선택은 현재 상태와 분리하고 모바일은 기존 관리자 표의 세로 배치 재사용 */
+.ingestion-list-limit { display: flex; align-items: center; gap: 8px; color: #334155; font-size: 13px; font-weight: 650; }
+.ingestion-list-limit select { padding: 6px 9px; border: 1px solid #cbd5e1; border-radius: 4px; background: white; color: #334155; font: inherit; }
+.ingestion-list-summary { color: #475569; margin: 0 0 14px; }
+.ingestion-history-table th:nth-child(1) { width: 22%; }
+.ingestion-history-table th:nth-child(2) { width: 13%; }
+.ingestion-history-table th:nth-child(3) { width: 18%; }
+.ingestion-history-table th:nth-child(4) { width: 20%; }
+.ingestion-history-table .ingestion-status-badge { padding: 4px 7px; font-size: 12px; }
+.ingestion-selected-row, .admin-data-table tbody tr.ingestion-selected-row:hover { background: #eff6ff; }
+.ingestion-run-select { display: block; max-width: 100%; padding: 4px; border: 0; border-radius: 4px; background: none; color: #1d4ed8; font: inherit; font-size: 12px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.ingestion-run-select span { display: block; margin-top: 4px; font-weight: 700; font-size: 12px; }
+.ingestion-run-select:focus-visible, .ingestion-list-limit select:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
+.ingestion-run-select[aria-pressed="true"] { color: #1e40af; font-weight: 700; }
+@media (max-width: 1000px) {
+  .ingestion-history-table tbody tr > td { grid-template-columns: 100px minmax(0, 1fr); }
+}

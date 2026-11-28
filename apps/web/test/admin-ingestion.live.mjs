@@ -353,3 +353,146 @@ test('390px 화면에서 모든 집계와 긴 실행 ID를 가로 넘침 없이 
     await page.screenshot({ path: '/tmp/mvp3-step26-mobile.png', fullPage: true });
   }, { width: 390, height: 844 });
 });
+
+const listRegion = (page) => page.getByRole('region', { name: '실행 기록 목록', exact: true });
+
+/** 실제 서버의 페이지 응답과 화면 반영 완료를 함께 확인 */
+async function listAction(page, action) {
+  const pending = page.waitForResponse((response) => /\/api\/v1\/admin\/ingestion\/runs\?/.test(response.url()));
+  await action();
+  const response = await pending;
+  assert.equal(response.status(), 200);
+  const data = await response.json();
+  await listRegion(page).getByText(`총 ${data.pagination.total.toLocaleString('ko-KR')}건 · ${data.pagination.page}페이지`, { exact: true }).waitFor();
+  return data;
+}
+
+/** 선택한 ID가 실제 상세 API의 결과로 표시될 때까지 확인 */
+async function selected(page, id) {
+  await page.waitForFunction((id) => [...document.querySelectorAll('[aria-labelledby="ingestion-detail-heading"] dl > div')]
+      .some((node) => node.querySelector('dt')?.textContent === '실행 ID' && node.querySelector('dd')?.textContent === id), id);
+}
+
+test('실제 혼합 실행 42건의 페이지, 선택 주소, 새로고침과 상단 현재 상태를 유지한다', async () => {
+  const rows = [];
+  for (let i = 0; i < 41; i++) rows.push(await seed({ trigger: ['CLI', 'CRON', 'WEB'][i % 3],
+    status: i % 3 === 0 ? 'FAILED' : 'SUCCESS', committed: i % 3 !== 0 }));
+  const active = await seed({ status: 'RUNNING', committed: false });
+  try {
+    await withPage(async (page) => {
+      const first = await listAction(page, () => page.goto(`${origin}/admin/ingestion`));
+      assert.equal(first.pagination.total, 42);
+      assert.equal(first.items.length, 20);
+      await selected(page, active.id);
+      await listAction(page, () => listRegion(page).getByRole('button', { name: '다음', exact: true }).click());
+      const last = await listAction(page, () => listRegion(page).getByRole('button', { name: '다음', exact: true }).click());
+      assert.equal(last.items.length, 2);
+      const old = last.items.at(-1).id;
+      await listRegion(page).getByRole('button').filter({ hasText: old }).click();
+      await selected(page, old);
+      assert.equal(new URL(page.url()).searchParams.get('runId'), old);
+      assert.equal(await listRegion(page).getByRole('button').filter({ hasText: old }).getAttribute('aria-pressed'), 'true');
+      assert.equal(await fact(currentRegion(page), '현재 실행 ID'), active.id);
+      await listAction(page, () => listRegion(page).getByRole('button', { name: '이전', exact: true }).click());
+      await selected(page, old);
+      await listAction(page, () => page.getByRole('button', { name: '새로고침', exact: true }).click());
+      await selected(page, old);
+      await listRegion(page).getByText('총 42건 · 2페이지', { exact: true }).waitFor();
+      await listAction(page, () => page.reload());
+      await selected(page, old);
+      assert.equal(await fact(currentRegion(page), '현재 실행 ID'), active.id);
+      const fifty = await listAction(page, () => page.getByLabel('표시 개수').selectOption('50'));
+      assert.equal(fifty.items.length, 42);
+      const hundred = await listAction(page, () => page.getByLabel('표시 개수').selectOption('100'));
+      assert.equal(hundred.pagination.limit, 100);
+      await selected(page, old);
+      await page.screenshot({ path: '/tmp/step27-list-desktop.png', fullPage: true });
+      await writeFile('/tmp/step27-list-evidence.json', JSON.stringify({ first, last, selectedId: old, currentId: active.id }, null, 2));
+    });
+  } finally { await active.connection.close([]); }
+});
+
+test('선택 주소 직접 진입과 뒤로/앞으로 이동을 실제 상세 조회로 복원한다', async () => {
+  const a = await seed(); const b = await seed();
+  await withPage(async (page) => {
+    await listAction(page, () => page.goto(`${origin}/admin/ingestion?runId=${a.id}`));
+    await selected(page, a.id);
+    await listRegion(page).getByRole('button').filter({ hasText: b.id }).click();
+    await selected(page, b.id);
+    await page.goBack(); await selected(page, a.id);
+    await page.goForward(); await selected(page, b.id);
+  });
+});
+
+test('느린 이전 상세 응답이 새 선택을 덮어쓰지 않는다', async () => {
+  const a = await seed(); const b = await seed();
+  await withPage(async (page, context) => {
+    const json = await (await context.request.get(`${origin}/api/v1/admin/ingestion/runs/${a.id}`)).json();
+    let release; let arrived;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const received = new Promise((resolve) => { arrived = resolve; });
+    await page.route(`**/api/v1/admin/ingestion/runs/${a.id}`, async (route) => { arrived(); await gate; try { await route.fulfill({ json }); } catch {} });
+    await listAction(page, () => page.goto(`${origin}/admin/ingestion`));
+    await selected(page, b.id);
+    await listRegion(page).getByRole('button').filter({ hasText: a.id }).click();
+    await received;
+    await listRegion(page).getByRole('button').filter({ hasText: b.id }).click();
+    await selected(page, b.id);
+    release();
+    await page.waitForTimeout(150);
+    assert.equal(await fact(detailRegion(page), '실행 ID'), b.id);
+  });
+});
+
+test('없는 ID와 잘못된 주소를 상세 오류로 표시하고 실제 목록 선택으로 복구한다', async () => {
+  const a = await seed();
+  await withPage(async (page) => {
+    await listAction(page, () => page.goto(`${origin}/admin/ingestion?runId=${randomUUID()}`));
+    await detailRegion(page).getByText('실행 기록을 찾을 수 없습니다.', { exact: true }).waitFor();
+    await currentRegion(page).getByText('수집 대기 중', { exact: true }).waitFor();
+    await listRegion(page).getByRole('button').filter({ hasText: a.id }).click(); await selected(page, a.id);
+    await page.goto(`${origin}/admin/ingestion?runId=invalid`);
+    await detailRegion(page).getByText('실행 ID 형식이 올바르지 않습니다. 목록에서 실행을 선택해 주세요.', { exact: true }).waitFor();
+    await listRegion(page).getByRole('button').filter({ hasText: a.id }).click(); await selected(page, a.id);
+  });
+});
+
+test('목록 오류는 실제 상태와 상세를 유지하고 재조회로 복구한다', async () => {
+  const a = await seed();
+  await withPage(async (page) => {
+    await page.route('**/api/v1/admin/ingestion/runs?*', (route) => route.fulfill({ status: 503, json: {} }));
+    await page.goto(`${origin}/admin/ingestion`); await selected(page, a.id);
+    await listRegion(page).getByRole('alert').waitFor();
+    await currentRegion(page).getByText('수집 대기 중', { exact: true }).waitFor();
+    await page.unroute('**/api/v1/admin/ingestion/runs?*');
+    await listAction(page, () => page.getByRole('button', { name: '목록 다시 조회', exact: true }).click());
+    await selected(page, a.id);
+  });
+});
+
+test('총 건수가 줄어든 초과 페이지를 한 번만 마지막 유효 페이지로 복구한다', async () => {
+  for (let i = 0; i < 21; i++) await seed();
+  await withPage(async (page, context) => {
+    await listAction(page, () => page.goto(`${origin}/admin/ingestion`));
+    const response = await context.request.get(`${origin}/api/v1/admin/ingestion/runs?page=1&limit=20`);
+    const original = await response.json();
+    const requests = [];
+    await page.route('**/api/v1/admin/ingestion/runs?*', (route) => {
+      const page = Number(new URL(route.request().url()).searchParams.get('page')); requests.push(page);
+      return route.fulfill({ json: { items: page === 1 ? [original.items[0]] : [], pagination: { page, limit: 20, total: 1, totalPages: 1 } } });
+    });
+    await listRegion(page).getByRole('button', { name: '다음', exact: true }).click();
+    await listRegion(page).getByText('총 1건 · 1페이지', { exact: true }).waitFor();
+    assert.deepEqual(requests, [2, 1]);
+  });
+});
+
+test('모바일 실제 목록에서 선택한 행과 상세를 가로 넘침 없이 표시한다', async () => {
+  const a = await seed({ trigger: 'WEB' }); await seed({ trigger: 'CRON', status: 'FAILED', committed: true });
+  await withPage(async (page) => {
+    await listAction(page, () => page.goto(`${origin}/admin/ingestion`));
+    await listRegion(page).getByRole('button').filter({ hasText: a.id }).click(); await selected(page, a.id);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: '/tmp/step27-list-mobile.png', fullPage: true });
+  }, { width: 390, height: 844 });
+});
