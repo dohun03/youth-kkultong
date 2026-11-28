@@ -28,7 +28,7 @@ import { IngestionLockService } from '../src/modules/ingestion/services/ingestio
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
 
-describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 복구', () => {
+describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 후 실행 기록 정리', () => {
   const schema = `step27_cli_${randomUUID().replaceAll('-', '')}`;
   const environment = loadEnvironment();
   let admin: DataSource;

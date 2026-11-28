@@ -7,13 +7,13 @@ import { IngestionRunsService, IngestionRunRecoveryError } from '../src/modules/
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 
-/** 응답 무한 대기와 늦은 완료가 복구 상태를 바꾸지 못하는지 가상 시간으로 검증 */
-describe('수집 복구의 대기 상한', () => {
+/** 응답 무한 대기와 늦은 완료가 수집 상태 확인 결과를 바꾸지 못하는지 가상 시간으로 검증 */
+describe('수집 실행 기록 정리의 대기 상한', () => {
   const environment = parseEnvironment({ DATABASE_URL: 'postgresql://unit@localhost/test' });
   beforeEach(() => { jest.useFakeTimers(); jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {}); });
   afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
-  /** 첫 복구 연결과 장애 후 읽기 연결을 분리한 테스트 준비 */
+  /** 첫 실행 기록 정리 연결과 장애 후 읽기 연결을 분리한 테스트 준비 */
   function fixture() {
     const source = new DataSource({ type: 'postgres' });
     const connections = [0, 1].map(() => {
@@ -99,7 +99,7 @@ describe('수집 복구의 대기 상한', () => {
     expect(f.connections[0].discard).toHaveBeenCalledTimes(1);
   });
 
-  it('복구와 별도 읽기 연결 모두 실패하면 안전한 503 오류만 전달한다', async () => {
+  it('실행 기록 정리와 별도 읽기 연결 모두 실패하면 안전한 503 오류만 전달한다', async () => {
     const f = fixture();
     for (const connection of f.connections) connection.connect.mockRejectedValueOnce(new Error('password=private'));
     const error = await f.service.recover().catch((failure: unknown) => failure);

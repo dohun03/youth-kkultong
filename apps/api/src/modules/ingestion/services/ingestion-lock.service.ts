@@ -212,7 +212,7 @@ export class IngestionConnection {
 export class IngestionLockService {
   constructor(@Inject(DataSource) private readonly dataSource: DataSource) {}
 
-  /** 수집, 복구 또는 종료 기록에 쓸 독립 연결 준비 */
+  /** 수집, 실행 기록 정리 또는 종료 기록에 쓸 독립 연결 준비 */
   createConnection(queryWait?: number): IngestionConnection {
     return new IngestionConnection(this.dataSource.createQueryRunner(), queryWait);
   }

@@ -15,8 +15,8 @@ import { IngestionLockService, YOUTH_CENTER_INGESTION_LOCK_KEY } from '../src/mo
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
 
-/** 복구 진입점을 실제 별도 PostgreSQL 연결과 독립 소유 프로세스로 검증 */
-describe('재시작 후 수집 실행 복구', () => {
+/** 실행 기록 정리 진입점을 실제 별도 PostgreSQL 연결과 독립 소유 프로세스로 검증 */
+describe('재시작 후 수집 상태 확인과 실행 기록 정리', () => {
   const environment = loadEnvironment();
   const name = `mvp3_step23_${randomUUID().replaceAll('-', '')}`;
   const url = new URL(environment.DATABASE_URL);
@@ -94,7 +94,7 @@ describe('재시작 후 수집 실행 복구', () => {
   });
 
   it.each(['ACCEPTED', 'RUNNING', 'BEFORE_COMMIT', 'AFTER_COMMIT'])(
-    '%s 단계의 독립 프로세스를 종료하고 새 서비스에서 실제 반영 상태를 복구한다', async (mode) => {
+    '%s 단계의 독립 프로세스를 종료하고 새 서비스에서 실제 반영 상태를 판정하고 기록을 정리한다', async (mode) => {
       const child = spawn(process.execPath, [join(__dirname, 'fixtures/ingestion-recovery-worker.cjs'), mode], {
         stdio: ['ignore', 'ignore', 'pipe', 'ipc'], env: { ...process.env, DATABASE_URL: url.href },
       });
@@ -211,7 +211,7 @@ describe('재시작 후 수집 실행 복구', () => {
     expect(await pending).toMatchObject({ isRunning: false, lastRun: { id, status: success ? 'SUCCESS' : 'FAILED', commitOutcome: 'COMMITTED', result } });
   });
 
-  it('복구와 새 접수를 같은 잠금 연결에서 이어가 활성 행 유일성을 유지한다', async () => {
+  it('실행 기록 정리와 새 접수를 같은 잠금 연결에서 이어가 활성 행 유일성을 유지한다', async () => {
     let previous = '';
     await lock.runWithLock(async (runner) => { previous = (await prepare(runner, 'UNKNOWN')).id; });
     await lock.runWithLock(async (runner) => {
@@ -229,7 +229,7 @@ describe('재시작 후 수집 실행 복구', () => {
     finally { await runner.release(); }
   });
 
-  it('잠금 검사나 증거 읽기 실패는 상태 확인 불가이며 후속 조회에서 복구한다', async () => {
+  it('잠금 검사나 증거 읽기 실패는 상태 확인 불가이며 후속 조회에서 상태를 재확인하고 실행 기록을 정리한다', async () => {
     let id = '';
     await lock.runWithLock(async (runner) => { id = (await prepare(runner, 'UNKNOWN')).id; });
     jest.spyOn(lock, 'findOwner').mockRejectedValueOnce(new Error('비공개 DB 오류'));
@@ -249,7 +249,7 @@ describe('재시작 후 수집 실행 복구', () => {
     expect(await service.recover()).toMatchObject({ isRunning: false });
   });
 
-  it('실제 DB 응답이 30초를 넘으면 연결을 폐기하고 후속 복구 전까지 UNKNOWN을 보존한다', async () => {
+  it('실제 DB 응답이 30초를 넘으면 연결을 폐기하고 후속 실행 기록 정리 전까지 UNKNOWN을 보존한다', async () => {
     let id = '';
     await lock.runWithLock(async (runner) => { id = (await prepare(runner, 'UNKNOWN')).id; });
     const before = await readback(id);

@@ -33,7 +33,7 @@ export class IngestionService {
 
   /**
    * 명령줄과 예약 작업이 공유하는 수집 진입점
-   * 중복 실행 확인 → 이전 미완료 실행 복구와 이번 실행 접수 → 전체 수집과 DB 저장 → 종료 기록과 자원 정리 순서로 동작
+   * 중복 실행 확인 → 이전 미완료 실행 기록 정리와 이번 실행 접수 → 전체 수집과 DB 저장 → 종료 기록과 자원 정리 순서로 동작
    */
   async importPolicies(trigger: Extract<IngestionRunTrigger, 'CLI' | 'CRON'> = 'CLI'): Promise<IngestionLockResult<PolicyCollectionSaveResult>> {
     // 잠금 유지와 실행 기록과 본 저장을 함께 다룰 전용 DB 연결 생성

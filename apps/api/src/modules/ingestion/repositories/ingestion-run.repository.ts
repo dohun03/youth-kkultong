@@ -122,7 +122,7 @@ export class IngestionRunRepository {
     }), id, owner, ['RUNNING']);
   }
 
-  /** 정책 저장 시작 전에 반영 상태를 UNKNOWN으로 바꿔, 저장 중 연결이 끊겨도 후속 복구에서 확인할 대상으로 표시 */
+  /** 정책 저장 시작 전에 반영 상태를 UNKNOWN으로 바꿔, 저장 중 연결이 끊겨도 후속 실행 기록 정리에서 확인할 대상으로 표시 */
   async markCommitUnknown(
     manager: EntityManager,
     id: string,

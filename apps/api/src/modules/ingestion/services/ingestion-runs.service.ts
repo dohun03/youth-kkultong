@@ -10,7 +10,7 @@ import type { IngestionLogEntry } from './ingestion-log.service';
 import { IngestionConnection, IngestionLockService, throwCollectedErrors } from './ingestion-lock.service';
 import type { IngestionRun } from '../entities/ingestion-run.entity';
 
-/** 실제 잠금 보유 여부와 DB에 남은 실행 기록을 구분해 담은 복구 상태 */
+/** 실제 잠금 보유 여부와 DB에 남은 실행 기록을 구분해 담은 수집 상태 확인 결과 */
 export interface IngestionRecoveryState {
   isRunning: boolean | null;
   activityWarning: 'STATE_UNVERIFIED' | 'LOCK_WITHOUT_RUN' | null;
@@ -18,7 +18,7 @@ export interface IngestionRecoveryState {
   lastRun: IngestionRun | null;
 }
 
-/** 복구와 후속 기록 조회가 모두 실패했을 때 외부로 던지는 503 계열 오류 */
+/** 실행 상태 확인과 후속 기록 조회가 모두 실패했을 때 외부로 던지는 503 계열 오류 */
 export class IngestionRunRecoveryError extends ServiceUnavailableException {
   readonly stage = 'RUN_STATE';
   constructor(readonly reason: 'STATE_UNVERIFIED' | 'OPERATION_TIMEOUT') {
@@ -27,7 +27,7 @@ export class IngestionRunRecoveryError extends ServiceUnavailableException {
   }
 }
 
-/** 실행 이력의 복구와 종료 상태 확정을 맡는 서비스 */
+/** 남은 실행 기록 정리와 종료 상태 확정을 맡는 서비스 */
 @Injectable()
 export class IngestionRunsService {
   private readonly logger = new Logger(IngestionRunsService.name);
@@ -38,7 +38,7 @@ export class IngestionRunsService {
     @Inject(IngestionLockService) private readonly lockService: IngestionLockService,
   ) {}
 
-  /** 새 연결로 수집 잠금과 실행 기록을 점검하고 중단된 실행을 복구 */
+  /** 새 연결로 수집 잠금과 실행 기록을 점검하고 중단된 실행의 기록을 정리 */
   async recover(): Promise<IngestionRecoveryState> {
     try {
       // inspectLock = true를 넘겨 수집 잠금 획득 가능 여부를 함께 확인
@@ -62,7 +62,7 @@ export class IngestionRunsService {
       try { this.logger.warn(`수집 상태 확인 실패: RUN_STATE / ${reason}`); }
       catch { /* 경고 로그 출력 실패 무시 */ }
 
-      // 잠금 조회나 복구 중 망가졌을 수 있는 연결은 버리고, 새 연결로 최근 기록만 최소 조회
+      // 잠금 조회나 실행 기록 정리 중 망가졌을 수 있는 연결은 버리고, 새 연결로 최근 기록만 최소 조회
       const lastRun = await this.withRecoveryConnection((runner) => this.runRepository.findLatest(runner.manager));
       return { isRunning: null, activityWarning: 'STATE_UNVERIFIED', currentRun: null, lastRun };
     }
@@ -75,7 +75,7 @@ export class IngestionRunsService {
     const owner = await this.lockService.getOwner(runner);
     await runner.startTransaction();
 
-    // 복구 대상 실행 행을 잠근 뒤 미완료 상태를 정리
+    // 정리 대상 실행 행을 잠근 뒤 미완료 상태를 정리
     for (const { run, owner } of await this.runRepository.lockForRecovery(runner.manager)) {
       // 끝맺지 못한 채 멈춘 실행은 프로세스 중단으로 기록
       if (run.status === 'ACCEPTED' || run.status === 'RUNNING') {
@@ -92,7 +92,7 @@ export class IngestionRunsService {
     return owner;
   }
 
-  /** 복구용 DB 연결을 열고 검사한 뒤, 오류 발생 시 연결을 폐기하고 표준 오류로 변환 */
+  /** 실행 상태 확인과 기록 정리에 쓸 DB 연결을 열고 검사한 뒤, 오류 발생 시 연결을 폐기하고 표준 오류로 변환 */
   private async withRecoveryConnection<T>(
     work: (runner: QueryRunner, acquired: boolean) => Promise<T>, inspectLock = false,
   ): Promise<T> {
@@ -180,7 +180,7 @@ export class IngestionRunsService {
     Object.assign(entry, logResult(run.commitOutcome, run.result));
 
     // 실행 행을 잠근 상태에서 수집 연결을 반환해 세션 잠금 해제
-    // 다음 수집이 시작되어도 이 실행 행의 복구는 아래 종료 트랜잭션이 끝날 때까지 대기
+    // 다음 수집이 시작되어도 이 실행 행의 상태 정리는 아래 종료 트랜잭션이 끝날 때까지 대기
     await original.close(errors);
     connection.check();
 
