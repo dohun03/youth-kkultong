@@ -229,7 +229,7 @@ export function AdminSessionShell({ children }: { children: ReactNode }) {
           <button className="admin-logout" onClick={() => void logout()} disabled={loggingOut}>{loggingOut ? '로그아웃 중…' : '로그아웃'}</button></div>
       </header>
       <nav aria-label="관리자 메뉴" className="admin-nav">
-        {[['/admin/reviews', '검수 대기'], ['/admin/history', '처리 이력'], ['/admin/missing', '누락 정책']].map(([href, label]) =>
+        {[['/admin/reviews', '검수 대기'], ['/admin/history', '처리 이력'], ['/admin/missing', '누락 정책'], ['/admin/ingestion', '수집 운영']].map(([href, label]) =>
           <Link key={href} href={href} aria-current={pathname === href ? 'page' : undefined}>{label}</Link>)}
       </nav>
       {authError && <div className="admin-auth-notice" role="status"><span>{authError} 현재 화면은 유지됩니다.</span>
