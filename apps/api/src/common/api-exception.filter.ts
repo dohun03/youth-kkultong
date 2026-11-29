@@ -2,6 +2,7 @@ import { Catch, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import type { ArgumentsHost, ExceptionFilter } from '@nestjs/common';
 import { STATUS_CODES } from 'node:http';
 import { CannotExecuteNotConnectedError, QueryFailedError, TypeORMError } from 'typeorm';
+import { ingestionRunIdSchema } from '@youth-kkultong/shared';
 
 // HTTP 503으로 처리할 PostgreSQL·네트워크 연결 오류 코드.
 const connectionErrorCodes = new Set([
@@ -23,6 +24,7 @@ const adminErrors: Record<string, { status: number; message: string }> = {
   ADMIN_ORIGIN_FORBIDDEN: { status: 403, message: '허용되지 않은 관리자 요청 출처입니다.' },
   REVIEW_NOT_FOUND: { status: 404, message: '검수 후보를 찾을 수 없습니다.' },
   INGESTION_RUN_NOT_FOUND: { status: 404, message: '수집 실행 기록을 찾을 수 없습니다.' },
+  INGESTION_ALREADY_RUNNING: { status: 409, message: '수집이 이미 진행 중입니다. 원래 요청의 접수 여부를 다시 확인해 주세요.' },
   REVIEW_NOT_PENDING: { status: 409, message: '이미 처리된 검수 후보입니다.' },
   REVIEW_CONTENT_CONFLICT: { status: 409, message: '검수 내용이 변경되었습니다. 다시 조회해 주세요.' },
   REVIEW_BASE_CONFLICT: { status: 409, message: '공개 기준이 변경되었습니다. 다시 조회해 주세요.' },
@@ -77,6 +79,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
     host.switchToHttp().getResponse().status(status).json({
       code,
       message,
+      ...(code === 'INGESTION_ALREADY_RUNNING' ? {
+        currentRunId: typeof body === 'object' && body !== null && 'currentRunId' in body
+          ? ingestionRunIdSchema.safeParse(body.currentRunId).data ?? null : null,
+      } : {}),
     });
   }
 }

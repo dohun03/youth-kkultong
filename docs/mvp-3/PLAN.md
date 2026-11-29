@@ -2,7 +2,7 @@
 
 > 저장 위치: `docs/mvp-3/PLAN.md`  
 > 기준: PRD v0.14, ARCHITECTURE v0.9, MVP3 SPEC v0.3
-> 작성일: 2026-11-08, 수정일: 2026-11-28, 상태: Step 1~28 완료, 별도 관리자 UX 개선
+> 작성일: 2026-11-08, 수정일: 2026-11-28, 상태: Step 1~29 완료, 별도 관리자 UX 개선
 
 이 문서는 작업 순서와 Step별 완료 조건을 관리한다. 기능, DB, API와 예외의 세부 기준은 [SPEC](SPEC.md), 공통 작업 규칙은 [AGENT_RULES](../AGENT_RULES.md)를 따른다.
 
@@ -373,8 +373,8 @@ Step 24 후속 리팩토링에서 접수와 종료 호출을 단순화하고 진
 
 **설명:** 웹은 실행 접수 응답만 먼저 받고 서버는 기존 수집을 계속 진행하게 한다.
 
-- [ ] 공통 수집에 웹 접수 완료 신호를 연결하고 관리자 실행 POST에서 requestId와 처리자를 전달한다.
-- [ ] 기록 확정 후 응답, 중복 접수, 접수 오류와 응답 유실, 연결 종료 후 작업 지속을 실제 HTTP로 검증한다. 같은 requestId의 접수 COMMIT 전 일시적 409와 동일 ID 상태 재확인도 재현한다.
+- [x] 공통 수집에 웹 접수 완료 신호를 연결하고 관리자 실행 POST에서 requestId와 처리자를 전달한다.
+- [x] 기록 확정 후 응답, 중복 접수, 접수 오류와 응답 유실, 연결 종료 후 작업 지속을 실제 HTTP로 검증한다. 같은 requestId의 접수 COMMIT 전 일시적 409와 동일 ID 상태 재확인도 재현한다.
 
 **주요 위치:** `ingestion/services/ingestion.service.ts`, `admin/controllers/admin-ingestion.controller.ts`.
 **완료 조건:** 수집 완료 전에 실행 ID를 반환하며 중복 요청에도 동일 실행을 확인할 수 있다.

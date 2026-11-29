@@ -95,8 +95,14 @@ export class IngestionRunsService {
     return { run: this.toView(run)! };
   }
 
+  /** 별도 연결에서 웹 요청의 확정된 접수 행 조회 */
+  async findByRequestId(requestId: string): Promise<IngestionRunView | null> {
+    const run = await this.withRecoveryConnection((runner) => this.runRepository.findByRequestId(runner.manager, requestId));
+    return this.toView(run);
+  }
+
   /** 목록, 상세와 상태 응답에서 사용할 실행 한 건의 필드를 명시적으로 선택 */
-  private toView(run: IngestionRun | null): IngestionRunView | null {
+  toView(run: IngestionRun | null): IngestionRunView | null {
     if (!run) return null;
     return {
       id: run.id, source: run.source, trigger: run.trigger, requestId: run.requestId, requestedBy: run.requestedBy,
