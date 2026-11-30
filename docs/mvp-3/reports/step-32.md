@@ -3,7 +3,7 @@
 - 작성 시각: 2026-11-30 17:48 KST(한국 표준시)
 - Step 목표: 전체 회귀를 실행하고 T3-01~51의 검증 근거와 남은 인수 조건을 연결
 - 실행 환경: Node.js 24.18.0, PostgreSQL 17.11, 실제 NestJS API와 Next.js 프록시, 설치된 Chromium
-- 상태: Step 32 완료. 후속 [Step 33 웹 인수](step-33.md)와 [Step 34 복원·전환 재현](step-34.md) 완료, 대상 적용 및 전체 최종 판정은 Step 35에 남긴다.
+- 상태: Step 32 완료. 후속 [Step 33 웹 인수](step-33.md)와 [Step 34 복원·전환 재현](step-34.md) 완료, [Step 35 대상 적용 및 최종 인수](step-35.md) 완료.
 
 ## 0. 한눈에 보기
 
@@ -35,63 +35,63 @@ flowchart TD
 
 ## 2. SPEC 대비 확인과 T3-01~51 대응표
 
-경로 약어: API 테스트는 `apps/api/test/`, 웹 테스트는 `apps/web/test/`다. 아래 파일은 상대 경로로 해당 폴더에서 찾는다. `기존 근거`는 이번 Step의 재실행과 구분한 이전 실제 실행 기록이다. 후속 항목의 미실행은 현재 회귀 통과와 별개이며 전체 시나리오의 최종 충족 판정은 Step 35에서 한다.
+경로 약어: API 테스트는 `apps/api/test/`, 웹 테스트는 `apps/web/test/`다. 아래 파일은 상대 경로로 해당 폴더에서 찾는다. `기존 근거`는 이번 Step의 재실행과 구분한 이전 실제 실행 기록이다. 후속 항목의 미실행은 현재 회귀 통과와 별개이며 전체 시나리오의 최종 충족 판정은 [Step 35](step-35.md)에서 모두 충족으로 확정했다.
 
-후속 갱신(2026-11-30): [Step 33 웹 인수](step-33.md)와 [Step 34 실제 복원·전환 재현](step-34.md)이 완료됐다. Step 32 회귀 결과는 당시 기록을 유지하고 마지막 열에는 후속 완료와 남은 Step 35를 반영했다.
+후속 갱신(2026-11-30): [Step 33 웹 인수](step-33.md)와 [Step 34 실제 복원·전환 재현](step-34.md)이 완료됐다. Step 32 회귀 결과는 당시 기록을 유지하고 마지막 열에는 Step 35까지의 후속 완료와 최종 충족 판정을 반영했다.
 
 | 번호 | 확인할 결과 | 검증 위치 | Step 32 결과 | 후속 인수 상태 / 담당 Step |
 |---|---|---|---|---|
-| T3-01 | 60개 원본 필드의 유일한 매핑과 비교 제외 | API `policy-review-importance.spec.ts` | 회귀 통과 | 전체 최종 판정 / 35 |
-| T3-02 | 단독·혼합 최고 등급과 NEW의 NULL | API `policy-review-importance.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-03 | 미분류 필드 HIGH, 정렬된 키와 상세 안내 | API `policy-review-importance.spec.ts`, `admin-reviews.integration.spec.ts`; 웹 `admin-importance.live.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-04 | NULL, 누락, 공백, 배열과 중첩 객체 비교 | API `policy-field-diff.spec.ts`, `policy-review-importance.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-05 | 조회수 제외와 수정 시각 LOW, 후보 규칙 유지 | API `policy-review-importance.spec.ts`, `ingestion-success.integration.spec.ts`, `youth-center-policy-hash.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-06 | 손상·차이 없음 HIGH와 기존 승인 검증 | API `policy-review-importance.spec.ts`, `policy-review-checks.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-07 | 과거 스냅샷 기준 보존과 목록·상세 동일 분류 | API `admin-reviews.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-08 | 제목·유형·중요도 AND와 잘못된 query 거부 | API `admin-validation.spec.ts`, `admin-reviews.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-09 | 전체 후보의 세 정렬과 시간·UUID(고유 식별자) 동률 | API `policy-review-pending-list.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-10 | 뒤쪽 중요 후보도 분류·필터 후 페이지 분리 | API `policy-review-pending-list.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-11 | 0건·초과 페이지와 처리 후 마지막 페이지 복구 | API `policy-review-pending-list.integration.spec.ts`; 웹 `admin-importance.live.mjs`, `admin-reviews.browser.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-12 | 관리자 20/50/100과 기존 이력·누락·공개 계약 | API `admin-reviews.integration.spec.ts`, `admin-missing-policies.integration.spec.ts`, `policy-search.integration.spec.ts`; 웹 `admin-history.browser.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-13 | 5,000건의 세 정렬 p95, SELECT 횟수와 메모리 | API `admin-review-list-performance.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-14 | 상세 복귀와 새로고침의 전체 목록 조건 복원 | 웹 `admin-importance.live.mjs`, `admin-reviews.browser.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-15 | 잘못된 세션·저장소 오류와 신규+중요도 정리 | 웹 `admin-reviews.browser.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-16 | 현재 페이지만 선택, 이동·재조회 시 초기화 | 웹 `admin-reviews.browser.mjs`, `admin-importance.live.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-17 | 모달 확인·사유·중복 제출과 키보드 초점 | 웹 `admin-batch-reviews.browser.mjs`, `admin-accessibility.browser.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-18 | 1~100건, 중복·한 항목 오류의 전체 쓰기 차단 | API `admin-batch-validation.spec.ts`, `admin-batch-reviews.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-19 | 후보별 잠금·해시와 공개 UUID·조회수 보존 | API `policy-reviews-batch.integration.spec.ts`, `policy-review-approval.integration.spec.ts`; 웹 `admin-flow.live.mjs` | 회귀 통과 | 최종 판정 / 35 |
-| T3-20 | 공통 거절 사유, 공개 보존과 동일 해시 재수집 | API `policy-reviews-batch.integration.spec.ts`, `policy-review-rejection.integration.spec.ts`, `policy-collection-write.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-21 | 혼합 결과, 집계 합과 뒤 후보 계속 처리 | API `policy-reviews-batch.integration.spec.ts`, `admin-batch-reviews.integration.spec.ts`; 웹 `admin-importance.live.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-22 | 일괄·개별·수집의 경쟁과 중복 방지 | API `policy-review-concurrency.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-23 | 잠금 시간 초과, 실제 교착과 재시도·뒤 후보 | API `policy-review-batch-execution.integration.spec.ts`, `admin-batch-reviews.integration.spec.ts`의 신규 실제 교착 2건 | 회귀 통과, 실제 교착 2건 포함 | 최종 판정 / 35 |
-| T3-24 | 확정 응답 유실, 실제 프록시 100건·30초와 DB 무응답 | API `policy-review-batch-execution.integration.spec.ts`, `admin-batch-reviews.integration.spec.ts`; 웹 `admin-importance.live.mjs`의 100건 승인·거절과 프록시 제한 | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-25 | 현재 관측값과 원래 성공 구분, 탭 복귀와 모달 유지 | 웹 `admin-batch-reviews.browser.mjs`, `admin-importance.live.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-26 | 인증·Origin과 64KiB·16KiB 경계 | API `admin-access.spec.ts`, `request-body-limits.spec.ts`, `admin-batch-reviews.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-27 | Migration 보존과 실행 테이블 제약조건 | API `ingestion-run-migration.integration.spec.ts`, `policy-review-migration.integration.spec.ts` | 회귀 통과 | 별도 전환·복원 완료([Step 34](step-34.md)), 대상 적용 / 35 |
-| T3-28 | 시작 버튼 중복 방지와 완료 전 202·실행 ID | API `admin-ingestion-start.integration.spec.ts`; 웹 `admin-ingestion.live.mjs`; 기존 [Step 30 실제 버튼 수집](step-30.md) | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 대상 첫 수집·최종 판정 / 35 |
-| T3-29 | 같은 requestId의 접수 전후 경쟁과 중복 방지 | API `admin-ingestion-start.integration.spec.ts`; 기존 [Step 31 프록시·프로세스](step-31.md) | 회귀 통과 | 최종 판정 / 35 |
-| T3-30 | 응답 유실, 재진입·타 경로·저장소 오류와 ID 보존 | 웹 `admin-ingestion.live.mjs`; 기존 [Step 31 CLI/Cron(예약 실행) 중 원래 요청 조회](step-31.md) | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-31 | 세 경로 잠금 선점과 CLI(명령줄 실행) 종료 코드 2 | API `ingestion-cli-process.integration.spec.ts`; 기존 [Step 31 여섯 선점 순서](step-31.md)의 `ingestion-paths.live.mjs` | 회귀 통과 | 대상 환경 단일 API·예약 확인 / 35 |
-| T3-32 | 접수 쓰기 실패·확정 응답 유실·무응답과 외부 호출 차단 | API `admin-ingestion-start.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-33 | 정책·반영 증거 원자성과 정상 시각·같은 runId 로그 | API `ingestion-run.integration.spec.ts`, `ingestion-runs.integration.spec.ts`, `admin-ingestion.integration.spec.ts`; 기존 [Step 31 실제 외부 세 경로](step-31.md) | 회귀 통과 | 실제 첫 수집·복원 보존 완료([Step 34](step-34.md)), 대상 첫 수집·로그 / 35 |
-| T3-34 | 실행 증거 쓰기 실패 시 정책·후보·조회수·누락 롤백 | API `ingestion-run.integration.spec.ts`, `policy-collection-write.integration.spec.ts` | 회귀 통과 | 롤백 회귀·복원·전환 데이터 대조 완료([Step 34](step-34.md)), 최종 판정 / 35 |
-| T3-35 | 외부·검증·변환·해시 실패의 상태와 NULL 집계 | API `ingestion-run.spec.ts`, `ingestion-failure.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-36 | 확정 응답 유실·무응답과 늦은 응답, 증거 복원 | API `ingestion-run.integration.spec.ts`, `ingestion-recovery.integration.spec.ts`, `ingestion-lock.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-37 | 로그·롤백·잠금·연결 정리 실패와 무응답 | API `ingestion-log.spec.ts`, `ingestion-run.spec.ts`, `ingestion-lock.spec.ts`, `ingestion-lock.integration.spec.ts`, `ingestion-cli-process.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-38 | 세 저장 전 경계 강제 종료 후 중단·반영 구분 | API `ingestion-recovery.integration.spec.ts`; 기존 [Step 31 세 경로 강제 종료](step-31.md) | 회귀 통과 | 최종 판정 / 35 |
-| T3-39 | COMMIT 후 강제 종료의 확정 집계 보존 | API `ingestion-recovery.integration.spec.ts`; 기존 [Step 31 세 경로 강제 종료](step-31.md) | 회귀 통과 | 최종 판정 / 35 |
-| T3-40 | API 재시작 중 별도 CLI의 소유 세션과 상태 유지 | API `admin-ingestion.integration.spec.ts`, `ingestion-recovery.integration.spec.ts`; 기존 [Step 31 실제 CLI 유지](step-31.md) | 회귀 통과 | 최종 판정 / 35 |
-| T3-41 | 오래된 행·PID 재사용·대응 행 없는 잠금 구분 | API `ingestion-recovery.integration.spec.ts`, `admin-ingestion.integration.spec.ts`; 웹 `admin-ingestion.live.mjs` | 회귀 통과 | 최종 판정 / 35 |
-| T3-42 | 종료·접수·정리 경쟁과 종료 로그 지연·DB 무응답 | API `ingestion-runs.integration.spec.ts`, `ingestion-recovery.integration.spec.ts`; 기존 [Step 31 행 잠금과 로그 지연](step-31.md) | 회귀 통과 | 최종 판정 / 35 |
-| T3-43 | DB·잠금 확인 불가를 idle로 오인하지 않고 회복 | API `admin-ingestion.integration.spec.ts`, `ingestion-recovery.integration.spec.ts`; 기존 [Step 31 실제 DB 접속 차단과 복구](step-31.md); 웹 `admin-ingestion.live.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-44 | 최초 인증·탭 복귀, 통신 오류·401·429와 requestId 보존 | 웹 `admin-auth.browser.mjs`, `admin-ingestion.live.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-45 | SQL·비밀값·HTML 비노출과 텍스트 표시 | API `admin-ingestion.integration.spec.ts`, `admin-ingestion-contract.spec.ts`, `admin-batch-reviews.integration.spec.ts`; 웹 `admin-ingestion.live.mjs` | 회귀 통과 | 최종 판정 / 35 |
-| T3-46 | 기존 공개·관리자·개별 검수·이력·누락·CLI·Cron 유지 | API 전체 99개 파일; 웹 `*.e2e.mjs`, `*.browser.mjs`, `admin-flow.live.mjs`, `admin-recovery.live.mjs`, `admin-importance.live.mjs`, `admin-ingestion.live.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-47 | 실행 요약을 포함한 백업을 별도 빈 DB에 실제 복원 | Step 32에서는 미실행, 후속 [Step 34 실제 복원](step-34.md) | Step 32 당시 미실행 | 실제 실행 증거 포함 빈 DB 복원 완료([Step 34](step-34.md)), 최종 판정 / 35 |
-| T3-48 | 혼합 실행의 접수 시각·ID 정렬, 20/50/100·query·인증 | API `admin-ingestion.integration.spec.ts` | 회귀 통과 | 최종 판정 / 35 |
-| T3-49 | 과거 상세·페이지·선택 주소와 탭 복귀 상태 유지 | 웹 `admin-ingestion.live.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-50 | 실행 중 과거 상세 유지와 새 접수의 상세·첫 페이지 | 웹 `admin-ingestion.live.mjs`; 기존 [Step 31 경쟁](step-31.md) | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
-| T3-51 | 빈 기록·초과 페이지·없는 ID와 영역별 오류·재시도 | API `admin-ingestion.integration.spec.ts`; 웹 `admin-ingestion.live.mjs` | 회귀 통과 | 웹 인수 완료([Step 33](step-33.md)), 최종 판정 / 35 |
+| T3-01 | 60개 원본 필드의 유일한 매핑과 비교 제외 | API `policy-review-importance.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-02 | 단독·혼합 최고 등급과 NEW의 NULL | API `policy-review-importance.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-03 | 미분류 필드 HIGH, 정렬된 키와 상세 안내 | API `policy-review-importance.spec.ts`, `admin-reviews.integration.spec.ts`; 웹 `admin-importance.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-04 | NULL, 누락, 공백, 배열과 중첩 객체 비교 | API `policy-field-diff.spec.ts`, `policy-review-importance.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-05 | 조회수 제외와 수정 시각 LOW, 후보 규칙 유지 | API `policy-review-importance.spec.ts`, `ingestion-success.integration.spec.ts`, `youth-center-policy-hash.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-06 | 손상·차이 없음 HIGH와 기존 승인 검증 | API `policy-review-importance.spec.ts`, `policy-review-checks.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-07 | 과거 스냅샷 기준 보존과 목록·상세 동일 분류 | API `admin-reviews.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-08 | 제목·유형·중요도 AND와 잘못된 query 거부 | API `admin-validation.spec.ts`, `admin-reviews.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-09 | 전체 후보의 세 정렬과 시간·UUID(고유 식별자) 동률 | API `policy-review-pending-list.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-10 | 뒤쪽 중요 후보도 분류·필터 후 페이지 분리 | API `policy-review-pending-list.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-11 | 0건·초과 페이지와 처리 후 마지막 페이지 복구 | API `policy-review-pending-list.integration.spec.ts`; 웹 `admin-importance.live.mjs`, `admin-reviews.browser.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-12 | 관리자 20/50/100과 기존 이력·누락·공개 계약 | API `admin-reviews.integration.spec.ts`, `admin-missing-policies.integration.spec.ts`, `policy-search.integration.spec.ts`; 웹 `admin-history.browser.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-13 | 5,000건의 세 정렬 p95, SELECT 횟수와 메모리 | API `admin-review-list-performance.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-14 | 상세 복귀와 새로고침의 전체 목록 조건 복원 | 웹 `admin-importance.live.mjs`, `admin-reviews.browser.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-15 | 잘못된 세션·저장소 오류와 신규+중요도 정리 | 웹 `admin-reviews.browser.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-16 | 현재 페이지만 선택, 이동·재조회 시 초기화 | 웹 `admin-reviews.browser.mjs`, `admin-importance.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-17 | 모달 확인·사유·중복 제출과 키보드 초점 | 웹 `admin-batch-reviews.browser.mjs`, `admin-accessibility.browser.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-18 | 1~100건, 중복·한 항목 오류의 전체 쓰기 차단 | API `admin-batch-validation.spec.ts`, `admin-batch-reviews.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-19 | 후보별 잠금·해시와 공개 UUID·조회수 보존 | API `policy-reviews-batch.integration.spec.ts`, `policy-review-approval.integration.spec.ts`; 웹 `admin-flow.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-20 | 공통 거절 사유, 공개 보존과 동일 해시 재수집 | API `policy-reviews-batch.integration.spec.ts`, `policy-review-rejection.integration.spec.ts`, `policy-collection-write.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-21 | 혼합 결과, 집계 합과 뒤 후보 계속 처리 | API `policy-reviews-batch.integration.spec.ts`, `admin-batch-reviews.integration.spec.ts`; 웹 `admin-importance.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-22 | 일괄·개별·수집의 경쟁과 중복 방지 | API `policy-review-concurrency.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-23 | 잠금 시간 초과, 실제 교착과 재시도·뒤 후보 | API `policy-review-batch-execution.integration.spec.ts`, `admin-batch-reviews.integration.spec.ts`의 신규 실제 교착 2건 | 회귀 통과, 실제 교착 2건 포함 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-24 | 확정 응답 유실, 실제 프록시 100건·30초와 DB 무응답 | API `policy-review-batch-execution.integration.spec.ts`, `admin-batch-reviews.integration.spec.ts`; 웹 `admin-importance.live.mjs`의 100건 승인·거절과 프록시 제한 | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-25 | 현재 관측값과 원래 성공 구분, 탭 복귀와 모달 유지 | 웹 `admin-batch-reviews.browser.mjs`, `admin-importance.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-26 | 인증·Origin과 64KiB·16KiB 경계 | API `admin-access.spec.ts`, `request-body-limits.spec.ts`, `admin-batch-reviews.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-27 | Migration 보존과 실행 테이블 제약조건 | API `ingestion-run-migration.integration.spec.ts`, `policy-review-migration.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-28 | 시작 버튼 중복 방지와 완료 전 202·실행 ID | API `admin-ingestion-start.integration.spec.ts`; 웹 `admin-ingestion.live.mjs`; 기존 [Step 30 실제 버튼 수집](step-30.md) | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-29 | 같은 requestId의 접수 전후 경쟁과 중복 방지 | API `admin-ingestion-start.integration.spec.ts`; 기존 [Step 31 프록시·프로세스](step-31.md) | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-30 | 응답 유실, 재진입·타 경로·저장소 오류와 ID 보존 | 웹 `admin-ingestion.live.mjs`; 기존 [Step 31 CLI/Cron(예약 실행) 중 원래 요청 조회](step-31.md) | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-31 | 세 경로 잠금 선점과 CLI(명령줄 실행) 종료 코드 2 | API `ingestion-cli-process.integration.spec.ts`; 기존 [Step 31 여섯 선점 순서](step-31.md)의 `ingestion-paths.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-32 | 접수 쓰기 실패·확정 응답 유실·무응답과 외부 호출 차단 | API `admin-ingestion-start.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-33 | 정책·반영 증거 원자성과 정상 시각·같은 runId 로그 | API `ingestion-run.integration.spec.ts`, `ingestion-runs.integration.spec.ts`, `admin-ingestion.integration.spec.ts`; 기존 [Step 31 실제 외부 세 경로](step-31.md) | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-34 | 실행 증거 쓰기 실패 시 정책·후보·조회수·누락 롤백 | API `ingestion-run.integration.spec.ts`, `policy-collection-write.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-35 | 외부·검증·변환·해시 실패의 상태와 NULL 집계 | API `ingestion-run.spec.ts`, `ingestion-failure.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-36 | 확정 응답 유실·무응답과 늦은 응답, 증거 복원 | API `ingestion-run.integration.spec.ts`, `ingestion-recovery.integration.spec.ts`, `ingestion-lock.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-37 | 로그·롤백·잠금·연결 정리 실패와 무응답 | API `ingestion-log.spec.ts`, `ingestion-run.spec.ts`, `ingestion-lock.spec.ts`, `ingestion-lock.integration.spec.ts`, `ingestion-cli-process.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-38 | 세 저장 전 경계 강제 종료 후 중단·반영 구분 | API `ingestion-recovery.integration.spec.ts`; 기존 [Step 31 세 경로 강제 종료](step-31.md) | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-39 | COMMIT 후 강제 종료의 확정 집계 보존 | API `ingestion-recovery.integration.spec.ts`; 기존 [Step 31 세 경로 강제 종료](step-31.md) | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-40 | API 재시작 중 별도 CLI의 소유 세션과 상태 유지 | API `admin-ingestion.integration.spec.ts`, `ingestion-recovery.integration.spec.ts`; 기존 [Step 31 실제 CLI 유지](step-31.md) | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-41 | 오래된 행·PID 재사용·대응 행 없는 잠금 구분 | API `ingestion-recovery.integration.spec.ts`, `admin-ingestion.integration.spec.ts`; 웹 `admin-ingestion.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-42 | 종료·접수·정리 경쟁과 종료 로그 지연·DB 무응답 | API `ingestion-runs.integration.spec.ts`, `ingestion-recovery.integration.spec.ts`; 기존 [Step 31 행 잠금과 로그 지연](step-31.md) | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-43 | DB·잠금 확인 불가를 idle로 오인하지 않고 회복 | API `admin-ingestion.integration.spec.ts`, `ingestion-recovery.integration.spec.ts`; 기존 [Step 31 실제 DB 접속 차단과 복구](step-31.md); 웹 `admin-ingestion.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-44 | 최초 인증·탭 복귀, 통신 오류·401·429와 requestId 보존 | 웹 `admin-auth.browser.mjs`, `admin-ingestion.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-45 | SQL·비밀값·HTML 비노출과 텍스트 표시 | API `admin-ingestion.integration.spec.ts`, `admin-ingestion-contract.spec.ts`, `admin-batch-reviews.integration.spec.ts`; 웹 `admin-ingestion.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-46 | 기존 공개·관리자·개별 검수·이력·누락·CLI·Cron 유지 | API 전체 99개 파일; 웹 `*.e2e.mjs`, `*.browser.mjs`, `admin-flow.live.mjs`, `admin-recovery.live.mjs`, `admin-importance.live.mjs`, `admin-ingestion.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-47 | 실행 요약을 포함한 백업을 별도 빈 DB에 실제 복원 | Step 32에서는 미실행, 후속 [Step 34 실제 복원](step-34.md) | Step 32 당시 미실행 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-48 | 혼합 실행의 접수 시각·ID 정렬, 20/50/100·query·인증 | API `admin-ingestion.integration.spec.ts` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-49 | 과거 상세·페이지·선택 주소와 탭 복귀 상태 유지 | 웹 `admin-ingestion.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-50 | 실행 중 과거 상세 유지와 새 접수의 상세·첫 페이지 | 웹 `admin-ingestion.live.mjs`; 기존 [Step 31 경쟁](step-31.md) | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
+| T3-51 | 빈 기록·초과 페이지·없는 ID와 영역별 오류·재시도 | API `admin-ingestion.integration.spec.ts`; 웹 `admin-ingestion.live.mjs` | 회귀 통과 | 최종 충족([Step 35](step-35.md)), Step 33~35 후속 인수 완료 |
 
 ## 3. 테스트 결과
 
@@ -328,8 +328,8 @@ API 변경 없음. 기존 인증 쿠키와 Origin(요청 출처)을 지정한 `p
 
 ## 8. 남은 문제와 미검증 범위
 
-- Step 32 범위의 미해결 실패는 없다. 당시 PLAN의 Step 32 두 항목만 완료로 표시했다. T3-47과 후속 연결 인수·전환은 당시 미실행이었으며, 후속 Step 33~34 완료 근거는 현재 대응표에 연결했다. 전체 MVP3 완료 판정은 Step 35에 남긴다.
-- Step 32 종료 시점에는 Step 33~35가 미실행이었다. 후속 [Step 33 연결 웹 인수](step-33.md)와 [Step 34 실제 복원·전환 재현](step-34.md)은 완료됐고, Step 35의 대상 환경 전환·첫 수집·전체 최종 판정은 남아 있다.
+- Step 32 범위의 미해결 실패는 없다. 당시 PLAN의 Step 32 두 항목만 완료로 표시했다. T3-47과 후속 연결 인수·전환은 당시 미실행이었으며, 후속 Step 33~35 완료 근거는 현재 대응표에 연결했다. 전체 MVP3 완료는 [Step 35](step-35.md)에서 판정했다.
+- Step 32 종료 시점에는 Step 33~35가 미실행이었다. 후속 [Step 33 연결 웹 인수](step-33.md)와 [Step 34 실제 복원·전환 재현](step-34.md)은 완료됐고, [Step 35의 대상 환경 전환·첫 수집·전체 최종 판정](step-35.md)도 완료됐다.
 - 이번 Step에서 실시간 온통청년 재수집은 미실행이다. Step 30~31의 실제 실행 근거와 이번 고정 외부 응답 회귀를 구분한다.
 - 제품 코드, API 계약, DB 스키마, 패키지, 환경 파일과 SPEC 변경 없음. 커밋은 실행하지 않았다.
 

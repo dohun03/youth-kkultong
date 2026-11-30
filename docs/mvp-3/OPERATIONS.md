@@ -2,7 +2,7 @@
 
 기준: [SPEC 5.3절·9장](SPEC.md), [PLAN Step 34~35](PLAN.md). API(서버 요청 인터페이스), CLI(명령줄 실행), Migration(스키마 변경 기록)은 같은 검증 이미지로 전환한다. 기존 검수 데이터의 기본 보존 정책은 [MVP2 운영 지침](../mvp-2/OPERATIONS.md)을 이어받는다.
 
-이 문서는 Step 34의 별도 환경 재현과 Step 35에서 실행할 대상 환경 절차를 구분한다. Step 34에서는 기존 서비스의 API·CLI·Cron(예약 실행), DB 접속 대상과 영구 볼륨을 변경하지 않는다. 대상 환경 중지·전환은 Step 35 요청을 받은 뒤 수행한다.
+이 문서는 Step 34의 별도 환경 재현과 Step 35의 실제 대상 환경 절차를 구분한다. 대상 적용은 [Step 35 리포트](reports/step-35.md)에 완료 근거를 기록했다. Step 34에서는 기존 서비스의 API·CLI·Cron(예약 실행), DB 접속 대상과 영구 볼륨을 변경하지 않는다. 대상 환경 중지·전환은 Step 35 요청을 받은 뒤 수행한다.
 
 ## 1. 보존 대상과 백업 완료 기준
 
@@ -89,9 +89,9 @@ BACKUP_DIRECTORY='backups/<새 폴더>' \
 
 확정 집계·실패·NULL과 각 실행의 실제 소유 PID·세션 시작 시각은 전체 행 해시에 포함된다. 복원 후 옛 PID를 활성 실행의 근거로 간주하지 않는다. 정상·실패로 끝난 실행은 그대로 보존하고, 활성·UNKNOWN인 실행은 실제 잠금과 확정 증거로 원래 정리 규칙을 따른다.
 
-## 4. Step 35에서 수행할 대상 환경 전환 순서
+## 4. 대상 환경 전환 순서와 Step 35 적용 기록
 
-아래는 후속 작업의 실행 절차다. Step 34는 이 절차를 분리 환경에서 재현하고 원래 서비스를 유지한다. 현재 대상 DB에는 이미 Step 18의 실행 테이블이 적용돼 있으므로, 실행 기록이 아직 없다는 이유로 초기화하거나 다시 생성하지 않는다.
+아래는 Step 35에서 검증해 이후 전환에도 사용하는 실행 절차다. Step 34는 이 절차를 분리 환경에서 재현하고 원래 서비스를 유지한다. 현재 대상 DB에는 이미 Step 18의 실행 테이블이 적용돼 있으므로, 실행 기록이 아직 없다는 이유로 초기화하거나 다시 생성하지 않는다.
 
 1. 실제 DB·로그 볼륨·이미지 ID와 `POLICY_SCHEDULE_ENABLED`의 현재 값을 기록한다. 로그인한 수집 화면에서 진행 중인 수집과 미확정 검수 요청을 마치고, 별도 CLI·수동 Migration·시드 실행도 중지한다. 시작 시각을 정해 새 쓰기를 받지 않는다.
 2. API가 실행 중일 때 대상 DB의 사용자·이름과 원래 이미지·로그 볼륨을 읽는다. 설정 전체나 비밀번호를 출력하지 않는다.
@@ -134,13 +134,17 @@ BACKUP_DIRECTORY="$transition_backup/current-state" \
 5. 원래 이미지 ID를 재사용할 수 있게 보관하고 검증할 새 API 이미지를 빌드한다. 같은 이미지의 일회성 Migration CLI를 실행한다. 명시적으로 적용되지 않은 Migration만 실행하며, 현재 환경에 이미 적용돼 있으면 그 상태를 유지한다.
 
 ```bash
-"${dc[@]}" build api
+"${dc[@]}" build api web
 "${dc[@]}" run --rm --no-deps api npm run migration:show --workspace apps/api
 "${dc[@]}" run --rm --no-deps api npm run migration:run --workspace apps/api
 "${dc[@]}" run --rm --no-deps api npm run migration:show --workspace apps/api
-"${dc[@]}" up -d --no-deps --no-build --wait --wait-timeout 90 api
+"${dc[@]}" up -d --no-deps --no-build --force-recreate --wait --wait-timeout 90 api web
+test "$(docker inspect --format '{{.Image}}' youth-kkultong-api-1)" = \
+  "$(docker image inspect --format '{{.Id}}' youth-kkultong-api)"
 curl --fail --silent http://localhost:4000/api/v1/health
 ```
+
+이미지 빌드 성공이나 컨테이너 시작만으로 전환을 판정하지 않는다. Step 35에서 일반 `up`이 기존 API 컨테이너를 다시 사용한 사례가 있어 명시적으로 재생성하고, 실행 중 API의 이미지 ID를 CLI가 사용할 Compose 이미지 ID와 대조한다. 다르면 수집을 시작하기 전에 재생성과 대조를 마친다.
 
 6. 새 API의 이미지 ID와 첫 수집 CLI의 이미지가 동일한지 확인한다. 별도 구버전 코드나 호스트의 오래된 빌드로 수집하지 않는다. 원래 `POLICY_SCHEDULE_ENABLED`와 한국 시간 04:00 예약을 유지하고 API 인스턴스가 하나인지 확인한다. 검증 환경에서 썼던 예약 비활성 설정을 대상 `.env`에 복사하지 않는다.
 7. 같은 Compose 이미지의 실제 CLI로 첫 수집을 수행한다. 실행 기록이 남는 새 버전만 사용한다.
@@ -183,4 +187,4 @@ SELECT id, collected_at
  ORDER BY finished_at DESC, id ASC LIMIT 1;
 ```
 
-원본 SQL·접속 문자열·키·쿠키가 담긴 예외 원문을 사용자 화면이나 보고서에 붙이지 않는다. 구체적인 Step 34 실행 근거와 남은 대상 환경 인수 범위는 [Step 34 리포트](reports/step-34.md)에 기록한다.
+원본 SQL·접속 문자열·키·쿠키가 담긴 예외 원문을 사용자 화면이나 보고서에 붙이지 않는다. 분리 전환·복원 근거는 [Step 34 리포트](reports/step-34.md), 실제 대상의 최종 백업 위치·정상 수집 시각·이미지와 전체 인수 결과는 [Step 35 리포트](reports/step-35.md)에 기록한다.
