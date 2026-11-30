@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { paceBrowserContext } from './api-pacing.mjs';
 import { loginForAdminTests } from './admin-login.mjs';
@@ -115,7 +115,16 @@ after(async () => {
     } finally {
       try { await app?.close(); } finally {
         try { if (db?.isInitialized) await db.destroy(); } finally {
-          try { if (created) await host.query(`DROP DATABASE "${name}" WITH (FORCE)`); }
+          try {
+            if (created) {
+              await host.query(`DROP DATABASE "${name}" WITH (FORCE)`);
+              if (process.env.STEP33_ACCEPTANCE === '1') {
+                const remaining = await host.query('SELECT datname FROM pg_database WHERE datname = $1', [name]);
+                assert.equal(remaining.length, 0);
+                await writeFile('/tmp/step33-connected-cleanup.json', JSON.stringify({ database: name, remaining }, null, 2));
+              }
+            }
+          }
           finally { if (host?.isInitialized) await host.destroy(); }
         }
       }
@@ -1000,6 +1009,175 @@ test('수집 접수: 실제 온통청년 수집을 시작 버튼에서 완료하
     assert.equal(row.status, 'SUCCESS'); assert.equal(row.commit_outcome, 'COMMITTED');
     await writeFile('/tmp/step30-real-browser.json', JSON.stringify({ before, accepted: run, after, row }, null, 2));
     await page.screenshot({ path: '/tmp/step30-real-completed.png', fullPage: true });
+  });
+});
+
+test('Step 33 최종 인수: 실제 수집부터 탐색과 일괄 검수, 공개 및 오류 복구까지 연결한다', {
+  skip: process.env.STEP33_ACCEPTANCE !== '1', timeout: 600000,
+}, async () => {
+  await withPage(async (page, context) => {
+    const evidence = { database: name, logDirectory, before: await collectionSnapshot(), posts: [] };
+    // 응답을 대체하지 않고 실제 화면에서 발생한 쓰기 요청의 횟수만 관찰
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && /\/admin\/(ingestion\/runs|reviews\/batch-(approve|reject))$/.test(new URL(request.url()).pathname)) {
+        evidence.posts.push({ path: new URL(request.url()).pathname, body: request.postDataJSON() });
+      }
+    });
+    try {
+      await page.goto(`${origin}/admin/ingestion`); await settled(page);
+      const accepted = page.waitForResponse((response) => response.request().method() === 'POST'
+        && response.url().endsWith('/ingestion/runs'));
+      await page.getByRole('button', { name: '수집 시작', exact: true }).click();
+      const response = await accepted;
+      assert.equal(response.status(), 202);
+      evidence.accepted = (await response.json()).run;
+      await selected(page, evidence.accepted.id);
+      await detailRegion(page).getByText('정상 종료', { exact: true }).waitFor({ timeout: 540000 });
+      await page.waitForFunction((key) => sessionStorage.getItem(key) === null, requestStorageKey);
+      evidence.collected = await collectionSnapshot();
+      assert.equal(evidence.collected.totals.runs, 1);
+      assert.ok(evidence.collected.totals.sources > 20);
+      assert.equal(evidence.collected.totals.sources, evidence.collected.totals.reviews);
+      assert.equal(evidence.collected.totals.public, 0);
+      assert.equal(evidence.collected.runs[0].status, 'SUCCESS');
+      assert.equal(evidence.collected.runs[0].commit_outcome, 'COMMITTED');
+      await page.screenshot({ path: '/tmp/step33-collected.png', fullPage: true });
+
+      /** 조작에 따른 실제 목록 응답과 화면의 제목 순서를 대조 */
+      async function reviewsAfter(action) {
+        const pending = page.waitForResponse((result) => new URL(result.url()).pathname === '/api/v1/admin/reviews');
+        await action();
+        const result = await pending;
+        assert.equal(result.status(), 200);
+        const value = await result.json();
+        await page.waitForFunction((titles) => JSON.stringify([...document.querySelectorAll('.admin-review-title h3')].map((el) => el.textContent))
+          === JSON.stringify(titles), value.items.map((item) => item.title));
+        return value;
+      }
+      await reviewsAfter(() => page.getByRole('link', { name: '검수 대기', exact: true }).click());
+      await reviewsAfter(() => page.getByLabel('유형', { exact: true }).selectOption('NEW'));
+      await reviewsAfter(() => page.getByLabel('정렬', { exact: true }).selectOption('NEWEST'));
+      const second = await reviewsAfter(() => page.getByRole('button', { name: '다음', exact: true }).click());
+      assert.equal(second.pagination.page, 2);
+      await page.locator('.admin-review-title a').first().click();
+      await page.locator('.review-detail-heading h3').waitFor();
+      assert.deepEqual(await reviewsAfter(() => page.getByRole('link', { name: '← 검수 대기 목록으로', exact: true }).click()), second);
+      assert.deepEqual(await reviewsAfter(() => page.reload()), second);
+      evidence.restored = second.pagination;
+      const approveTargets = second.items.slice(0, 2);
+      const rejectTargets = second.items.slice(2, 4);
+
+      /** 현재 페이지의 실제 후보 두 건을 키보드 확인으로 처리하고 결과와 DB를 대조 */
+      async function batch(action, targets) {
+        for (const target of targets) await page.locator(`.admin-review-row:has(a[href="/admin/reviews/${target.id}"]) input[type="checkbox"]`).check();
+        const label = action === 'approve' ? '승인' : '거절';
+        const open = page.getByRole('button', { name: `선택 ${label}`, exact: true });
+        await open.focus(); await page.keyboard.press('Enter');
+        const dialog = page.getByRole('dialog', { name: `선택 2건 ${label} 확인`, exact: true });
+        await dialog.waitFor();
+        assert.equal(await dialog.evaluate((el) => el.contains(document.activeElement)), true);
+        await page.keyboard.press('Escape');
+        assert.equal(await open.evaluate((el) => el === document.activeElement), true);
+        await page.keyboard.press('Enter');
+        if (action === 'reject') await page.getByLabel('공통 거절 사유', { exact: false }).fill('  Step 33 연결 인수 검증  ');
+        const pending = page.waitForResponse(`**/api/v1/admin/reviews/batch-${action}`);
+        const refreshed = page.waitForResponse((result) => new URL(result.url()).pathname === '/api/v1/admin/reviews');
+        await dialog.getByRole('button', { name: `${label} 확정`, exact: true }).focus();
+        await page.keyboard.press('Enter');
+        const http = await pending;
+        assert.equal(http.status(), 200);
+        const result = await http.json();
+        assert.deepEqual(result.summary, { total: 2, success: 2, conflict: 0, failed: 0, unknown: 0 });
+        const list = await (await refreshed).json();
+        await page.waitForFunction((titles) => JSON.stringify([...document.querySelectorAll('.admin-review-title h3')].map((el) => el.textContent))
+          === JSON.stringify(titles), list.items.map((item) => item.title));
+        await page.getByRole('heading', { name: `일괄 ${label} 결과`, exact: true }).waitFor();
+        await page.getByRole('button', { name: '결과 보기', exact: true }).click();
+        assert.equal(await page.getByRole('dialog').locator('.admin-batch-result-list > li').count(), 2);
+        await page.screenshot({ path: `/tmp/step33-${action}.png`, fullPage: true });
+        await page.keyboard.press('Escape');
+        return result;
+      }
+      evidence.approval = await batch('approve', approveTargets);
+      // 자동 목록 갱신이 끝난 뒤 현재 페이지에 남아 있는 후보만 다시 선택
+      await page.locator(`a[href="/admin/reviews/${rejectTargets[0].id}"]`).waitFor();
+      evidence.rejection = await batch('reject', rejectTargets);
+      evidence.reviews = await db.query('SELECT id, status, rejection_reason, reviewed_by FROM policy_reviews WHERE id = ANY($1::uuid[]) ORDER BY id',
+        [[...approveTargets, ...rejectTargets].map((target) => target.id)]);
+      assert.equal(evidence.reviews.filter((row) => row.status === 'APPROVED').length, 2);
+      assert.equal(evidence.reviews.filter((row) => row.status === 'REJECTED' && row.rejection_reason === 'Step 33 연결 인수 검증').length, 2);
+      evidence.policies = await db.query('SELECT id, external_id, title FROM policies ORDER BY id');
+      assert.equal(evidence.policies.length, 2);
+      assert.deepEqual(evidence.policies.map((item) => item.external_id).sort(), approveTargets.map((item) => item.externalId).sort());
+
+      // 마감 정책도 포함해 방금 승인한 공개 UUID와 실제 카드 및 상세를 확인
+      await page.goto(`${origin}/policies`);
+      const publicResponse = page.waitForResponse((result) => result.url().endsWith('/api/v1/policies/search')
+        && result.request().postDataJSON()?.includeClosed === true);
+      await page.getByLabel('마감 포함').check();
+      evidence.publicSearch = await (await publicResponse).json();
+      assert.deepEqual(evidence.publicSearch.items.map((item) => item.id).sort(), evidence.policies.map((item) => item.id).sort());
+      await page.waitForFunction((ids) => JSON.stringify([...document.querySelectorAll('.policy-card-link')].map((el) => el.getAttribute('href')).sort())
+        === JSON.stringify(ids.map((id) => `/policies/${id}`).sort()), evidence.policies.map((item) => item.id));
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: '/tmp/step33-public-mobile.png', fullPage: true });
+      const policy = evidence.policies[0];
+      const link = page.locator(`a[href="/policies/${policy.id}"]`).first();
+      await link.focus(); await page.keyboard.press('Enter');
+      await page.waitForURL(`**/policies/${policy.id}`);
+      await page.getByRole('heading', { name: policy.title, exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: '/tmp/step33-public-detail-mobile.png', fullPage: true });
+
+      await page.goto(`${origin}/admin/ingestion`); await settled(page);
+      await listRegion(page).getByRole('button').filter({ hasText: evidence.accepted.id }).click();
+      await selected(page, evidence.accepted.id);
+      assert.equal(new URL(page.url()).searchParams.get('runId'), evidence.accepted.id);
+      await page.reload(); await selected(page, evidence.accepted.id); await settled(page);
+      await context.setOffline(true);
+      await page.getByRole('button', { name: '새로고침', exact: true }).click();
+      await currentRegion(page).getByRole('alert').waitFor();
+      await detailRegion(page).getByText('아래는 마지막으로 확인한 상세입니다.', { exact: true }).waitFor();
+      await page.screenshot({ path: '/tmp/step33-offline.png', fullPage: true });
+      await context.setOffline(false);
+      const recovered = page.waitForResponse((result) => new URL(result.url()).pathname === '/api/v1/admin/ingestion/status' && result.status() === 200);
+      await page.getByRole('button', { name: '현재 상태 다시 조회', exact: true }).click();
+      await recovered;
+      // 버튼 활성화만으로 이전 오류가 사라졌다고 판단하지 않고 실제 응답의 화면 반영까지 확인
+      await currentRegion(page).getByRole('alert').waitFor({ state: 'hidden' });
+      await settled(page); await selected(page, evidence.accepted.id);
+      assert.equal(await currentRegion(page).getByRole('alert').count(), 0);
+      assert.equal(await fact(detailRegion(page), 'DB 반영 여부'), 'DB 반영 완료');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: '/tmp/step33-recovered-mobile.png', fullPage: true });
+
+      await context.clearCookies();
+      const unauthorized = page.waitForResponse((result) => result.status() === 401 && result.url().includes('/api/v1/admin/'));
+      await page.getByRole('button', { name: '새로고침', exact: true }).click();
+      await unauthorized; await page.waitForURL('**/admin/login');
+      assert.equal(await currentRegion(page).count(), 0);
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('youth-kkultong:admin:review-list:v1')), null);
+      await loginForAdminTests(page, origin, username, password);
+      await page.getByRole('link', { name: '수집 운영', exact: true }).click();
+      await selected(page, evidence.accepted.id); await settled(page);
+      assert.equal(await fact(detailRegion(page), 'DB 반영 여부'), 'DB 반영 완료');
+      evidence.after = await collectionSnapshot();
+      assert.equal(evidence.after.totals.public, 2);
+      assert.equal(evidence.after.totals.sources, evidence.collected.totals.sources);
+      assert.equal(evidence.after.totals.reviews, evidence.collected.totals.reviews);
+      assert.equal(evidence.posts.length, 3);
+      const logs = (await Promise.all((await readdir(logDirectory)).map((file) => readFile(resolve(logDirectory, file), 'utf8')))).join('\n');
+      evidence.finishedLog = logs.split('\n').filter(Boolean).map((line) => JSON.parse(line))
+        .find((entry) => entry.runId === evidence.accepted.id && entry.event === 'RUN_FINISHED');
+      assert.equal(evidence.finishedLog.status, 'SUCCESS');
+      assert.equal(evidence.finishedLog.commitOutcome, 'COMMITTED');
+      assert.equal(evidence.finishedLog.counts.NEW, evidence.collected.totals.sources);
+      evidence.complete = true;
+    } finally {
+      await context.setOffline(false);
+      await writeFile('/tmp/step33-connected-acceptance.json', JSON.stringify(evidence, null, 2));
+    }
   });
 });
 
