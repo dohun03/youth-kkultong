@@ -11,7 +11,7 @@ const { Client } = require('pg');
 const root = path.resolve(__dirname, '../../..');
 const image = 'postgres:17.11-bookworm';
 const tables = [['policies', 'id'], ['source_policies', 'id'], ['policy_reviews', 'id'],
-  ['regions', 'code'], ['migrations', 'id']];
+  ['ingestion_runs', 'id'], ['regions', 'code'], ['migrations', 'id']];
 
 /** 명령 실패 시 인증정보가 포함될 수 있는 원문 대신 작업 이름만 출력 */
 function run(command, args, options = {}) {
@@ -48,8 +48,26 @@ async function snapshot(client) {
     JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname='public' ORDER BY c.relname,k.conname`)).rows;
   const indexes = (await client.query("SELECT tablename,indexname,indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY tablename,indexname")).rows;
+  // 배열 전체 캐스트와 원소별 캐스트는 복원 때 표기가 달라져, 활성 실행 인덱스는 전체 상태의 실제 포함 여부로 비교
+  for (const index of indexes.filter((row) => row.indexname === 'UQ_ingestion_runs_active_source')) {
+    const [{ predicate }] = (await client.query(`SELECT pg_get_expr(i.indpred,i.indrelid) AS predicate
+      FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relname=$1`, [index.indexname])).rows;
+    assert.ok(predicate, '활성 실행 부분 인덱스의 조건 누락');
+    // 식은 사용자 입력이 아닌 위 PostgreSQL 카탈로그가 반환한 인덱스 정의이며, 상태는 SPEC의 전체 허용 집합
+    index.predicateStates = (await client.query(`SELECT status, (${predicate}) AS included FROM (VALUES
+      ('ACCEPTED'::varchar(16)),('RUNNING'::varchar(16)),('SUCCESS'::varchar(16)),
+      ('FAILED'::varchar(16)),('INTERRUPTED'::varchar(16)),(NULL::varchar(16))) AS states(status)`)).rows;
+    assert.deepEqual(index.predicateStates.map((row) => row.included), [true, true, false, false, false, null],
+      '활성 실행 인덱스의 허용 상태 집합 변경');
+    assert.ok(index.indexdef.includes(' WHERE '));
+    // 인덱스의 이름·유일성·대상 테이블·컬럼·정렬 방식은 원래 전체 정의 그대로 비교
+    index.indexdef = index.indexdef.slice(0, index.indexdef.indexOf(' WHERE '));
+  }
   const sequence = (await client.query('SELECT last_value::text, is_called FROM migrations_id_seq')).rows;
-  return { rows, statuses, constraints, indexes, sequence };
+  const ingestionStatuses = (await client.query(`SELECT status, commit_outcome, count(*)::int AS count
+    FROM ingestion_runs GROUP BY status,commit_outcome ORDER BY status,commit_outcome`)).rows;
+  return { rows, statuses, ingestionStatuses, constraints, indexes, sequence };
 }
 
 /** 원문을 출력하지 않고 공개본, 원본과 두 종류의 검수 스냅샷 해시를 재계산 */
@@ -93,6 +111,41 @@ async function verifyConstraints(url) {
       await client.query('ROLLBACK TO SAVEPOINT invalid_write');
       assert.equal(rejected, code, '복원 DB의 제약 오류 거부 실패');
     }
+    // 실제 실행이 있는 백업에서는 실행 증거의 필수 값과 집계·소유 세션 제약도 복원됐는지 확인
+    const committed = (await client.query("SELECT id FROM ingestion_runs WHERE commit_outcome='COMMITTED' LIMIT 1")).rows[0];
+    if (committed) {
+      for (const sql of [
+        "UPDATE ingestion_runs SET status='INVALID' WHERE id=$1",
+        'UPDATE ingestion_runs SET result=NULL WHERE id=$1',
+        "UPDATE ingestion_runs SET result=jsonb_set(result,'{counts,NEW}','-1') WHERE id=$1",
+        "UPDATE ingestion_runs SET failures='{}'::jsonb WHERE id=$1",
+        'UPDATE ingestion_runs SET owner_pid=-1 WHERE id=$1',
+      ]) {
+        await client.query('SAVEPOINT invalid_run');
+        let rejected;
+        try { await client.query(sql, [committed.id]); } catch (error) { rejected = error.code; }
+        await client.query('ROLLBACK TO SAVEPOINT invalid_run');
+        assert.equal(rejected, '23514', '복원 DB의 실행 증거 제약 오류 거부 실패');
+      }
+    }
+    // 활성 상태의 모든 순서에서 출처당 하나의 실제 INSERT만 허용되는지 확인하고 사례마다 롤백
+    for (const first of ['ACCEPTED', 'RUNNING']) {
+      await client.query('SAVEPOINT active_index');
+      const insert = `INSERT INTO ingestion_runs (source,trigger,status,owner_pid,owner_backend_start,started_at)
+        VALUES ('youthcenter','CLI',$1::varchar(16),pg_backend_pid(),
+          (SELECT backend_start FROM pg_stat_activity WHERE pid=pg_backend_pid()),
+          CASE WHEN $1::varchar(16)='RUNNING' THEN now() ELSE NULL END)`;
+      await client.query(insert, [first]);
+      for (const second of ['ACCEPTED', 'RUNNING']) {
+        await client.query('SAVEPOINT duplicate_active');
+        let rejected;
+        try { await client.query(insert, [second]); } catch (error) { rejected = error.code; }
+        await client.query('ROLLBACK TO SAVEPOINT duplicate_active');
+        assert.equal(rejected, '23505', `복원 DB의 ${first}/${second} 활성 실행 중복 허용`);
+      }
+      await client.query('ROLLBACK TO SAVEPOINT active_index');
+    }
+    return { policy: checks.length, execution: committed ? 5 : 0, activeSourcePairs: 4 };
   } finally {
     try { await client.query('ROLLBACK'); } finally { await client.end(); }
   }
@@ -108,8 +161,19 @@ function logFiles(directory, prefix = '') {
   });
 }
 
+/** 복원 DB의 실제 SELECT 표본을 테이블별 최대 5행으로 보관 */
+async function sampleRows(client) {
+  return {
+    policies: (await client.query('SELECT id, external_id, title, content_hash, view_count FROM policies ORDER BY id LIMIT 5')).rows,
+    source_policies: (await client.query('SELECT id, external_id, last_collection_result, missing_count FROM source_policies ORDER BY id LIMIT 5')).rows,
+    policy_reviews: (await client.query('SELECT id, kind, status, content_hash, base_content_hash FROM policy_reviews ORDER BY created_at DESC,id LIMIT 5')).rows,
+    ingestion_runs: (await client.query('SELECT id, trigger, status, commit_outcome, result, failures FROM ingestion_runs ORDER BY accepted_at,id LIMIT 5')).rows,
+    migrations: (await client.query('SELECT id, timestamp, name FROM migrations ORDER BY id LIMIT 5')).rows,
+  };
+}
+
 /** 자동 수집을 끈 실제 NestJS HTTP 서버에서 공개 및 관리자 조회 결과 수집 */
-async function apiSnapshot(url, client) {
+async function apiSnapshot(url, client, readOnly = true) {
   const database = require('../dist/database/data-source.js');
   const { createApplication } = require('../dist/main.js');
   const { loadEnvironment } = require('../dist/common/environment.js');
@@ -117,9 +181,9 @@ async function apiSnapshot(url, client) {
   Logger.overrideLogger(false);
   process.env.DATABASE_URL = url;
   const original = database.createDataSource;
-  // 테스트 서버의 모든 연결을 읽기 전용으로 설정해 원본과 복원본의 업무 데이터 보존
+  // 원본은 읽기 전용, 복원본은 실제 부팅 시 잠금·정리 트랜잭션을 통과한 뒤 전체 행 불변으로 보존 확인
   database.createDataSource = () => original(loadEnvironment()).setOptions({
-    extra: { options: '-c timezone=Asia/Seoul -c default_transaction_read_only=on' },
+    extra: { options: `-c timezone=Asia/Seoul${readOnly ? ' -c default_transaction_read_only=on' : ''}` },
   });
   const password = randomBytes(24).toString('base64url');
   const salt = randomBytes(16);
@@ -156,12 +220,24 @@ async function apiSnapshot(url, client) {
       processed: await get('/admin/reviews?status=PROCESSED&limit=50', { headers }),
       missing: await get('/admin/source-policies/missing?limit=50', { headers }),
       reviewDetails: [], policyDetails: [],
+      ingestion: { list: await get('/admin/ingestion/runs?limit=100', { headers }), details: [] },
     };
     // 검수 4상태의 대표 상세를 읽어 스냅샷, 사유, 현재 공개본, canReview까지 대조
     const reviews = (await client.query('SELECT DISTINCT ON (status) id FROM policy_reviews ORDER BY status,id')).rows;
     for (const row of reviews) result.reviewDetails.push(await get(`/admin/reviews/${row.id}`, { headers }));
     const policies = (await client.query('SELECT id FROM policies ORDER BY id LIMIT 2')).rows;
     for (const row of policies) result.policyDetails.push(await get(`/policies/${row.id}`));
+    const runs = (await client.query('SELECT DISTINCT ON (status,commit_outcome) id FROM ingestion_runs ORDER BY status,commit_outcome,id')).rows;
+    for (const row of runs) result.ingestion.details.push(await get(`/admin/ingestion/runs/${row.id}`, { headers }));
+    const status = await get('/admin/ingestion/status', { headers });
+    if (!readOnly) {
+      assert.equal(status.isRunning, false, '복원 API의 실제 잠금·상태 조회 실패');
+      assert.equal(status.activityWarning, null, '복원 API의 상태 확인 오류');
+    }
+    // 백업 원본은 검증기가 수집 잠금을 보유하므로 실시간 잠금 표시 대신 보존 대상인 종료 기록만 비교
+    result.ingestion.lastRun = status.lastRun;
+    result.ingestion.lastSuccessfulRun = status.lastSuccessfulRun;
+    assert.equal(result.ingestion.list.pagination.total, (await client.query('SELECT count(*)::int AS n FROM ingestion_runs')).rows[0].n);
     assert.equal(result.search.pagination.total, (await client.query('SELECT count(*)::int AS n FROM policies')).rows[0].n);
     assert.equal(result.pending.pagination.total, (await client.query("SELECT count(*)::int AS n FROM policy_reviews WHERE status='PENDING'")).rows[0].n);
     assert.equal(result.processed.pagination.total, (await client.query("SELECT count(*)::int AS n FROM policy_reviews WHERE status<>'PENDING'")).rows[0].n);
@@ -176,9 +252,11 @@ async function assertIdle(client, sourceApi) {
   const active = (await client.query(`SELECT count(*)::int AS n FROM pg_stat_activity
     WHERE datname=current_database() AND pid<>pg_backend_pid() AND state<>'idle'`)).rows[0].n;
   assert.equal(active, 0, '다른 DB 처리가 실행 중입니다.');
+  assert.equal((await client.query("SELECT count(*)::int AS n FROM ingestion_runs WHERE status IN ('ACCEPTED','RUNNING')")).rows[0].n,
+    0, '활성 실행의 종료·반영 상태를 확인한 뒤 백업하세요.');
 }
 
-test('T2-49: 실제 백업을 별도 빈 DB에 복원해 전체 행, 공개 및 관리자 API와 로그 보존 확인', { timeout: 180000 }, async () => {
+test('T2-49/T3-47: 실행 증거를 포함한 실제 백업을 빈 DB에 복원해 전체 행·API·로그 보존 확인', { timeout: 180000 }, async () => {
   process.umask(0o077);
   const sourceDb = process.env.BACKUP_SOURCE_DB ?? 'youth-kkultong-db-1';
   const sourceApi = process.env.BACKUP_SOURCE_API ?? 'youth-kkultong-api-1';
@@ -265,16 +343,29 @@ test('T2-49: 실제 백업을 별도 빈 DB에 복원해 전체 행, 공개 및 
     await verifyHashes(restored);
     // 대기가 있는 백업은 제약 거부도 검증하고, 검수 데이터가 없는 백업은 행과 스키마로 확인
     const constraintsTested = before.statuses.some((row) => row.status === 'PENDING');
-    if (constraintsTested) await verifyConstraints(restoreUrl.href);
+    const constraintChecks = constraintsTested ? await verifyConstraints(restoreUrl.href) : null;
     const beforeApi = await apiSnapshot(sourceUrl.href, source);
-    const afterApi = await apiSnapshot(restoreUrl.href, restored);
+    const afterApi = await apiSnapshot(restoreUrl.href, restored, false);
     assert.ok(isDeepStrictEqual(afterApi, beforeApi), '원본 및 복원 DB의 HTTP 응답 불일치');
     const { createDataSource } = require('../dist/database/data-source.js');
     const { loadEnvironment } = require('../dist/common/environment.js');
     const orm = createDataSource(loadEnvironment());
+    let schemaDefaultEvidence;
     try {
       await orm.initialize();
       assert.equal(await orm.showMigrations(), false, '복원 후 적용되지 않은 Migration 존재');
+      // ORM은 읽은 기본값에서 ::jsonb를 제거하지만 SQL 함수형 메타데이터에는 남겨 거짓 차이를 생성
+      // 실제 DB 정의가 선언된 SQL과 정확히 같고 값도 SPEC의 빈 배열인지 확인한 뒤 같은 JSON 값으로 비교
+      const failuresColumn = orm.entityMetadatas.find((metadata) => metadata.tableName === 'ingestion_runs')
+        .columns.find((column) => column.databaseName === 'failures');
+      const [{ definition }] = await orm.query(`SELECT pg_get_expr(d.adbin,d.adrelid) AS definition
+        FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+        WHERE d.adrelid='public.ingestion_runs'::regclass AND a.attname='failures'`);
+      assert.equal(definition, orm.driver.normalizeDefault(failuresColumn), '실행 실패 정보의 실제 DB 기본값 변경');
+      const [{ value }] = await orm.query(`SELECT (${definition}) AS value`);
+      assert.deepEqual(value, [], '실행 실패 정보 기본값은 빈 JSON 배열이어야 합니다.');
+      schemaDefaultEvidence = { failures: { sql: definition, value } };
+      failuresColumn.default = value;
       assert.deepEqual((await orm.driver.createSchemaBuilder().log()).upQueries, [], '복원 스키마와 엔티티 불일치');
     } finally { if (orm.isInitialized) await orm.destroy(); }
     const logs = path.join(temporary, 'logs');
@@ -287,9 +378,15 @@ test('T2-49: 실제 백업을 별도 빈 DB에 복원해 전체 행, 공개 및 
     assert.deepEqual(await snapshot(source), before, '원본 DB 변경');
     assert.deepEqual(await snapshot(restored), before, '조회 검증 중 복원 DB 변경');
     verification = { status: 'PASS', source: before.rows, reviewStatuses: before.statuses,
+      sampleRows: await sampleRows(restored),
       logs: restoredLogs, api: { pending: afterApi.pending.pagination.total,
         processed: afterApi.processed.pagination.total, missing: afterApi.missing.pagination.total,
         reviewDetails: afterApi.reviewDetails.length, policyDetails: afterApi.policyDetails.length },
+      ingestionStatuses: before.ingestionStatuses,
+      ingestionApi: { total: afterApi.ingestion.list.pagination.total, details: afterApi.ingestion.details.length,
+        lastRunId: afterApi.ingestion.lastRun?.id ?? null,
+        lastSuccessfulRunId: afterApi.ingestion.lastSuccessfulRun?.id ?? null },
+      schemaDefaultEvidence, constraintChecks,
       rowAndSchemaEquality: true, contentHashesVerified: true, constraintsTested, originalUnchanged: true };
   } finally {
     // 연결 종료가 실패해도 이번에 생성한 컨테이너와 임시 폴더의 정리를 계속 시도
