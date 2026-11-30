@@ -1,7 +1,9 @@
 import { request as httpRequest } from 'node:http';
+import { writeFile } from 'node:fs/promises';
 import { PolicyReviewApprovalService } from '../src/modules/policies/services/reviews/policy-review-approval.service';
 import { PolicyReviewsBatchService } from '../src/modules/policies/services/reviews/policy-reviews-batch.service';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 import { Logger } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
@@ -313,5 +315,98 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
     const status = await post('batch-status', { ids: items.map((item) => item.id) }).expect(200);
     expect(status.body.items.every((item: { status: string }) => item.status === 'APPROVED')).toBe(true);
   });
+
+  it.each(['batch-approve', 'batch-reject'] as const)('%s는 실제 교착을 롤백하고 새 트랜잭션으로 재시도한 뒤 다음 후보도 처리한다 (T3-23)', async (route) => {
+    const items = await seed(2, true);
+    const review = await connection.getRepository(PolicyReview).findOneByOrFail({ id: items[0].id });
+    const before = await state();
+    const blocker = connection.createQueryRunner();
+    const first = connection.createQueryRunner();
+    const errors: string[] = [];
+    const statements: string[] = [];
+    const transactions: string[] = [];
+    const factory = connection.createQueryRunner.bind(connection);
+    let pending: Promise<request.Response> | undefined;
+    let create: jest.SpyInstance | undefined;
+    try {
+      await blocker.connect();
+      await blocker.startTransaction();
+      // 상대 연결은 후보를 먼저 잠그고, 실제 HTTP 요청은 원래 순서대로 원본부터 잠금
+      await blocker.query("SET LOCAL deadlock_timeout = '10s'");
+      await blocker.query("SET LOCAL statement_timeout = '8s'");
+      const [{ pid }] = await blocker.query('SELECT pg_backend_pid() AS pid');
+      await blocker.query(`SELECT id FROM "${schema}".policy_reviews WHERE id = $1 FOR UPDATE`, [review.id]);
+
+      // 실제 DB 교착 감지 시간을 짧게 해 HTTP 트랜잭션이 교착 피해자로 선택되도록 준비
+      const query = first.query.bind(first);
+      jest.spyOn(first, 'query').mockImplementation(async (...args: Parameters<typeof first.query>) => {
+        statements.push(args[0]);
+        try { return await query(...args); }
+        catch (error) {
+          errors.push((error as { driverError?: { code?: string } }).driverError?.code ?? 'UNKNOWN');
+          throw error;
+        }
+      });
+      // 모든 시도는 실제 연결과 SQL을 사용하고, 새 트랜잭션 ID로 재시도 여부를 관측
+      create = jest.spyOn(connection, 'createQueryRunner').mockImplementation(() => {
+        const runner = transactions.length === 0 ? first : factory();
+        transactions.push('CONNECTING');
+        const index = transactions.length - 1;
+        const begin = runner.startTransaction.bind(runner);
+        jest.spyOn(runner, 'startTransaction').mockImplementation(async (...args) => {
+          await begin(...args);
+          if (runner === first) await runner.query("SET LOCAL deadlock_timeout = '50ms'");
+          const [{ id }] = await runner.query('SELECT txid_current()::text AS id');
+          transactions[index] = id;
+        });
+        return runner;
+      });
+      pending = post(route, bodyFor(route, items)).expect(200).then((response) => response);
+
+      // 짐작으로 대기하지 않고 PostgreSQL이 실제 후보 행 잠금 대기를 보고하는지 확인
+      let waiting = false;
+      for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
+        const rows = await admin.query(`SELECT pid FROM pg_stat_activity
+          WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))
+            AND wait_event_type = 'Lock' AND query LIKE '%policy_reviews%FOR UPDATE%'`, [pid]);
+        waiting = rows.length === 1;
+        if (!waiting) await delay(20);
+      }
+      expect(waiting).toBe(true);
+      // 후보 → 원본의 역순 잠금으로 실제 순환 대기를 만들고 DB의 40P01을 관찰
+      await blocker.query(`SELECT id FROM "${schema}".source_policies WHERE id = $1 FOR UPDATE`, [review.sourcePolicyId]);
+      await blocker.commitTransaction();
+      const response = await pending;
+      create.mockRestore();
+      expect(errors).toEqual(['40P01']);
+      expect(statements).toContain('ROLLBACK');
+      expect(statements).not.toContain('COMMIT');
+      expect(first.isReleased).toBe(true);
+      expect(transactions).toHaveLength(3);
+      expect(new Set(transactions).size).toBe(3);
+      expect(response.body.summary).toEqual({ total: 2, success: 2, conflict: 0, failed: 0, unknown: 0 });
+      const after = await state();
+      expect(after.sources).toEqual(before.sources);
+      expect(after.reviews).toHaveLength(2);
+      expect(after.reviews.every((row) => row.status === (route === 'batch-approve' ? 'APPROVED' : 'REJECTED'))).toBe(true);
+      if (route === 'batch-reject') expect(after.policies).toEqual(before.policies);
+      else expect(after.policies.map((row) => row.id)).toEqual(before.policies.map((row) => row.id));
+      if (process.env.STEP32_EVIDENCE_PATH) {
+        await writeFile(`${process.env.STEP32_EVIDENCE_PATH}-${route}.json`, JSON.stringify({
+          errors, transactions, statements, input: bodyFor(route, items), response: response.body,
+          reviews: after.reviews.map(({ id, status, reviewedBy }) => ({ id, status, reviewedBy })),
+          publicIdsBefore: before.policies.map((row) => row.id), publicIdsAfter: after.policies.map((row) => row.id),
+        }, null, 2));
+      }
+    } finally {
+      // 실패 시에도 상대 잠금을 먼저 풀고 HTTP 처리가 끝난 뒤 연결을 반환
+      if (blocker.isTransactionActive) await blocker.rollbackTransaction();
+      if (!blocker.isReleased) await blocker.release();
+      try { await pending; } finally {
+        create?.mockRestore();
+        if (!first.isReleased) await first.release();
+      }
+    }
+  }, 20000);
 
 });

@@ -138,6 +138,8 @@ async function seed({ trigger = 'CLI', status = 'SUCCESS', committed = status ==
     if (committed) {
       await repository.markCommitUnknown(connection.runner.manager, run.id, owner);
       await connection.runner.startTransaction();
+      // 합성 기록의 DB 시작 시각 이후로 실제 시간을 진행해 JS 밀리초 변환 뒤에도 시각 순서를 보존
+      await connection.runner.query('SELECT pg_sleep(0.002)');
       const [{ now }] = await connection.runner.query('SELECT clock_timestamp() AS now');
       await repository.saveCommittedResult(connection.runner.manager, run.id, owner, counts, now);
       await connection.runner.commitTransaction();
