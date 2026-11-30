@@ -10,7 +10,10 @@ export type IngestionQueryState<T> = { status: 'loading'; data?: T }
   | { status: 'error'; message: string; data?: T } | { status: 'success'; data: T };
 
 /** 현재 상태, 선택 상세와 목록을 한 주기로 조회하고 모든 응답 후 다음 주기 예약 */
-export function useIngestionQueries(selection: { id: string | null } | null) {
+export function useIngestionQueries(selection: { id: string | null } | null, request: {
+  ready: boolean; requestId: string | null; observeStatus(status: IngestionStatusResponse | null): boolean;
+}) {
+  const { ready, requestId, observeStatus } = request;
   const { requireLogin } = useAdminSession();
   const [query, setQuery] = useState({ page: 1, limit: 20 });
   const [attempt, setAttempt] = useState(0);
@@ -29,6 +32,7 @@ export function useIngestionQueries(selection: { id: string | null } | null) {
   const selectedId = selection === null ? defaultId : selection.id;
 
   useEffect(() => {
+    if (!ready) return;
     let active = true;
     let running = false;
     let pending = false;
@@ -36,6 +40,7 @@ export function useIngestionQueries(selection: { id: string | null } | null) {
     let controller: AbortController;
     let unauthorized = false;
     let observedActive = false;
+    let pendingRequest = false;
     // 선택이나 페이지 변경 뒤 도착한 응답은 정리된 이전 주기에서 무시
     if (selection !== previousSelection.current) setDetail({ status: 'loading' });
     if (query !== previousQuery.current) setList({ status: 'loading' });
@@ -121,11 +126,13 @@ export function useIngestionQueries(selection: { id: string | null } | null) {
     async function loadStatus(): Promise<boolean> {
       let message = '현재 수집 상태를 불러오지 못했습니다. 수집 여부를 확인할 수 없습니다.';
       try {
-        const response = await read('status');
+        const response = await read(requestId ? `status?${new URLSearchParams({ requestId })}` : 'status');
         if (response.status === 429) message = '요청이 많습니다. 잠시 후 다시 조회해 주세요.';
         if (!response.ok) throw new Error('상태 조회 실패');
         const result = ingestionStatusResponseSchema.parse(await response.json());
         if (!active) return false;
+        if (result.requestedRun && result.requestedRun.requestId !== requestId) throw new Error('요청 ID 불일치');
+        pendingRequest = observeStatus(result);
         setStatus({ status: 'success', data: result });
         shouldPoll.current = result.isRunning !== false || result.currentRun !== null;
         if (defaultRunId.current === null) {
@@ -134,7 +141,10 @@ export function useIngestionQueries(selection: { id: string | null } | null) {
         }
         return true;
       } catch {
-        if (active) setStatus((previous) => ({ status: 'error', message, data: previous.data }));
+        if (active) {
+          pendingRequest = observeStatus(null);
+          setStatus((previous) => ({ status: 'error', message, data: previous.data }));
+        }
         return false;
       }
     }
@@ -143,7 +153,7 @@ export function useIngestionQueries(selection: { id: string | null } | null) {
     function schedule(retry: boolean): void {
       clearTimeout(timer);
       if (!active || unauthorized || document.visibilityState !== 'visible') return;
-      if (shouldPoll.current || observedActive || retry || retryUntil.current > Date.now()) {
+      if (shouldPoll.current || observedActive || pendingRequest || retry || retryUntil.current > Date.now()) {
         timer = setTimeout(() => { correctedPage.current = false; void refresh(); }, Math.max(5000, retryUntil.current - Date.now()));
       }
     }
@@ -166,7 +176,7 @@ export function useIngestionQueries(selection: { id: string | null } | null) {
       if (!active) return;
       setBusy(false);
       if (pending) { pending = false; void refresh(); }
-      else schedule(results.includes(false));
+      else schedule(requestId ? results.slice(1).includes(false) : results.includes(false));
     }
 
     /** 탭 복귀의 focus와 visibilitychange를 묶어 한 번만 현재 페이지 재조회 */
@@ -185,7 +195,7 @@ export function useIngestionQueries(selection: { id: string | null } | null) {
       window.removeEventListener('pageshow', restore);
       document.removeEventListener('visibilitychange', resume);
     };
-  }, [selection, query, attempt, requireLogin]);
+  }, [selection, query, attempt, requireLogin, ready, requestId, observeStatus]);
 
   useEffect(() => {
     if (!retryAt) return;

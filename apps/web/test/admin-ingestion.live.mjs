@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { paceBrowserContext } from './api-pacing.mjs';
 import { loginForAdminTests } from './admin-login.mjs';
@@ -13,13 +13,13 @@ const require = createRequire(import.meta.url);
 const database = require('../../api/dist/database/data-source.js');
 const { loadEnvironment } = require('../../api/dist/common/environment.js');
 const { createApplication } = require('../../api/dist/main.js');
+const { IngestionLogService } = require('../../api/dist/modules/ingestion/services/ingestion-log.service.js');
 const { Logger } = require('@nestjs/common');
-const { IngestionRun } = require('../../api/dist/modules/ingestion/entities/ingestion-run.entity.js');
 const { IngestionRunRepository } = require('../../api/dist/modules/ingestion/repositories/ingestion-run.repository.js');
 const { IngestionLockService } = require('../../api/dist/modules/ingestion/services/ingestion-lock.service.js');
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 const environment = loadEnvironment();
-const name = `mvp3_step26_${randomUUID().replaceAll('-', '')}`;
+const name = `mvp3_step30_${randomUUID().replaceAll('-', '')}`;
 const url = new URL(environment.DATABASE_URL);
 url.pathname = `/${name}`;
 const repository = new IngestionRunRepository();
@@ -29,7 +29,7 @@ const counts = { counts: { NEW: 7, CHANGED: 2, UNCHANGED: 0, MISSING: 1 },
   reviewCreatedCount: 9, reviewSupersededCount: 2, publicViewUpdatedCount: 3 };
 const statusPath = '**/api/v1/admin/ingestion/status';
 const detailPath = '**/api/v1/admin/ingestion/runs/*';
-let host, db, api, app, child, project, browser, origin, cookies, created = false;
+let host, db, api, app, child, project, browser, origin, cookies, logDirectory, created = false;
 
 /** 테스트 웹이 사용할 임의의 로컬 포트 확보 */
 async function freePort() {
@@ -60,6 +60,8 @@ before(async () => {
       ADMIN_PASSWORD_HASH: `scrypt$16384$8$1$${salt.toString('base64')}$${scryptSync(password, salt, 64).toString('base64')}`,
       ADMIN_AUTH_SECRET: randomBytes(32).toString('base64'), ADMIN_WEB_ORIGIN: origin, POLICY_SCHEDULE_ENABLED: 'false' });
   } finally { database.createDataSource = factory; }
+  logDirectory = await mkdtemp('/tmp/mvp3-step30-logs-');
+  Object.assign(app.get(IngestionLogService), { directory: logDirectory });
   await app.listen(0, '127.0.0.1');
   const webEnv = { ...process.env };
   for (const key of Object.keys(webEnv)) if (/PASSWORD|SECRET|TOKEN|KEY|DATABASE_URL/.test(key)) delete webEnv[key];
@@ -81,7 +83,7 @@ before(async () => {
       reject(new Error('검증 웹 시작 실패: /tmp/mvp3-step26-web-build.log 확인'));
     });
   });
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH });
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
@@ -90,7 +92,15 @@ before(async () => {
   } finally { await context.close(); }
 }, { timeout: 180000 });
 
-beforeEach(async () => { await db.getRepository(IngestionRun).deleteAll(); });
+beforeEach(async () => {
+  // 이번 실행이 직접 만든 격리 DB인지 실제 접속 대상까지 확인한 뒤 초기화
+  const [{ database: actual }] = await db.query('SELECT current_database() AS database');
+  assert.equal(created, true);
+  assert.match(name, /^mvp3_step30_[a-f0-9]{32}$/);
+  assert.equal(actual, name);
+  assert.notEqual(actual, new URL(environment.DATABASE_URL).pathname.slice(1));
+  await db.query('TRUNCATE ingestion_runs, policy_reviews, source_policies, policies CASCADE');
+});
 
 /** 실패 시에도 이번 검증의 프로세스와 별도 DB만 정리 */
 after(async () => {
@@ -724,4 +734,349 @@ test('상태 조회 사이에 종료돼 상세만 이전 실행 중 응답이어
       assert.equal(await fact(detailRegion(page), 'DB 반영 여부'), 'DB 반영 완료');
     });
   } finally { await active.connection.close([]); }
+});
+
+const requestStorageKey = 'youth-kkultong:admin:ingestion-request:v1';
+const pendingStatusPath = '**/api/v1/admin/ingestion/status?*';
+
+/** 외부 응답만 보류하고 웹 접수부터 정책 저장까지 실제 수집 경로 유지 */
+async function holdWebCollection(run) {
+  const originalFetch = globalThis.fetch;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  globalThis.fetch = async (input, init) => {
+    if (new URL(String(input)).hostname !== 'www.youthcenter.go.kr') return originalFetch(input, init);
+    await gate;
+    const pageSize = Number(new URL(String(input)).searchParams.get('pageSize'));
+    return Response.json({ resultCode: 200, resultMessage: '성공', result: {
+      pagging: { totCount: 1, pageNum: 1, pageSize },
+      youthPolicyList: [{ plcyNo: 'step30-web-policy', plcyNm: '수집 시작 버튼 검증 정책', inqCnt: '7' }],
+    } });
+  };
+  try { await run(release); }
+  finally {
+    release();
+    // 다음 시나리오의 DB 정리 전에 접수한 서버 작업의 잠금 해제까지 대기
+    for (let i = 0; i < 100; i++) {
+      const [row] = await db.query("SELECT count(*)::int AS count FROM ingestion_runs WHERE status IN ('ACCEPTED', 'RUNNING')");
+      if (!row.count) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    globalThis.fetch = originalFetch;
+  }
+}
+
+/** 미확정 요청을 같은 탭의 실제 저장소에 준비 */
+async function pendingRequest(page, requestId) {
+  await page.goto(`${origin}/admin/ingestion`);
+  await settled(page);
+  await page.evaluate(({ key, requestId }) => sessionStorage.setItem(key, JSON.stringify({ version: 1, requestId })), { key: requestStorageKey, requestId });
+  const checked = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/ingestion/status')
+    && new URL(response.url()).searchParams.get('requestId') === requestId.toLowerCase());
+  await page.reload();
+  await checked;
+}
+
+/** 실제 저장소에서 보관 중인 원래 요청을 확인 */
+async function storedRequest(page) {
+  return page.evaluate((key) => JSON.parse(sessionStorage.getItem(key) ?? 'null')?.requestId ?? null, requestStorageKey);
+}
+
+/** 수집 테이블별 실제 SELECT 결과를 보고서 자료로 보존 */
+async function collectionSnapshot() {
+  return {
+    runs: await db.query('SELECT id, trigger, request_id, status, commit_outcome, result FROM ingestion_runs ORDER BY accepted_at LIMIT 5'),
+    sources: await db.query('SELECT external_id, title FROM source_policies ORDER BY external_id LIMIT 5'),
+    reviews: await db.query("SELECT id, status, raw_snapshot->>'plcyNm' AS title FROM policy_reviews ORDER BY id LIMIT 5"),
+    totals: (await db.query('SELECT (SELECT count(*)::int FROM ingestion_runs) AS runs, (SELECT count(*)::int FROM source_policies) AS sources, (SELECT count(*)::int FROM policy_reviews) AS reviews, (SELECT count(*)::int FROM policies) AS public'))[0],
+  };
+}
+
+test('수집 접수: 시작 버튼은 저장 확인 후 한 번만 접수하고 첫 페이지와 상세 및 확정 결과를 연결한다', async () => {
+  for (let i = 0; i < 21; i++) await seed();
+  await holdWebCollection(async (release) => withPage(async (page) => {
+    await page.goto(`${origin}/admin/ingestion`);
+    await listRegion(page).getByText('총 21건 · 1페이지', { exact: true }).waitFor();
+    await currentRegion(page).getByText('수집 대기 중', { exact: true }).waitFor();
+    await settled(page);
+    await listAction(page, () => listRegion(page).getByRole('button', { name: '다음', exact: true }).click());
+    await settled(page);
+    const before = await collectionSnapshot();
+    const posts = [];
+    let savedBeforePost;
+    await page.route('**/api/v1/admin/ingestion/runs', async (route) => {
+      posts.push(route.request().postDataJSON());
+      savedBeforePost = await storedRequest(page);
+      await route.continue();
+    });
+    const accepted = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/admin/ingestion/runs'));
+    await page.getByRole('button', { name: '수집 시작', exact: true }).dblclick();
+    const response = await accepted;
+    assert.equal(response.status(), 202);
+    const { run } = await response.json();
+    await selected(page, run.id); await settled(page);
+    assert.equal(posts.length, 1);
+    assert.equal(savedBeforePost, run.requestId);
+    assert.equal(await storedRequest(page), run.requestId);
+    await listRegion(page).getByText('총 22건 · 1페이지', { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('runId'), run.id);
+    assert.equal(await page.getByRole('button', { name: '수집 시작', exact: true }).count(), 0);
+    await page.screenshot({ path: '/tmp/step30-accepted.png', fullPage: true });
+    release();
+    await detailRegion(page).getByText('정상 종료', { exact: true }).waitFor();
+    await page.waitForFunction((key) => sessionStorage.getItem(key) === null, requestStorageKey);
+    const after = await collectionSnapshot();
+    assert.equal(after.totals.sources, 1); assert.equal(after.totals.reviews, 1); assert.equal(after.totals.public, 0);
+    await writeFile('/tmp/step30-browser-collection.json', JSON.stringify({ before, accepted: run, after }, null, 2));
+    await page.screenshot({ path: '/tmp/step30-completed.png', fullPage: true });
+  }));
+});
+
+test('수집 접수: 응답 유실과 새로고침 및 화면 재진입은 같은 ID로 조회하며 과거 상세를 유지한다', async () => {
+  const old = await seed();
+  await holdWebCollection(async (release) => withPage(async (page) => {
+    let posts = 0;
+    await page.route('**/api/v1/admin/ingestion/runs', async (route) => { posts++; await route.fetch(); await route.abort('failed'); });
+    await page.goto(`${origin}/admin/ingestion`); await settled(page);
+    await page.getByRole('button', { name: '수집 시작', exact: true }).click();
+    await page.getByText('접수 응답을 확인하지 못했습니다. 원래 요청 ID로 접수 여부를 다시 확인합니다.', { exact: true }).waitFor();
+    const id = await storedRequest(page); assert.ok(id);
+    await page.reload(); await settled(page);
+    assert.equal(await storedRequest(page), id);
+    await page.getByRole('button', { name: '원래 요청 실행 보기', exact: true }).waitFor();
+    await listRegion(page).getByRole('button').filter({ hasText: old.id }).click(); await selected(page, old.id);
+    await page.getByRole('link', { name: '검수 대기', exact: true }).click();
+    await page.goto(`${origin}/admin/ingestion?runId=${old.id}`); await selected(page, old.id); await settled(page);
+    assert.equal(await storedRequest(page), id);
+    assert.equal(posts, 1);
+    release();
+    await page.waitForFunction((key) => sessionStorage.getItem(key) === null, requestStorageKey);
+    await selected(page, old.id);
+    assert.equal(posts, 1);
+    const rows = await db.query('SELECT id FROM ingestion_runs WHERE request_id = $1', [id]); assert.equal(rows.length, 1);
+  }));
+});
+
+test('수집 접수: 미접수 NULL은 12회 확인 후 멈추고 명시적 재시도는 동일 ID를 사용한다', async () => {
+  await holdWebCollection(async (release) => withPage(async (page) => {
+    const id = randomUUID(); let statusCalls = 0; let posts = 0;
+    page.on('request', (request) => { if (request.url().includes('/ingestion/status?')) statusCalls++; if (request.method() === 'POST' && request.url().endsWith('/ingestion/runs')) posts++; });
+    await pendingRequest(page, id); await settled(page);
+    await page.clock.install();
+    while (statusCalls < 12) { await page.clock.runFor(5100); await settled(page); }
+    await page.getByText('원래 요청의 접수 여부가 아직 불명확합니다. 요청 ID를 보관합니다. 수동으로 다시 확인해 주세요.', { exact: true }).waitFor();
+    await page.clock.runFor(20000); await settled(page);
+    assert.equal(statusCalls, 12); assert.equal(posts, 0); assert.equal(await storedRequest(page), id);
+    await page.getByRole('button', { name: '원래 요청 다시 확인', exact: true }).click(); await settled(page);
+    assert.equal(statusCalls, 13);
+    const accepted = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/ingestion/runs'));
+    await page.getByRole('button', { name: '같은 요청으로 접수 재시도', exact: true }).click();
+    const { run } = await (await accepted).json(); assert.equal(run.requestId, id); assert.equal(posts, 1);
+    await page.clock.resume(); release();
+    await detailRegion(page).getByText('정상 종료', { exact: true }).waitFor();
+  }));
+});
+
+for (const trigger of ['CLI', 'CRON']) {
+  test(`수집 접수: 다른 ${trigger} 실행은 원래 요청을 보존하고 새 POST를 막는다`, async () => {
+    const active = await seed({ trigger, status: 'RUNNING', committed: false });
+    try {
+      await withPage(async (page) => {
+        const id = randomUUID(); let posts = 0;
+        page.on('request', (request) => { if (request.method() === 'POST' && request.url().endsWith('/ingestion/runs')) posts++; });
+        await pendingRequest(page, id); await settled(page);
+        assert.equal(await storedRequest(page), id);
+        assert.equal(await page.getByRole('button', { name: '같은 요청으로 접수 재시도', exact: true }).isDisabled(), true);
+        await finishActive(active);
+        await currentRegion(page).getByText('수집 대기 중', { exact: true }).waitFor(); await settled(page);
+        assert.equal(await storedRequest(page), id); assert.equal(posts, 0);
+        assert.equal(await page.getByRole('button', { name: '같은 요청으로 접수 재시도', exact: true }).isEnabled(), true);
+      });
+    } finally { await active.connection.close([]); }
+  });
+}
+
+test('수집 접수: 일시적 409와 조회 오류는 원래 ID를 보존하고 재조회만 한다', async () => {
+  await withPage(async (page) => {
+    let posts = 0;
+    await page.route('**/api/v1/admin/ingestion/runs', (route) => { posts++; return route.fulfill({ status: 409, json: { code: 'INGESTION_ALREADY_RUNNING', currentRunId: null } }); });
+    await page.goto(`${origin}/admin/ingestion`); await settled(page);
+    await page.getByRole('button', { name: '수집 시작', exact: true }).click();
+    await page.getByText('다른 수집이 진행 중이거나 접수를 확인 중입니다. 원래 요청 ID로 다시 확인합니다.', { exact: true }).waitFor();
+    await settled(page);
+    const id = await storedRequest(page); assert.ok(id);
+    await page.route(pendingStatusPath, (route) => route.abort('failed'));
+    await page.getByRole('button', { name: '원래 요청 다시 확인', exact: true }).click();
+    await currentRegion(page).getByRole('alert').waitFor();
+    assert.equal(await storedRequest(page), id); assert.equal(posts, 1);
+    await page.unroute(pendingStatusPath);
+    await page.reload(); await settled(page);
+    assert.equal(await storedRequest(page), id); assert.equal(posts, 1);
+  });
+});
+
+for (const operation of ['getItem', 'setItem', 'corrupt']) {
+  test(`수집 접수: 저장소 ${operation} 오류는 POST 없이 조회를 제공하고 복구할 수 있다`, async () => {
+    await withPage(async (page) => {
+      let posts = 0;
+      page.on('request', (request) => { if (request.method() === 'POST' && request.url().endsWith('/ingestion/runs')) posts++; });
+      await page.goto(`${origin}/admin/ingestion`); await settled(page);
+      if (operation === 'corrupt') {
+        await page.evaluate((key) => sessionStorage.setItem(key, '{broken'), requestStorageKey);
+        await page.reload();
+      } else if (operation === 'getItem') {
+        await page.addInitScript(() => { Storage.prototype.getItem = function () { throw new Error('검증용 접근 거부'); }; });
+        await page.reload();
+      } else {
+        await page.evaluate(() => { window.savedSetItem = Storage.prototype.setItem; Storage.prototype.setItem = function () { throw new Error('검증용 저장 거부'); }; });
+        await page.getByRole('button', { name: '수집 시작', exact: true }).click();
+      }
+      await page.getByRole('region', { name: '수집 요청 확인', exact: true }).getByRole('alert').waitFor();
+      await currentRegion(page).getByText('수집 대기 중', { exact: true }).waitFor();
+      await settled(page); assert.equal(posts, 0);
+      assert.equal(await page.getByRole('button', { name: '수집 시작', exact: true }).isDisabled(), true);
+      await page.evaluate(({ operation, key }) => {
+        if (operation === 'corrupt') sessionStorage.removeItem(key);
+        if (operation === 'setItem') Storage.prototype.setItem = window.savedSetItem;
+        if (operation === 'getItem') Storage.prototype.getItem = function (key) { return this[key] ?? null; };
+      }, { operation, key: requestStorageKey });
+      await page.getByRole('button', { name: '저장소 확인 다시 시도', exact: true }).click(); await settled(page);
+      assert.equal(await page.getByRole('button', { name: '수집 시작', exact: true }).isEnabled(), true);
+    });
+  });
+}
+
+test('수집 접수: 인증 만료와 재로그인 뒤에도 원래 ID를 보존하고 접수를 확인한다', async () => {
+  await withPage(async (page, context) => {
+    const id = randomUUID();
+    await pendingRequest(page, id); await settled(page);
+    await context.clearCookies();
+    await page.waitForURL('**/admin/login');
+    assert.equal(await storedRequest(page), id);
+    assert.equal(await currentRegion(page).count(), 0);
+    await loginForAdminTests(page, origin, username, password);
+    await page.getByRole('link', { name: '수집 운영', exact: true }).click();
+    await settled(page); assert.equal(await storedRequest(page), id);
+    await page.getByRole('button', { name: '원래 요청 다시 확인', exact: true }).waitFor();
+  });
+});
+
+test('수집 접수: 종료됐어도 UNKNOWN인 동일 요청은 보관하고 다른 실행 선택을 유지한다', async () => {
+  const old = await seed();
+  await withPage(async (page, context) => {
+    await page.goto(`${origin}/admin/ingestion?runId=${old.id}`); await selected(page, old.id); await settled(page);
+    const original = await (await context.request.get(`${origin}/api/v1/admin/ingestion/status`)).json();
+    const id = randomUUID();
+    const requestedRun = { ...original.lastRun, id: randomUUID(), requestId: id, trigger: 'WEB', requestedBy: username,
+      status: 'INTERRUPTED', stage: 'RUN_STATE', commitOutcome: 'UNKNOWN', result: null, collectedAt: null, finishedAt: null,
+      failures: [{ stage: 'RUN_STATE', reason: 'PROCESS_INTERRUPTED' }] };
+    await page.route(pendingStatusPath, (route) => route.fulfill({ json: { ...original, requestedRun } }));
+    await page.evaluate(({ key, id }) => sessionStorage.setItem(key, JSON.stringify({ version: 1, requestId: id })), { key: requestStorageKey, id });
+    await page.reload(); await selected(page, old.id); await settled(page);
+    assert.equal(await storedRequest(page), id);
+    await page.getByText('원래 요청은 종료됐지만 DB 반영 여부를 확인 중입니다. 요청 ID를 보관합니다.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '원래 요청 다시 확인', exact: true }).click(); await settled(page);
+    assert.equal(await storedRequest(page), id); await selected(page, old.id);
+  });
+});
+
+test('수집 접수: 실제 온통청년 수집을 시작 버튼에서 완료하고 DB를 대조한다', { skip: process.env.STEP30_REAL !== '1', timeout: 600000 }, async () => {
+  await withPage(async (page) => {
+    await page.goto(`${origin}/admin/ingestion`); await settled(page);
+    const before = await collectionSnapshot();
+    const accepted = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/ingestion/runs'));
+    await page.getByRole('button', { name: '수집 시작', exact: true }).click();
+    const response = await accepted; assert.equal(response.status(), 202);
+    const { run } = await response.json();
+    await selected(page, run.id);
+    await detailRegion(page).getByText('정상 종료', { exact: true }).waitFor({ timeout: 540000 });
+    await page.waitForFunction((key) => sessionStorage.getItem(key) === null, requestStorageKey);
+    const after = await collectionSnapshot();
+    assert.equal(after.totals.runs, 1); assert.ok(after.totals.sources > 0);
+    assert.equal(after.totals.sources, after.totals.reviews); assert.equal(after.totals.public, 0);
+    const [row] = await db.query('SELECT id, status, commit_outcome, result FROM ingestion_runs WHERE id = $1', [run.id]);
+    assert.equal(row.status, 'SUCCESS'); assert.equal(row.commit_outcome, 'COMMITTED');
+    await writeFile('/tmp/step30-real-browser.json', JSON.stringify({ before, accepted: run, after, row }, null, 2));
+    await page.screenshot({ path: '/tmp/step30-real-completed.png', fullPage: true });
+  });
+});
+
+for (const state of [
+  { status: 'FAILED', committed: false, outcome: 'NOT_COMMITTED' },
+  { status: 'FAILED', committed: true, outcome: 'COMMITTED' },
+  { status: 'INTERRUPTED', committed: false, outcome: 'NOT_COMMITTED' },
+  { status: 'INTERRUPTED', committed: true, outcome: 'COMMITTED' },
+]) {
+  test(`수집 접수: 동일 요청 ${state.status}/${state.outcome} 확인 뒤 저장값을 정리한다`, async () => {
+    const run = await seed({ ...state, trigger: 'WEB' });
+    const [row] = await db.query('SELECT request_id FROM ingestion_runs WHERE id = $1', [run.id]);
+    await withPage(async (page) => {
+      await pendingRequest(page, row.request_id);
+      await page.waitForFunction((key) => sessionStorage.getItem(key) === null, requestStorageKey);
+      await selected(page, run.id);
+      const [{ status, commit_outcome: outcome }] = await db.query('SELECT status, commit_outcome FROM ingestion_runs WHERE id = $1', [run.id]);
+      assert.equal(status, state.status); assert.equal(outcome, state.outcome);
+    });
+  });
+}
+
+test('수집 접수: 15초 응답 제한 뒤 POST를 반복하지 않고 같은 ID의 실행을 확인한다', async () => {
+  await holdWebCollection(async (release) => withPage(async (page) => {
+    let posts = 0;
+    await page.route('**/api/v1/admin/ingestion/runs', async (route) => {
+      posts++;
+      const response = await route.fetch();
+      await new Promise((resolve) => setTimeout(resolve, 20000));
+      try { await route.fulfill({ response }); } catch {}
+    });
+    await page.goto(`${origin}/admin/ingestion`); await settled(page);
+    const began = Date.now();
+    await page.getByRole('button', { name: '수집 시작', exact: true }).click();
+    await page.getByText('접수 중', { exact: true }).waitFor();
+    await page.getByText('접수 중', { exact: true }).waitFor({ state: 'hidden' });
+    assert.ok(Date.now() - began >= 14500 && Date.now() - began < 19000);
+    await page.getByRole('button', { name: '원래 요청 실행 보기', exact: true }).waitFor();
+    const id = await storedRequest(page); assert.ok(id); assert.equal(posts, 1);
+    release();
+    await page.waitForFunction((key) => sessionStorage.getItem(key) === null, requestStorageKey);
+    assert.equal(posts, 1);
+  }));
+});
+
+test('수집 접수: 모바일 화면에서 원래 요청 확인과 재시도 버튼이 넘치지 않는다', async () => {
+  await withPage(async (page) => {
+    await pendingRequest(page, randomUUID()); await settled(page);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: '/tmp/step30-pending-mobile.png', fullPage: true });
+  }, { width: 390, height: 844 });
+});
+
+test('수집 접수: 대문자 UUID 저장값도 같은 요청으로 확인하고 종료 뒤 정리한다', async () => {
+  const run = await seed({ trigger: 'WEB' });
+  const [row] = await db.query('SELECT request_id FROM ingestion_runs WHERE id = $1', [run.id]);
+  await withPage(async (page) => {
+    await pendingRequest(page, row.request_id.toUpperCase());
+    await page.waitForFunction((key) => sessionStorage.getItem(key) === null, requestStorageKey);
+    await selected(page, run.id);
+  });
+});
+
+test('수집 접수: 종료 뒤 저장소 정리 오류도 ID를 보존하고 저장소 재확인으로 복구한다', async () => {
+  const run = await seed({ trigger: 'WEB' });
+  const [row] = await db.query('SELECT request_id FROM ingestion_runs WHERE id = $1', [run.id]);
+  await withPage(async (page) => {
+    await page.addInitScript((key) => {
+      window.savedRemoveItem = Storage.prototype.removeItem;
+      Storage.prototype.removeItem = function (name) {
+        if (name === key) throw new Error('검증용 정리 거부');
+        return window.savedRemoveItem.call(this, name);
+      };
+    }, requestStorageKey);
+    await pendingRequest(page, row.request_id); await settled(page);
+    await page.getByText('종료 결과는 확인했지만 요청 ID를 저장소에서 정리하지 못했습니다. 저장소 확인을 다시 시도해 주세요.', { exact: true }).waitFor();
+    assert.equal(await storedRequest(page), row.request_id);
+    await page.evaluate(() => { Storage.prototype.removeItem = window.savedRemoveItem; });
+    await page.getByRole('button', { name: '저장소 확인 다시 시도', exact: true }).click();
+    await page.waitForFunction((key) => sessionStorage.getItem(key) === null, requestStorageKey);
+  });
 });

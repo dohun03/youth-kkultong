@@ -28,6 +28,8 @@ body:has(.admin-page) .header-content { min-height: 64px; width: min(100% - 40px
 .admin-panel h2 { margin: 12px 0 20px; font-size: 23px; }
 /* 현재 상태와 실행 결과를 독립 카드로 나누고 값, 상태, 집계 순서로 강조 */
 .ingestion-page-heading { padding: 4px 0; }
+/* 수집 접수와 원래 요청 확인 버튼을 좁은 화면에서 줄바꿈 */
+.admin-ingestion .admin-list-actions { flex-wrap: wrap; }
 .admin-ingestion .ingestion-page-heading h2 { margin: 0 0 6px; font-size: 23px; }
 .admin-ingestion .ingestion-page-heading p { font-size: 14px; line-height: 1.7; }
 .ingestion-card { margin-top: 20px; padding: 24px 28px; border: 1px solid #dce3ec; border-radius: 10px; background: var(--surface); box-shadow: 0 2px 5px #0f172a03; }

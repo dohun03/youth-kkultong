@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AdminListIcon } from '../admin-list-actions';
 import { useIngestionQueries } from './use-ingestion-queries';
+import { useIngestionRequest } from './use-ingestion-request';
 import { IngestionRunList } from './ingestion-run-list';
 import { IngestionRunDetail } from './ingestion-run-detail';
 import { IngestionIcon, IngestionTime, stageLabels, triggerLabels } from './ingestion-display';
@@ -10,7 +11,8 @@ import { IngestionIcon, IngestionTime, stageLabels, triggerLabels } from './inge
 /** 현재 상태와 과거 선택을 유지하며 수집 조회 화면 표시 */
 export default function IngestionPage() {
   const [selection, setSelection] = useState<{ id: string | null } | null>(null);
-  const { status, detail, list, query, setQuery, selectedId, busy, retryAt, refresh } = useIngestionQueries(selection);
+  const request = useIngestionRequest();
+  const { status, detail, list, query, setQuery, selectedId, busy, retryAt, refresh } = useIngestionQueries(selection, request);
   const defaultRunId = useRef<string | null>(null);
   if (status.status === 'success') defaultRunId.current = (status.data.currentRun ?? status.data.lastRun)?.id ?? null;
 
@@ -36,11 +38,39 @@ export default function IngestionPage() {
   }
 
   const current = status.status === 'success' ? status.data : null;
+  const canSubmit = request.ready && !request.storageError && !request.submitting && !busy && !retryAt
+    && current?.isRunning === false && current.currentRun === null && current.activityWarning === null;
+
+  /** 접수 성공은 상세와 첫 페이지로 연결하고 실패도 같은 요청의 상태 재확인으로 연결 */
+  async function start(): Promise<void> {
+    if (!canSubmit) return;
+    const run = await request.submit();
+    if (run) selectRun(run.id);
+    setQuery({ ...query, page: run ? 1 : query.page });
+  }
   return <section className="admin-ingestion" aria-labelledby="ingestion-heading">
     <div className="admin-list-heading ingestion-page-heading"><div><h2 id="ingestion-heading">수집 운영</h2>
       <p className="admin-description">전체 정책 수집의 실행 상태와 DB 반영 결과를 확인합니다. 신규와 변경 내용은 검수 후 공개됩니다.</p></div>
-      <button type="button" className="admin-secondary" disabled={busy || retryAt > 0} onClick={refresh}><AdminListIcon name="refresh" />새로고침</button>
+      <div className="admin-list-actions">
+        {!request.requestId && <button type="button" className="admin-search-button" disabled={!canSubmit} onClick={() => void start()}>{request.submitting ? '접수 중' : '수집 시작'}</button>}
+        <button type="button" className="admin-secondary" disabled={busy || retryAt > 0} onClick={refresh}><AdminListIcon name="refresh" />새로고침</button>
+      </div>
     </div>
+    {(request.requestId || request.message || request.storageError) && <section className="ingestion-card" aria-label="수집 요청 확인" aria-busy={request.submitting}>
+      <h3>수집 요청 확인</h3>
+      {request.submitting && <p role="status">접수 중</p>}
+      {request.message && <p role="status">{request.message}</p>}
+      {request.requestId && <>
+        <p>원래 요청 ID: <span className="ingestion-id">{request.requestId}</span></p>
+        <div className="admin-list-actions">
+          <button type="button" className="admin-secondary" disabled={busy || retryAt > 0 || request.submitting} onClick={refresh}>원래 요청 다시 확인</button>
+          {request.requestedRun && <button type="button" className="admin-secondary" onClick={() => selectRun(request.requestedRun!.id)}>원래 요청 실행 보기</button>}
+          {!request.requestedRun && <button type="button" className="admin-secondary" disabled={!canSubmit} onClick={() => void start()}>같은 요청으로 접수 재시도</button>}
+        </div>
+      </>}
+      {request.storageError && <div role="alert"><p className="admin-error">{request.storageError}</p>
+        <button type="button" className="admin-secondary" disabled={request.submitting} onClick={() => { request.restore(); refresh(); }}>저장소 확인 다시 시도</button></div>}
+    </section>}
     {retryAt > 0 && <p role="status" className="admin-error">요청이 많습니다. 서버가 안내한 대기 시간이 지난 뒤 다시 조회합니다.</p>}
     <section className="ingestion-card" aria-labelledby="ingestion-current-heading" aria-busy={status.status === 'loading'}>
       <div className="ingestion-card-heading"><h3 id="ingestion-current-heading"><IngestionIcon name="activity" />현재 수집 상태</h3>
