@@ -1,0 +1,51 @@
+{
+  "network_blocked_reproduction": true,
+  "reproduced_artifact_files": 16,
+  "byte_identical_reproduction": true,
+  "input_files_verified": 101,
+  "input_hashes_unchanged": true,
+  "independent_all_cross_pairs": [
+    {
+      "cohort": "youthcenter-saved--bokjiro",
+      "represented_pairs": 1842617,
+      "independent_direct_product_counts": {
+        "0.3": 321,
+        "0.4": 175,
+        "0.5": 121,
+        "0.6": 95,
+        "0.7": 58,
+        "0.8": 46,
+        "0.9": 46,
+        "1.0": 46
+      }
+    },
+    {
+      "cohort": "youthcenter-saved--gov24",
+      "represented_pairs": 43559306,
+      "independent_direct_product_counts": {
+        "0.3": 8553,
+        "0.4": 3754,
+        "0.5": 2332,
+        "0.6": 1556,
+        "0.7": 1033,
+        "0.8": 821,
+        "0.9": 806,
+        "1.0": 806
+      }
+    },
+    {
+      "cohort": "bokjiro--gov24",
+      "represented_pairs": 5023978,
+      "independent_direct_product_counts": {
+        "0.3": 2609,
+        "0.4": 1094,
+        "0.5": 637,
+        "0.6": 437,
+        "0.7": 308,
+        "0.8": 224,
+        "0.9": 222,
+        "1.0": 222
+      }
+    }
+  ]
+}

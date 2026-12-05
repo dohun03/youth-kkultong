@@ -1,7 +1,9 @@
 .env
 .local/
 scripts
-docs/api-research
+docs/api-research/*
+!docs/api-research/mvp4/
+docs/api-research/mvp4/bokjiro/
 node_modules/
 dist/
 .next/

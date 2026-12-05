@@ -1,0 +1,1008 @@
+{
+  "bokjiro": {
+    "field_references": 32,
+    "pairs": 31,
+    "left_rows": 31,
+    "right_rows": 14,
+    "matches": [
+      {
+        "left": {
+          "id": "20250121005400110344",
+          "title": "2025년 전국민마음투자지원사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00005567",
+          "title": "정신건강 심리상담 바우처사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00005567",
+        "title_similarity": 0.03333333333333333
+      },
+      {
+        "left": {
+          "id": "20260430005400113009",
+          "title": "청년내일저축계좌",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00000060",
+          "title": "청년내일저축계좌",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000060",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20260319005400112218",
+          "title": "(국토부) 26년 청년월세 지원사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00004661",
+          "title": "청년월세 지원사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00004661",
+        "title_similarity": 0.4117647058823529
+      },
+      {
+        "left": {
+          "id": "20250514005400110812",
+          "title": "청년내일저축계좌",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00000060",
+          "title": "청년내일저축계좌",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000060&wlfareInfoReldBztpCd=01",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20250617005400110952",
+          "title": "미혼청년 주거급여 분리지급",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00003201",
+          "title": "주거급여(맞춤형 급여)",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00003201",
+        "title_similarity": 0.09523809523809523
+      },
+      {
+        "left": {
+          "id": "20250827005400211528",
+          "title": "청년내일저축계좌",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00000060",
+          "title": "청년내일저축계좌",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000060",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20250902005400211575",
+          "title": "자립준비청년 자립수당 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00001175",
+          "title": "자립준비청년 자립수당 지급",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00001175",
+        "title_similarity": 0.7333333333333333
+      },
+      {
+        "left": {
+          "id": "20250902005400211575",
+          "title": "자립준비청년 자립수당 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00001175",
+          "title": "자립준비청년 자립수당 지급",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00001175",
+        "title_similarity": 0.7333333333333333
+      },
+      {
+        "left": {
+          "id": "20260330005400212328",
+          "title": "자립준비청년 자립정착금 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00005445",
+          "title": "자립준비청년(보호종료아동) 자립정착금 지원",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00005445",
+        "title_similarity": 0.5454545454545454
+      },
+      {
+        "left": {
+          "id": "20260406005400212495",
+          "title": "청년내일저축계좌",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00000060",
+          "title": "청년내일저축계좌",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000060",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20260415005400212744",
+          "title": "보호종료아동 자립지원(자립수당 지급)",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00001175",
+          "title": "자립준비청년 자립수당 지급",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00001175",
+        "title_similarity": 0.2
+      },
+      {
+        "left": {
+          "id": "20260430005400212953",
+          "title": "부산 청소년쉼터 퇴소청소년 자립지원 수당 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00001146",
+          "title": "시설 퇴소청소년 자립지원수당 지급",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00001146",
+        "title_similarity": 0.38461538461538464
+      },
+      {
+        "left": {
+          "id": "20260430005400212974",
+          "title": "고립·은둔 청년 지원사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00006301",
+          "title": "위기청년(가족돌봄, 고립은둔) 전담 지원사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00006301",
+        "title_similarity": 0.2
+      },
+      {
+        "left": {
+          "id": "20260504005400113101",
+          "title": "청소년 한부모 복지급여 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00001109",
+          "title": "청소년한부모 아동양육 및 자립지원",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00001109",
+        "title_similarity": 0.3181818181818182
+      },
+      {
+        "left": {
+          "id": "20260511005400213180",
+          "title": "부산 청년내일저축계좌",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00000060",
+          "title": "청년내일저축계좌",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000060",
+        "title_similarity": 0.5384615384615384
+      },
+      {
+        "left": {
+          "id": "20260922005400113526",
+          "title": "시설 퇴소청소년 자립지원수당",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00001146",
+          "title": "시설 퇴소청소년 자립지원수당 지급",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00001146",
+        "title_similarity": 0.7647058823529411
+      },
+      {
+        "left": {
+          "id": "20260930005400113721",
+          "title": "고립·은둔 및 가족돌봄 청년 지원 확대",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00006301",
+          "title": "위기청년(가족돌봄, 고립은둔) 전담 지원사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00006301",
+        "title_similarity": 0.12903225806451613
+      },
+      {
+        "left": {
+          "id": "20260930005400113724",
+          "title": "중독관리통합지원센터 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00000896",
+          "title": "중독관리통합지원센터 지원",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000896",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20260930005400113726",
+          "title": "청년 한부모 자립 지원(추가 아동 양육비 지원)",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00001068",
+          "title": "한부모가족 아동양육비 지원",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00001068",
+        "title_similarity": 0.28
+      },
+      {
+        "left": {
+          "id": "20260930005400113738",
+          "title": "일상돌봄 서비스 사업(가족돌봄청년 돌봄 지원)",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00005411",
+          "title": "일상돌봄 서비스 사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00005411",
+        "title_similarity": 0.42857142857142855
+      },
+      {
+        "left": {
+          "id": "20260930005400113739",
+          "title": "일상돌봄 서비스 사업(돌봄필요 청·중장년 돌봄 지원)",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00005411",
+          "title": "일상돌봄 서비스 사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00005411",
+        "title_similarity": 0.391304347826087
+      },
+      {
+        "left": {
+          "id": "20261002005400213823",
+          "title": "청년월세 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00004661",
+          "title": "청년월세 지원사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00004661",
+        "title_similarity": 0.6
+      },
+      {
+        "left": {
+          "id": "20261019005400214054",
+          "title": "부모급여 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00004657",
+          "title": "부모급여 지원",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00004657",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20261019005400214055",
+          "title": "가정양육수당 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00003253",
+          "title": "가정양육수당 지원사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00003253",
+        "title_similarity": 0.6666666666666666
+      },
+      {
+        "left": {
+          "id": "20261019005400214058",
+          "title": "자립준비청년 자립수당 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00001175",
+          "title": "자립준비청년 자립수당 지급",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00001175",
+        "title_similarity": 0.7333333333333333
+      },
+      {
+        "left": {
+          "id": "20261023005400214281",
+          "title": "2026 자립준비청년 자립수당 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00001175",
+          "title": "자립준비청년 자립수당 지급",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr2",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00001175",
+        "title_similarity": 0.42857142857142855
+      },
+      {
+        "left": {
+          "id": "20261026005400114424",
+          "title": "청년월세 지원사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00004661",
+          "title": "청년월세 지원사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00004661",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20261031005400214656",
+          "title": "자립준비청년 자립수당 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00001175",
+          "title": "자립준비청년 자립수당 지급",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00001175",
+        "title_similarity": 0.7333333333333333
+      },
+      {
+        "left": {
+          "id": "20260504005400113116",
+          "title": "정신건강 심리상담 바우처 사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00005567",
+          "title": "정신건강 심리상담 바우처사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00005567",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20261025005400214387",
+          "title": "청년내일저축계좌",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00000060",
+          "title": "청년내일저축계좌",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000060",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20261111005400114829",
+          "title": "일상돌봄서비스사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00005411",
+          "title": "일상돌봄 서비스 사업",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00005411",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20261123005400214889",
+          "title": "청년 주거급여 분리지급",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "WLF00003201",
+          "title": "주거급여(맞춤형 급여)",
+          "file": "docs/api-research/mvp4/bokjiro/raw/list/U-p1.xml"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00003201",
+        "title_similarity": 0.10526315789473684
+      }
+    ]
+  },
+  "gov24": {
+    "field_references": 34,
+    "pairs": 32,
+    "left_rows": 32,
+    "right_rows": 27,
+    "matches": [
+      {
+        "left": {
+          "id": "20250623005400111120",
+          "title": "벤처기업경쟁력강화사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "SD0000010429",
+          "title": "벤처기업 일자리 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0011.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/SD0000010429",
+        "title_similarity": 0.2222222222222222
+      },
+      {
+        "left": {
+          "id": "20260421005400212810",
+          "title": "학자금 대출이자 및 신용회복 지원사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "650000000259",
+          "title": "제주특별자치도 학자금 대출이자 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0009.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=1002534&bnefType=all&svcId=650000000259",
+        "title_similarity": 0.1724137931034483
+      },
+      {
+        "left": {
+          "id": "20260422005400212837",
+          "title": "탐라청년출발패키지 사업 (청년 전입 축하장려금)",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "650000001137",
+          "title": "탐라청년출발패키지(청년 전입 축하장려금)",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0009.json"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2161821&bnefType=all&svcId=650000001137",
+        "title_similarity": 0.7391304347826086
+      },
+      {
+        "left": {
+          "id": "20260527005400113223",
+          "title": "전세보증금반환보증 보증료 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "161300000103",
+          "title": "국토교통부 전세보증금반환보증 보증료 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/161300000103",
+        "title_similarity": 0.5909090909090909
+      },
+      {
+        "left": {
+          "id": "20260527005400113223",
+          "title": "전세보증금반환보증 보증료 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "161300000103",
+          "title": "국토교통부 전세보증금반환보증 보증료 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/161300000103",
+        "title_similarity": 0.5909090909090909
+      },
+      {
+        "left": {
+          "id": "20260911005400113406",
+          "title": "대학생 천원의 아침밥 지원 확대",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "154300005045",
+          "title": "천원의 아침밥",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr2",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2156146&bnefType=all&svcId=154300005045",
+        "title_similarity": 0.23529411764705882
+      },
+      {
+        "left": {
+          "id": "20250123005400110386",
+          "title": "고용보험 미적용자 출산급여 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "149200000153",
+          "title": "고용보험 미적용자 출산급여",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/149200000153?administOrgCd=ALL",
+        "title_similarity": 0.75
+      },
+      {
+        "left": {
+          "id": "20250123005400110377",
+          "title": "직업훈련 생계비대부사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "149200000037",
+          "title": "직업훈련 생계비대부사업",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/149200000037?administOrgCd=ALL",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20250123005400110388",
+          "title": "육아기 근로시간 단축 급여",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "999000000007",
+          "title": "육아기 근로시간 단축 급여",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0009.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/999000000007?administOrgCd=ALL",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20250313005400210609",
+          "title": "충주시 청년 입영지원금",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "439000000875",
+          "title": "청년 입영지원금 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0004.json"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/439000000875",
+        "title_similarity": 0.3125
+      },
+      {
+        "left": {
+          "id": "20250903005400211618",
+          "title": "전세보증금반환보증 보증료 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "161300000103",
+          "title": "국토교통부 전세보증금반환보증 보증료 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/161300000103",
+        "title_similarity": 0.5909090909090909
+      },
+      {
+        "left": {
+          "id": "20250903005400211618",
+          "title": "전세보증금반환보증 보증료 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "161300000103",
+          "title": "국토교통부 전세보증금반환보증 보증료 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/161300000103",
+        "title_similarity": 0.5909090909090909
+      },
+      {
+        "left": {
+          "id": "20250904005400211628",
+          "title": "출산장려금 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "515000000101",
+          "title": "출산지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0006.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/515000000101",
+        "title_similarity": 0.3
+      },
+      {
+        "left": {
+          "id": "20251113005400211871",
+          "title": "청년내일저축계좌사업(차상위 이하, 초과 통합)",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "135200005013",
+          "title": "자산형성지원사업(청년내일저축계좌)",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/135200005013",
+        "title_similarity": 0.1935483870967742
+      },
+      {
+        "left": {
+          "id": "20260204005400212092",
+          "title": "(광양시) 청년 행정인턴",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "484000000401",
+          "title": "청년 행정인턴 체험 프로그램 제공",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0006.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2172816&bnefType=all&svcId=484000000401",
+        "title_similarity": 0.19047619047619047
+      },
+      {
+        "left": {
+          "id": "20260204005400212093",
+          "title": "(광양시) 청년 창업 희망스타트",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "484000000402",
+          "title": "청년 창업 희망스타트 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0006.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2172817&bnefType=all&svcId=484000000402",
+        "title_similarity": 0.3888888888888889
+      },
+      {
+        "left": {
+          "id": "20260331005400212354",
+          "title": "전북형 청년취업 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "645000000148",
+          "title": "전북형 청년 취업 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0009.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/645000000148",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20260410005400212668",
+          "title": "전세보증금 반환보증 보증료 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "631000000709",
+          "title": "전세보증금반환보증 보증료 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0008.json"
+        },
+        "field": "refUrlAddr2",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/631000000709",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20260421005400212798",
+          "title": "청년 및 주거취약계층 주택 중개수수료 지원사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "650000001138",
+          "title": "(제주)청년 및 주거취약계층을 위한 주택 중개수수료 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0009.json"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2170966&bnefType=all&svcId=650000001138",
+        "title_similarity": 0.45161290322580644
+      },
+      {
+        "left": {
+          "id": "20260421005400212799",
+          "title": "전세보증금반환보증 보증료 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "161300000103",
+          "title": "국토교통부 전세보증금반환보증 보증료 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2126303&bnefType=all&svcId=161300000103",
+        "title_similarity": 0.5909090909090909
+      },
+      {
+        "left": {
+          "id": "20260422005400212848",
+          "title": "3만원 주택",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "650000001121",
+          "title": "제주 3만원 주택",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0009.json"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2143516&bnefType=all&svcId=650000001121",
+        "title_similarity": 0.4
+      },
+      {
+        "left": {
+          "id": "20260422005400212846",
+          "title": "제주 청년 희망충전 월세 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "650000001119",
+          "title": "제주 청년 희망충전 월세 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0009.json"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2130316&bnefType=all&svcId=650000001119",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20260422005400212849",
+          "title": "하영드림 주택마련 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "650000001122",
+          "title": "하영드림 주택마련 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0009.json"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2146116&bnefType=all&svcId=650000001122",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20260522005400213216",
+          "title": "미취업 청년 자격증 응시료 지원사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "424100000003",
+          "title": "삼척시 미취업 청년 자격증 응시료 지원사업",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0004.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2130026&bnefType=all&svcId=424100000003",
+        "title_similarity": 0.6666666666666666
+      },
+      {
+        "left": {
+          "id": "20260710005400113256",
+          "title": "국민취업지원제도",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "149200005007",
+          "title": "국민취업지원제도",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/149200005007",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20260710005400113257",
+          "title": "K-패스(K패스)",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "161300000104",
+          "title": "K-패스",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/161300000104",
+        "title_similarity": 0.6666666666666666
+      },
+      {
+        "left": {
+          "id": "20260908005400213384",
+          "title": "화순군 청년 자격증 응시료 지원사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "490000000269",
+          "title": "화순군 청년 자격증 응시료 지원사업",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0006.json"
+        },
+        "field": "refUrlAddr2",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2114210&bnefType=all&svcId=490000000269",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20260908005400213385",
+          "title": "(재)화순장학회 장학금 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "O00100100001",
+          "title": "(재)화순장학회 장학금",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0011.json"
+        },
+        "field": "refUrlAddr2",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2002111&bnefType=all&svcId=O00100100001",
+        "title_similarity": 0.6923076923076923
+      },
+      {
+        "left": {
+          "id": "20260923005400113584",
+          "title": "대학생 천원의 아침밥 사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "154300005045",
+          "title": "천원의 아침밥",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr2",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2156146&bnefType=all&svcId=154300005045",
+        "title_similarity": 0.26666666666666666
+      },
+      {
+        "left": {
+          "id": "20261002005400213825",
+          "title": "전세보증금반환보증 보증료 지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "569000000375",
+          "title": "세종 전세보증금반환보증 보증료 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0008.json"
+        },
+        "field": "refUrlAddr2",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/569000000375",
+        "title_similarity": 0.6842105263157895
+      },
+      {
+        "left": {
+          "id": "20261004005400113890",
+          "title": "천원의 아침밥",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "154300005045",
+          "title": "천원의 아침밥",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/154300005045",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20261016005400113963",
+          "title": "청년 주택임차보증금 이자 지원사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "644000000863",
+          "title": "2026년 충청남도 청년 주택임차보증금 이자 지원(신규 최종선정자 보완)",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0008.json"
+        },
+        "field": "aplyUrlAddr",
+        "url": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=2190022&bnefType=all&svcId=644000000863",
+        "title_similarity": 0.2972972972972973
+      },
+      {
+        "left": {
+          "id": "20261030005400214610",
+          "title": "청년어촌 정착지원",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "119200000174",
+          "title": "청년어촌정착지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/119200000174",
+        "title_similarity": 1.0
+      },
+      {
+        "left": {
+          "id": "20261123005400214892",
+          "title": "전세보증금반환보증 보증료 지원사업",
+          "file": "backups/mvp3-step35-1796045204051/after/production.dump#source_policies"
+        },
+        "right": {
+          "id": "161300000103",
+          "title": "국토교통부 전세보증금반환보증 보증료 지원",
+          "file": "docs/api-research/mvp4/gov24/raw/serviceList/full-page-0001.json"
+        },
+        "field": "refUrlAddr1",
+        "url": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/161300000103",
+        "title_similarity": 0.48
+      }
+    ]
+  }
+}

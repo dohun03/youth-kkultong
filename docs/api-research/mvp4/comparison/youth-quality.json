@@ -1,0 +1,54 @@
+{
+  "Y10": {
+    "rows": 3255,
+    "title_youth": 1853,
+    "providers": {
+      "0054002": 2610,
+      "0054001": 645
+    },
+    "age_positive_ordered": 2300,
+    "age_zero_zero": 881,
+    "region_syntax": 3255,
+    "job_known": 3255,
+    "school_known": 3253,
+    "income_known": 3253,
+    "income_annual_positive_max": 45,
+    "income_other_text": 395,
+    "extra_or_restriction": 1205,
+    "period_codes": {
+      "0057002": 761,
+      "0057001": 1560,
+      "0057003": 934
+    },
+    "single_date_syntax": 1558,
+    "single_date_valid_ordered": 1557,
+    "any_link_nonempty": 2693,
+    "any_absolute_http_link": 2647
+  },
+  "Y11": {
+    "rows": 3997,
+    "title_youth": 2296,
+    "providers": {
+      "0054002": 3291,
+      "0054001": 706
+    },
+    "age_positive_ordered": 2802,
+    "age_zero_zero": 1113,
+    "region_syntax": 3997,
+    "job_known": 3997,
+    "school_known": 3990,
+    "income_known": 3995,
+    "income_annual_positive_max": 47,
+    "income_other_text": 518,
+    "extra_or_restriction": 1520,
+    "period_codes": {
+      "0057003": 955,
+      "0057001": 1936,
+      "0057002": 1106
+    },
+    "single_date_syntax": 1935,
+    "single_date_valid_ordered": 1933,
+    "any_link_nonempty": 3427,
+    "any_absolute_http_link": 3362
+  }
+}
