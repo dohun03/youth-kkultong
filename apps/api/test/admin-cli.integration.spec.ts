@@ -38,7 +38,7 @@ describe('관리자 자격 없는 실제 Migration 및 시드 CLI', () => {
       created = true;
       const migration = await runCli(['../../node_modules/typeorm/cli.js', 'migration:run', '-d', 'dist/database/migration-data-source.js'], schema, environment.DATABASE_URL, schedule);
       expect(migration).toEqual({ code: 0, success: true, scheduleAbsent: true });
-      expect((await admin.query(`SELECT count(*)::int AS count FROM "${schema}".migrations`))[0].count).toBe(4);
+      expect((await admin.query(`SELECT count(*)::int AS count FROM "${schema}".migrations`))[0].count).toBe(5);
       for (let index = 0; index < 2; index++) {
         expect(await runCli(['dist/database/seeds/regions.seed.js'], schema, environment.DATABASE_URL, schedule)).toEqual({ code: 0, success: true, scheduleAbsent: true });
         expect((await admin.query(`SELECT count(*)::int AS count FROM "${schema}".regions`))[0].count).toBe(537);

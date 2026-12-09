@@ -3,8 +3,6 @@ import type { DataSource, QueryRunner } from 'typeorm';
 import type { CollectionResult, ReviewStatus, SupersededReason } from '@youth-kkultong/shared';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
-import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
 import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
@@ -45,7 +43,6 @@ describe('검수 후보와 스냅샷 저장의 실제 PostgreSQL 검증', () => 
     // 실제 제품 데이터와 분리된 임시 스키마에 원본과 검수 테이블을 준비
     connection = createDataSource(environment).setOptions({
       schema, entities: [Policy, SourcePolicy, PolicyReview],
-      migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000],
       extra: { options: `-c timezone=Asia/Seoul -c search_path=${schema}` },
     });
     await connection.initialize();

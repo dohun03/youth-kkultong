@@ -1,16 +1,13 @@
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
-import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
 import { createRunServices } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
-import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
 import { createCollectionWriter, clearPolicyTables, seedMigratedPolicies } from './helpers/policy-collection';
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
@@ -53,7 +50,7 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
-      schema, entities: [Policy, SourcePolicy, PolicyReview, IngestionRun], migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000, CreateIngestionRuns1795114800000],
+      schema, entities: [Policy, SourcePolicy, PolicyReview, IngestionRun],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();

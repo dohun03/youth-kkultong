@@ -8,11 +8,7 @@ import { CreateRegions1792162801000 } from '../src/database/migrations/179216280
 import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
 import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
-import { Policy } from '../src/modules/policies/entities/policy.entity';
-import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
-import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
 import { Region } from '../src/modules/meta/entities/region.entity';
-import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
 
 describe('별도 PostgreSQL DB의 원본·검수 Migration', () => {
   const environment = loadEnvironment();
@@ -43,7 +39,7 @@ describe('별도 PostgreSQL DB의 원본·검수 Migration', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     connection = createDataSource(testEnvironment).setOptions({
-      schema, entities: [Policy, Region, SourcePolicy, PolicyReview],
+      schema, entities: [Region],
       migrations: [CreatePolicies1792162800000, CreateRegions1792162801000],
       extra: { options: `-c timezone=Asia/Seoul -c search_path=${schema}` },
     });
@@ -54,7 +50,10 @@ describe('별도 PostgreSQL DB의 원본·검수 Migration', () => {
       { plcyNo: 'one', plcyNm: '첫 정책', inqCnt: '10', nested: { b: [null, false], a: ' 원문\n ' } },
       { plcyNo: 'two', plcyNm: '둘째 정책', inqCnt: '해석 불가' },
     ].map((raw) => ({ ...transformYouthCenterPolicy(raw), contentHash: createYouthCenterPolicyContentHash(raw) }));
-    await new PolicyRepository().upsertPolicies(connection.manager, policies);
+    for (const policy of policies) {
+      await connection.query(`INSERT INTO policies (source,external_id,title,raw_json,content_hash,view_count)
+        VALUES ($1,$2,$3,$4,$5,$6)`, [policy.source, policy.externalId, policy.title, policy.rawJson, policy.contentHash, policy.viewCount]);
+    }
     await connection.getRepository(Region).insert({ code: '00001', name: '검증 지역', provinceName: '검증 시도', parentCode: null, isActive: true });
     connection.migrations.push(new CreatePolicyReviewTables1793199600000());
   });
@@ -72,6 +71,19 @@ describe('별도 PostgreSQL DB의 원본·검수 Migration', () => {
       finally { if (host?.isInitialized) await host.destroy(); }
     }
   });
+
+  /** 과거 Migration의 컬럼을 직접 읽고 기존 비교에 쓰는 속성명으로 변환 */
+  async function historicalRows(table: 'policies' | 'source_policies'): Promise<Record<string, unknown>[]> {
+    const rows: Record<string, unknown>[] = await connection.query(`SELECT * FROM ${table} ORDER BY external_id`);
+    return rows.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [
+      key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()), value,
+    ])));
+  }
+
+  /** 과거 스키마의 실제 행 수 조회 */
+  async function rowCount(table: 'source_policies' | 'policy_reviews'): Promise<number> {
+    return (await connection.query(`SELECT count(*)::int AS count FROM ${table}`))[0].count;
+  }
 
   /** 기존 공개 정책·지역·Migration 행의 순서가 고정된 전체 값으로 보존 여부를 확인한다. */
   async function snapshot(): Promise<unknown[]> {
@@ -105,11 +117,11 @@ describe('별도 PostgreSQL DB의 원본·검수 Migration', () => {
 
   it('공개 UUID·전체 행·지역을 보존하고 원본만 새 UUID로 복사한다', async () => {
     const before = await snapshot();
-    const published = await connection.getRepository(Policy).find({ order: { externalId: 'ASC' } });
+    const published = await historicalRows('policies');
     const applied = await connection.runMigrations();
     expect(applied.map(({ name }) => name)).toEqual(['CreatePolicyReviewTables1793199600000']);
     expect((await snapshot()).slice(0, 2)).toEqual(before.slice(0, 2));
-    const sources = await connection.getRepository(SourcePolicy).find({ order: { externalId: 'ASC' } });
+    const sources = await historicalRows('source_policies');
     expect(sources).toHaveLength(published.length);
     for (let index = 0; index < sources.length; index += 1) {
       const source = sources[index], policy = published[index];
@@ -120,18 +132,17 @@ describe('별도 PostgreSQL DB의 원본·검수 Migration', () => {
       expect(source.createdAt).toEqual(source.updatedAt);
       expect(source.createdAt).toEqual(sources[0].createdAt);
     }
-    expect(await connection.getRepository(PolicyReview).count()).toBe(0);
+    expect(await rowCount('policy_reviews')).toBe(0);
     expect(await connection.runMigrations()).toEqual([]);
-    expect(await connection.getRepository(SourcePolicy).find({ order: { externalId: 'ASC' } })).toEqual(sources);
+    expect(await historicalRows('source_policies')).toEqual(sources);
   });
 
-  it('기존 정책이 없는 빈 DB도 이관하고 새 엔티티 전체와 스키마 차이가 없다', async () => {
-    await connection.getRepository(Policy).clear();
+  it('기존 정책이 없는 빈 DB도 당시 원본 스키마의 13개 컬럼으로 이관한다', async () => {
+    await connection.query('TRUNCATE policies');
     await connection.runMigrations();
-    expect(await connection.getRepository(SourcePolicy).count()).toBe(0);
-    expect(await connection.getRepository(PolicyReview).count()).toBe(0);
-    const diff = await connection.driver.createSchemaBuilder().log();
-    expect(diff.upQueries.map(({ query }) => query)).toEqual([]);
+    expect(await rowCount('source_policies')).toBe(0);
+    expect(await rowCount('policy_reviews')).toBe(0);
+    expect(await connection.query("SELECT count(*)::int AS count FROM information_schema.columns WHERE table_schema=$1 AND table_name='source_policies'", [schema])).toEqual([{ count: 13 }]);
   });
 
   it('이관한 DB에서 6개 인덱스의 키·정렬 방향·부분 조건·유일성이 명세와 같다', async () => {
@@ -161,7 +172,7 @@ describe('별도 PostgreSQL DB의 원본·검수 Migration', () => {
       if (predicate) expect(index.predicate).toMatch(predicate);
       else expect(index.predicate).toBeNull();
     }
-    expect((await connection.driver.createSchemaBuilder().log()).upQueries.map(({ query }) => query)).toEqual([]);
+    expect(await connection.showMigrations()).toBe(false);
   });
 
   it('해시가 맞지 않으면 전체 이관을 취소한다', async () => {
@@ -203,29 +214,29 @@ describe('별도 PostgreSQL DB의 원본·검수 Migration', () => {
 
   it('한 원본의 PENDING은 하나만 허용하고 종료된 같은 해시 이력은 여러 건 허용한다', async () => {
     await connection.runMigrations();
-    const source = await connection.getRepository(SourcePolicy).findOneByOrFail({ externalId: 'one' });
+    const source = (await historicalRows('source_policies'))[0];
     const candidate = { sourcePolicyId: source.id, kind: 'NEW' as const, contentHash: source.contentHash, rawSnapshot: source.rawJson };
-    const reviews = connection.getRepository(PolicyReview);
+
     await insertReview(candidate);
     await expect(insertReview(candidate)).rejects.toMatchObject({ driverError: { code: '23505', constraint: 'UQ_policy_reviews_pending' } });
     await connection.query(`UPDATE "${schema}".policy_reviews SET status='APPROVED', reviewed_by='admin', closed_at=now() WHERE source_policy_id=$1`, [source.id]);
     await insertReview({ ...candidate, status: 'REJECTED', reviewedBy: 'admin', rejectionReason: '검증 사유', closedAt: new Date() });
     await insertReview(candidate);
-    expect(await reviews.count()).toBe(3);
+    expect(await rowCount('policy_reviews')).toBe(3);
   });
 
   it('실제 FK는 잘못된 원본 참조와 원본·공개 기준본 삭제를 거부한다', async () => {
     await connection.runMigrations();
-    const source = await connection.getRepository(SourcePolicy).findOneByOrFail({ externalId: 'one' });
-    const policy = await connection.getRepository(Policy).findOneByOrFail({ externalId: 'one' });
+    const source = (await historicalRows('source_policies'))[0];
+    const policy = (await historicalRows('policies'))[0];
     const candidate = { sourcePolicyId: source.id, kind: 'CHANGED' as const, contentHash: source.contentHash,
       rawSnapshot: source.rawJson, basePolicyId: policy.id, baseContentHash: policy.contentHash, baseRawSnapshot: source.rawJson };
-    const reviews = connection.getRepository(PolicyReview);
+
     await expect(insertReview({ ...candidate, sourcePolicyId: randomUUID() })).rejects.toMatchObject({ driverError: { code: '23503' } });
     await insertReview(candidate);
-    await expect(connection.getRepository(SourcePolicy).delete(source.id)).rejects.toMatchObject({ driverError: { code: '23503' } });
-    await expect(connection.getRepository(Policy).delete(policy.id)).rejects.toMatchObject({ driverError: { code: '23503' } });
-    expect(await reviews.count()).toBe(1);
+    await expect(connection.query('DELETE FROM source_policies WHERE id=$1', [source.id])).rejects.toMatchObject({ driverError: { code: '23503' } });
+    await expect(connection.query('DELETE FROM policies WHERE id=$1', [policy.id])).rejects.toMatchObject({ driverError: { code: '23503' } });
+    expect(await rowCount('policy_reviews')).toBe(1);
   });
 
   it.each([
@@ -234,7 +245,7 @@ describe('별도 PostgreSQL DB의 원본·검수 Migration', () => {
     { contentHash: 'A'.repeat(64) }, { rawSnapshot: [] },
   ])('실제 테이블 CHECK가 잘못된 검수 값을 거부한다: %j', async (changes) => {
     await connection.runMigrations();
-    const source = await connection.getRepository(SourcePolicy).findOneByOrFail({ externalId: 'one' });
+    const source = (await historicalRows('source_policies'))[0];
     await expect(insertReview({
       sourcePolicyId: source.id, kind: 'NEW', contentHash: source.contentHash, rawSnapshot: source.rawJson, ...changes,
     })).rejects.toMatchObject({ driverError: { code: '23514' } });
@@ -245,9 +256,9 @@ describe('별도 PostgreSQL DB의 원본·검수 Migration', () => {
     try { await expect(new CreatePolicyReviewTables1793199600000().up(runner)).rejects.toThrow('트랜잭션 안에서만'); }
     finally { await runner.release(); }
     await connection.runMigrations();
-    const before = await connection.getRepository(SourcePolicy).find();
+    const before = await historicalRows('source_policies');
     await expect(connection.undoLastMigration()).rejects.toThrow('백업 복원 절차');
-    expect(await connection.getRepository(SourcePolicy).find()).toEqual(before);
+    expect(await historicalRows('source_policies')).toEqual(before);
     expect(await connection.showMigrations()).toBe(false);
   });
 });

@@ -7,7 +7,7 @@ import type {
 /** 실행 한 건의 상태와 DB 반영 증거를 보관 */
 @Entity('ingestion_runs')
 // 각 컬럼의 Check 조건
-@Check('CHK_ingestion_runs_source', `"source" = 'youthcenter'`)
+@Check('CHK_ingestion_runs_source', `"source" IN ('youthcenter', 'gov24')`)
 @Check('CHK_ingestion_runs_trigger', `"trigger" IN ('WEB', 'CLI', 'CRON')`)
 @Check('CHK_ingestion_runs_status', `"status" IN ('ACCEPTED', 'RUNNING', 'SUCCESS', 'FAILED', 'INTERRUPTED')`)
 @Check('CHK_ingestion_runs_stage', `
@@ -70,7 +70,7 @@ import type {
   where: `"status" IN ('ACCEPTED', 'RUNNING')`,
 })
 // 유니크: 웹 요청 ID는 재접수 시 같은 실행을 찾는 고유 키
-@Index('UQ_ingestion_runs_request_id', ['requestId'], { unique: true })
+@Index('UQ_ingestion_runs_source_request_id', ['source', 'requestId'], { unique: true, where: '"request_id" IS NOT NULL' })
 // 인덱스: 실행 목록의 대상 컬럼
 @Index('IDX_ingestion_runs_source_accepted', ['source', 'acceptedAt', 'id'])
 // 인덱스: 마지막 정상 실행의 대상 컬럼과 조건
@@ -82,7 +82,7 @@ export class IngestionRun {
   id!: string;
 
   @Column({ type: 'varchar', length: 32 })
-  source!: 'youthcenter';
+  source!: 'youthcenter' | 'gov24';
 
   @Column({ type: 'varchar', length: 8 })
   trigger!: IngestionRunTrigger;

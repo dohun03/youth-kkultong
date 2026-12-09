@@ -366,9 +366,10 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
       // 짐작으로 대기하지 않고 PostgreSQL이 실제 후보 행 잠금 대기를 보고하는지 확인
       let waiting = false;
       for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
-        const rows = await admin.query(`SELECT pid FROM pg_stat_activity
+        const rows = await admin.query(`SELECT pid FROM pg_stat_activity a
           WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))
-            AND wait_event_type = 'Lock' AND query LIKE '%policy_reviews%FOR UPDATE%'`, [pid]);
+            AND wait_event_type = 'Lock'
+            AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.relation=$2::regclass)`, [pid, `${schema}.policy_reviews`]);
         waiting = rows.length === 1;
         if (!waiting) await delay(20);
       }

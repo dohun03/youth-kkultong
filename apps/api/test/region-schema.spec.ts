@@ -5,7 +5,6 @@ import { createDataSource } from '../src/database/data-source';
 import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
 import { CreateRegions1792162801000 } from '../src/database/migrations/1792162801000-create-regions';
 import { Region } from '../src/modules/meta/entities/region.entity';
-import { Policy } from '../src/modules/policies/entities/policy.entity';
 
 // 실제 지역 코드표를 대신하는 시드가 아니라 테스트 스키마에만 넣는 가상 자료다.
 let nextCode = 100;
@@ -29,7 +28,7 @@ describe('지역 테이블과 상위 관계의 실제 DB 검증', () => {
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
       schema,
-      entities: [Policy, Region],
+      entities: [Region],
       migrations: [CreatePolicies1792162800000, CreateRegions1792162801000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
@@ -151,14 +150,14 @@ describe('지역 테이블과 상위 관계의 실제 DB 검증', () => {
 
   it('지역 Migration만 되돌린 뒤 재적용해도 기존 정책 테이블은 유지된다', async () => {
     const externalId = randomUUID();
-    await dataSource.getRepository(Policy).insert({
-      source: 'test', externalId, title: '검증용 정책', rawJson: {}, contentHash: 'a'.repeat(64),
-    });
+    // 이전 지역 Migration의 검증이므로 당시 정책 컬럼을 SQL로 준비
+    await dataSource.query(`INSERT INTO policies (source,external_id,title,raw_json,content_hash)
+      VALUES ('youthcenter',$1,'검증용 정책','{}',repeat('a',64))`, [externalId]);
     expect(await dataSource.runMigrations()).toEqual([]);
     await dataSource.undoLastMigration();
     expect(await dataSource.query('SELECT to_regclass($1) AS table_name', [`${schema}.regions`]))
       .toEqual([{ table_name: null }]);
-    expect(await dataSource.getRepository(Policy).countBy({ externalId })).toBe(1);
+    expect(await dataSource.query('SELECT count(*)::int AS count FROM policies WHERE external_id=$1', [externalId])).toEqual([{ count: 1 }]);
     expect((await dataSource.runMigrations()).map((migration) => migration.name))
       .toEqual(['CreateRegions1792162801000']);
     expect(await repository.count()).toBe(0);

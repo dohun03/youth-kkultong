@@ -7,7 +7,6 @@ import request from 'supertest';
 import type { DataSource } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import * as database from '../src/database/data-source';
-import { CreateRegions1792162801000 } from '../src/database/migrations/1792162801000-create-regions';
 import snapshot from '../src/database/seeds/regions.json';
 import { seedRegions } from '../src/database/seeds/regions.seed';
 import { createApplication } from '../src/main';
@@ -28,8 +27,7 @@ describe('지역 메타 API의 실제 PostgreSQL·HTTP 검증', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = database.createDataSource(environment).setOptions({
-      schema, migrations: [CreateRegions1792162801000],
-      extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
+      schema, extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
 
     // 실제 AppModule·MetaModule을 사용하되 DB 연결 대상만 임시 스키마로 교체

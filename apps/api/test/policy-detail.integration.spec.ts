@@ -6,8 +6,6 @@ import request from 'supertest';
 import type { DataSource } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import * as database from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
-import { CreateRegions1792162801000 } from '../src/database/migrations/1792162801000-create-regions';
 import snapshot from '../src/database/seeds/regions.json';
 import { seedRegions } from '../src/database/seeds/regions.seed';
 import { createApplication } from '../src/main';
@@ -31,7 +29,6 @@ describe('정책 상세 API 통합', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = database.createDataSource(environment).setOptions({ schema,
-      migrations: [CreatePolicies1792162800000, CreateRegions1792162801000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` } });
     const factory = jest.spyOn(database, 'createDataSource').mockReturnValue(dataSource);
     try { app = await createApplication(testAdminValues); } finally { factory.mockRestore(); }

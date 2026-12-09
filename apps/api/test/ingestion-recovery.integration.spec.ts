@@ -6,7 +6,6 @@ import type { ChildProcess } from 'node:child_process';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
 import { IngestionRunRepository } from '../src/modules/ingestion/repositories/ingestion-run.repository';
 import type { IngestionRunOwner } from '../src/modules/ingestion/repositories/ingestion-run.repository';
@@ -38,8 +37,7 @@ describe('재시작 후 수집 상태 확인과 실행 기록 정리', () => {
     await host.query(`CREATE DATABASE "${name}" TEMPLATE template0`);
     created = true;
     db = createDataSource({ ...environment, DATABASE_URL: url.href }).setOptions({
-      entities: [IngestionRun], migrations: [CreateIngestionRuns1795114800000],
-    });
+      entities: [IngestionRun], });
     await db.initialize(); await db.runMigrations();
   });
   beforeEach(async () => {

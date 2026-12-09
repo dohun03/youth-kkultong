@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
 import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
 
@@ -22,7 +21,7 @@ describe('정책 읽기의 실제 PostgreSQL 검증', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
-      schema, entities: [Policy], migrations: [CreatePolicies1792162800000],
+      schema, entities: [Policy],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();
@@ -130,7 +129,7 @@ describe('정책 읽기의 실제 PostgreSQL 검증', () => {
       extraQualification: '추가 자격'.repeat(1000), participationRestriction: '참여 제한',
       applyUrl: 'https://example.com/apply', referenceUrl1: 'https://example.com/reference',
     });
-    await seed({ externalId: policy.externalId, source: 'another' });
+    await seed({ externalId: policy.externalId, source: 'gov24' });
     const query = jest.spyOn(runner, 'query');
     expect(await repository.findById(runner.manager, policy.id)).toEqual(policy);
     expect(query).toHaveBeenCalledTimes(1);

@@ -33,6 +33,7 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
     } as unknown as QueryRunner;
     service = createCollectionWriter(environment);
     const original: SourcePolicy = { ...input, id: '00000000-0000-4000-8000-000000000001', rawJson,
+      normalizedTitle: null, categories: [], duplicateGroupId: null, duplicateHidden: false,
       firstCollectedAt: observedAt, lastCollectedAt: observedAt, lastCollectionResult: 'NEW', missingCount: 0,
       createdAt: observedAt, updatedAt: observedAt };
     jest.spyOn(service['sourcePolicyRepository'], 'findBySourceForUpdate').mockImplementation(async () => stored ? [original] : []);

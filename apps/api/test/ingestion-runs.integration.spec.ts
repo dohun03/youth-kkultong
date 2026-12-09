@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import type { DataSource } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
 import { IngestionRunRepository } from '../src/modules/ingestion/repositories/ingestion-run.repository';
 import { IngestionRunsService } from '../src/modules/ingestion/services/ingestion-runs.service';
@@ -35,7 +34,7 @@ describe('수집 실행 종료', () => {
     await host.initialize();
     await host.query(`CREATE DATABASE "${name}" TEMPLATE template0`);
     created = true;
-    db = createDataSource({ ...environment, DATABASE_URL: url.href }).setOptions({ entities: [IngestionRun], migrations: [CreateIngestionRuns1795114800000] });
+    db = createDataSource({ ...environment, DATABASE_URL: url.href }).setOptions({ entities: [IngestionRun], });
     await db.initialize(); await db.runMigrations();
   });
   beforeEach(async () => {

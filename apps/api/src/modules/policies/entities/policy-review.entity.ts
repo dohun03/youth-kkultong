@@ -2,9 +2,11 @@ import { Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, 
 import type { JsonValue, ReviewKind, ReviewStatus, SupersededReason } from '@youth-kkultong/shared';
 import { Policy } from './policy.entity';
 import { SourcePolicy } from './source-policy.entity';
+import type { CommonCategory } from '../../ingestion/normalization/policy-common-v1';
 
 /** 특정 변경본과 당시 공개 기준본을 보존하고 검수 결과·처리 이력을 기록한다. */
 @Entity('policy_reviews')
+@Index('IDX_policy_reviews_categories', { synchronize: false })
 @Check('CHK_policy_reviews_content_hash', `"content_hash" ~ '^[0-9a-f]{64}$'`)
 @Check('CHK_policy_reviews_raw_snapshot', `jsonb_typeof("raw_snapshot") = 'object'`)
 @Check('CHK_policy_reviews_base_content_hash', `"base_content_hash" IS NULL OR "base_content_hash" ~ '^[0-9a-f]{64}$'`)
@@ -57,6 +59,9 @@ export class PolicyReview {
 
   @Column({ name: 'raw_snapshot', type: 'jsonb', update: false })
   rawSnapshot!: Record<string, JsonValue>;
+
+  @Column({ type: 'text', array: true, update: false, default: () => "'{}'::text[]" })
+  categories!: CommonCategory[];
 
   @Column({ name: 'base_policy_id', type: 'uuid', nullable: true, update: false })
   basePolicyId!: string | null;

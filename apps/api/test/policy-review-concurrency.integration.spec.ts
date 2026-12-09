@@ -175,11 +175,13 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
 
       // 짧게 기다린 뒤 성공했다고 추측하지 않고 DB의 대기 연결과 차단 연결을 직접 확인
       await waitUntil(async () => {
-        const [activity] = await observer.query(`SELECT query, wait_event_type,
+        const [activity] = await observer.query(`SELECT wait_event_type,
+          EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.relation=$3::regclass) AS source_lock,
           $1::int = ANY(pg_blocking_pids(pid)) AS blocked_by_first
-          FROM pg_stat_activity WHERE pid = $2`, pids);
+          FROM pg_stat_activity a WHERE pid = $2`, [...pids, `${schema}.source_policies`]);
+        // 컬럼 추가로 잘릴 수 있는 pg_stat_activity.query 대신 실제 관계 잠금과 차단 PID를 확인
         return activity?.blocked_by_first === true && activity.wait_event_type === 'Lock'
-          && activity.query.includes('source_policies') && activity.query.includes('FOR UPDATE');
+          && activity.source_lock === true;
       });
       const waitingLocks = statements[1].filter((sql) => sql.includes('FOR UPDATE'));
       expect(waitingLocks).toHaveLength(1);

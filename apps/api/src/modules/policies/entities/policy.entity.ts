@@ -1,4 +1,5 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, Unique, UpdateDateColumn } from 'typeorm';
+import type { CommonCategory, ConditionStates } from '../../ingestion/normalization/policy-common-v1';
 
 @Entity('policies')
 @Unique('UQ_policies_source_external_id', ['source', 'externalId'])
@@ -6,6 +7,8 @@ import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, Unique
 // DESC 인덱스는 TypeORM 데코레이터로 표현할 수 없어 Migration에서 직접 생성·검증한다.
 @Index('IDX_policies_view_count', { synchronize: false })
 @Index('IDX_policies_source_registered_at', { synchronize: false })
+@Index('IDX_policies_categories', { synchronize: false })
+@Index('IDX_policies_source_registered', { synchronize: false })
 export class Policy {
   @PrimaryGeneratedColumn('uuid', { primaryKeyConstraintName: 'PK_policies' })
   id!: string;
@@ -30,6 +33,16 @@ export class Policy {
 
   @Column({ name: 'benefit_text', type: 'text', nullable: true })
   benefitText!: string | null;
+
+  @Column({ name: 'target_text', type: 'text', nullable: true })
+  targetText!: string | null;
+
+  @Column({ type: 'text', array: true, default: () => "'{}'::text[]" })
+  categories!: CommonCategory[];
+
+  // 기존 승인 쓰기 전환까지 NULL을 허용하고 Step 7~9에서 최종 필수 제약 적용
+  @Column({ name: 'condition_states', type: 'jsonb', nullable: true })
+  conditionStates!: ConditionStates | null;
 
   @Column({ name: 'apply_url', type: 'text', nullable: true })
   applyUrl!: string | null;

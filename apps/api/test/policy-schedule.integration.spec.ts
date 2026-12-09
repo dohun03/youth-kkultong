@@ -1,5 +1,4 @@
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
-import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,9 +17,6 @@ import { IngestionLockService } from '../src/modules/ingestion/services/ingestio
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
 import { PolicyScheduleService } from '../src/modules/ingestion/services/policy-schedule.service';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
-import { CreateRegions1792162801000 } from '../src/database/migrations/1792162801000-create-regions';
-import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
 import { testAdminValues } from './helpers/admin';
 
 describe('HTTP 자동 수집의 등록된 타이머와 실패 복구', () => {
@@ -81,7 +77,6 @@ describe('HTTP 자동 수집의 등록된 타이머와 실패 복구', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     created = true;
     const source = database.createDataSource(environment).setOptions({ schema,
-      migrations: [CreatePolicies1792162800000, CreateRegions1792162801000, CreatePolicyReviewTables1793199600000, CreateIngestionRuns1795114800000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` } });
     try { await source.initialize(); await source.runMigrations(); }
     finally { if (source.isInitialized) await source.destroy(); }

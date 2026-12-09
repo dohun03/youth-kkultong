@@ -1,10 +1,8 @@
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
-import { CreateIngestionRuns1795114800000 } from '../src/database/migrations/1795114800000-create-ingestion-runs';
 import { testAdminValues } from './helpers/admin';
 import { clearPolicyTables, seedMigratedPolicies } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
-import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -15,8 +13,6 @@ import type { DataSource } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import * as database from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
-import { CreateRegions1792162801000 } from '../src/database/migrations/1792162801000-create-regions';
 import { createApplication } from '../src/main';
 import request from 'supertest';
 import { SchedulerRegistry } from '@nestjs/schedule';
@@ -140,7 +136,6 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 후 실행 
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({ schema, entities: [Policy, SourcePolicy, PolicyReview, IngestionRun],
-      migrations: [CreatePolicies1792162800000, CreateRegions1792162801000, CreatePolicyReviewTables1793199600000, CreateIngestionRuns1795114800000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` } });
     await dataSource.initialize();
     await dataSource.runMigrations();

@@ -34,7 +34,7 @@ export interface SafeIngestionFailure {
 /** 목록, 상세, 현재 상태에서 공통으로 사용하는 실행 요약 */
 export interface IngestionRunView {
   id: string;
-  source: 'youthcenter';
+  source: 'youthcenter' | 'gov24';
   trigger: IngestionRunTrigger;
   requestId: string | null;
   requestedBy: string | null;

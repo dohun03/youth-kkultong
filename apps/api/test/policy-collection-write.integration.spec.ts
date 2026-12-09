@@ -3,8 +3,6 @@ import { QueryFailedError } from 'typeorm';
 import type { DataSource, EntityManager, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
-import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
 import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
@@ -47,7 +45,6 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     schemaCreated = true;
     connection = createDataSource(environment).setOptions({
       schema, entities: [Policy, SourcePolicy, PolicyReview],
-      migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000],
       extra: { options: `-c timezone=Asia/Seoul -c search_path=${schema}` },
     });
     await connection.initialize();

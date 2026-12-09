@@ -3,7 +3,6 @@ import { Logger } from '@nestjs/common';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
 import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
@@ -11,7 +10,6 @@ import { Policy } from '../src/modules/policies/entities/policy.entity';
 import { PolicyCollectionWriteService } from '../src/modules/policies/services/collection/policy-collection-write.service';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
-import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
 import { createCollectionWriter, clearPolicyTables } from './helpers/policy-collection';
 import type { PolicyWriteInput } from '../src/modules/policies/types/policy-write.types';
 import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
@@ -44,7 +42,7 @@ describe('정책 전체 트랜잭션의 실제 PostgreSQL 검증', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
-      schema, entities: [Policy, SourcePolicy, PolicyReview], migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000],
+      schema, entities: [Policy, SourcePolicy, PolicyReview],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();
@@ -181,8 +179,8 @@ describe('정책 전체 트랜잭션의 실제 PostgreSQL 검증', () => {
 
   it('같은 외부 ID도 출처별로 저장하며 특수 문자와 원본 JSON을 보존한다', async () => {
     const incoming = [
-      { ...candidate("id' OR 1=1 --", '제목 \' " \\ 한글', '0', { extra: { values: ['\n', null, 0] } }), source: 'first' },
-      { ...candidate("id' OR 1=1 --", '다른 출처', '1'), source: 'second' },
+      { ...candidate("id' OR 1=1 --", '제목 \' " \\ 한글', '0', { extra: { values: ['\n', null, 0] } }), source: 'youthcenter' },
+      { ...candidate("id' OR 1=1 --", '다른 출처', '1'), source: 'gov24' },
     ];
     for (const value of incoming) await expect(savePolicies(runner, [value])).resolves.toEqual({ NEW: 1, CHANGED: 0, UNCHANGED: 0 });
     incoming[0] = { ...incoming[0], viewCount: null, rawJson: { ...incoming[0].rawJson, inqCnt: '' } };

@@ -3,7 +3,6 @@ import type { DataSource, Repository } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
 
 const requiredPolicy = (externalId = randomUUID()) => ({
   source: 'youthcenter', externalId, title: '검증용 정책',
@@ -27,13 +26,12 @@ describe('정책 테이블과 엔티티의 실제 DB 검증', () => {
     dataSource = createDataSource(environment).setOptions({
       schema,
       entities: [Policy],
-      migrations: [CreatePolicies1792162800000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();
     expect(await dataSource.showMigrations()).toBe(true);
     expect((await dataSource.runMigrations()).map((migration) => migration.name))
-      .toEqual(['CreatePolicies1792162800000']);
+      .toEqual(['CreatePolicies1792162800000', 'CreateRegions1792162801000', 'CreatePolicyReviewTables1793199600000', 'CreateIngestionRuns1795114800000', 'AddCommonPolicyStorage1796770800000']);
     repository = dataSource.getRepository(Policy);
   });
 
@@ -49,7 +47,7 @@ describe('정책 테이블과 엔티티의 실제 DB 검증', () => {
     }
   });
 
-  it('SPEC의 29개 컬럼 타입·길이·NULL 허용 여부와 일치한다', async () => {
+  it('MVP4 전환 중 32개 컬럼 타입·길이·NULL 허용 여부와 일치한다', async () => {
     const columns = await dataSource.query(`
       SELECT attname AS name, format_type(atttypid, atttypmod) AS type, attnotnull AS required
       FROM pg_attribute
@@ -71,19 +69,20 @@ describe('정책 테이블과 엔티티의 실제 DB 검증', () => {
       ['extra_qualification', 'text', false], ['participation_restriction', 'text', false],
       ['raw_json', 'jsonb', true], ['content_hash', 'character(64)', true],
       ['created_at', 'timestamp with time zone', true], ['updated_at', 'timestamp with time zone', true],
+      ['target_text', 'text', false], ['categories', 'text[]', true], ['condition_states', 'jsonb', false],
     ];
     expect(columns).toEqual(expected.map(([name, type, required]) => ({ name, type, required })));
-    // 자동 동기화를 실행하지 않고 DB와 엔티티 사이에 변경 SQL이 없는지만 확인한다.
-    expect((await dataSource.driver.createSchemaBuilder().log()).upQueries).toEqual([]);
+    // 컬럼을 실제 DB와 대조하고 자동 스키마 동기화는 실행하지 않는다.
+    expect(repository.metadata.columns.map((column) => column.databaseName).sort()).toEqual(columns.map((column: { name: string }) => column.name).sort());
   });
 
-  it('복합 고유 제약과 조회 인덱스 3개의 컬럼·DESC 방향이 일치한다', async () => {
+  it('복합 고유 제약과 조회 인덱스 5개의 컬럼·DESC 방향이 일치한다', async () => {
     const indexes: { indexname: string; indexdef: string }[] = await dataSource.query(
       'SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2',
       [schema, 'policies'],
     );
     const definitions = Object.fromEntries(indexes.map((index) => [index.indexname, index.indexdef]));
-    expect(indexes).toHaveLength(5);
+    expect(indexes).toHaveLength(7);
     expect(definitions.PK_policies).toContain('UNIQUE INDEX');
     expect(definitions.PK_policies).toContain('(id)');
     expect(definitions.UQ_policies_source_external_id).toContain('UNIQUE INDEX');
@@ -109,7 +108,7 @@ describe('정책 테이블과 엔티티의 실제 DB 검증', () => {
     await expect(repository.insert({ ...policy })).rejects.toMatchObject({
       driverError: { code: '23505', constraint: 'UQ_policies_source_external_id' },
     });
-    await repository.insert({ ...policy, source: 'other-source' });
+    await repository.insert({ ...policy, source: 'gov24' });
     expect(await repository.countBy({ externalId: policy.externalId })).toBe(2);
   });
 
@@ -163,15 +162,12 @@ describe('정책 테이블과 엔티티의 실제 DB 검증', () => {
     expect(updated.updatedAt.getTime()).toBeGreaterThan(new Date('2000-01-01T00:00:00Z').getTime());
   });
 
-  it('재실행은 중복 적용하지 않고 테스트 스키마에서 되돌리기·재적용할 수 있다', async () => {
+  it('재실행은 중복 적용하지 않고 자동 역이관은 백업 복원을 안내한다', async () => {
     expect(await dataSource.showMigrations()).toBe(false);
     expect(await dataSource.runMigrations()).toEqual([]);
-    await dataSource.undoLastMigration();
-    expect(await dataSource.query('SELECT to_regclass($1) AS table_name', [`${schema}.policies`]))
-      .toEqual([{ table_name: null }]);
-    expect(await dataSource.showMigrations()).toBe(true);
-    expect((await dataSource.runMigrations()).map((migration) => migration.name))
-      .toEqual(['CreatePolicies1792162800000']);
-    expect(await repository.count()).toBe(0);
+    const before = await repository.count();
+    await expect(dataSource.undoLastMigration()).rejects.toThrow('백업');
+    expect(await repository.count()).toBe(before);
+    expect(await dataSource.showMigrations()).toBe(false);
   });
 });

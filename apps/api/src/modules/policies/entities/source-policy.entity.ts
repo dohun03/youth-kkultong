@@ -1,10 +1,15 @@
 import { Check, Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, Unique, UpdateDateColumn } from 'typeorm';
 import type { CollectionResult, JsonValue } from '@youth-kkultong/shared';
+import type { CommonCategory } from '../../ingestion/normalization/policy-common-v1';
 
 /** 공개 여부와 별개로 정책별 최신 수집 원본·실제 수집 시각·연속 누락 횟수를 보관한다. */
 @Entity('source_policies')
 @Unique('UQ_source_policies_source_external_id', ['source', 'externalId'])
-@Check('CHK_source_policies_source', `"source" ~ '[^[:space:]]'`)
+@Check('CHK_source_policies_source', `"source" IN ('youthcenter', 'gov24')`)
+@Unique('UQ_source_policies_group_id', ['duplicateGroupId', 'id'])
+@Check('CHK_source_policies_duplicate_hidden', `"duplicate_group_id" IS NOT NULL OR NOT "duplicate_hidden"`)
+@Index('IDX_source_policies_normalized_title', { synchronize: false })
+@Index('IDX_source_policies_normalized_title_trgm', { synchronize: false })
 @Check('CHK_source_policies_external_id', `"external_id" ~ '[^[:space:]]'`)
 @Check('CHK_source_policies_title', `"title" ~ '[^[:space:]]'`)
 @Check('CHK_source_policies_raw_json', `jsonb_typeof("raw_json") = 'object'`)
@@ -28,6 +33,20 @@ export class SourcePolicy {
 
   @Column({ type: 'text' })
   title!: string;
+
+  // 기존 수집 쓰기는 Step 2에서 연결한 뒤 필수 제약 적용
+  @Column({ name: 'normalized_title', type: 'text', nullable: true })
+  normalizedTitle!: string | null;
+
+  @Column({ type: 'text', array: true, default: () => "'{}'::text[]" })
+  categories!: CommonCategory[];
+
+  // 순환 관계의 지연 외래 키는 Migration에서 정의
+  @Column({ name: 'duplicate_group_id', type: 'uuid', nullable: true })
+  duplicateGroupId!: string | null;
+
+  @Column({ name: 'duplicate_hidden', type: 'boolean', default: false })
+  duplicateHidden!: boolean;
 
   @Column({ name: 'raw_json', type: 'jsonb' })
   rawJson!: Record<string, JsonValue>;

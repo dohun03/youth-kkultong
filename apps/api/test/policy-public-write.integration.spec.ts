@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
 import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
@@ -31,7 +30,7 @@ describe('승인 본문 저장과 공개 조회수 갱신 분리의 PostgreSQL �
     schemaCreated = true;
     // 테스트 전용 스키마에 기존 공개 정책 테이블을 준비
     connection = createDataSource(environment).setOptions({
-      schema, entities: [Policy], migrations: [CreatePolicies1792162800000],
+      schema, entities: [Policy],
       extra: { options: `-c timezone=Asia/Seoul -c search_path=${schema}` },
     });
     await connection.initialize();
@@ -40,7 +39,7 @@ describe('승인 본문 저장과 공개 조회수 갱신 분리의 PostgreSQL �
   });
 
   beforeEach(async () => {
-    await connection.getRepository(Policy).clear();
+    await connection.query(`DELETE FROM "${schema}".policies`);
     runner = connection.createQueryRunner();
     await runner.connect();
     await runner.startTransaction('READ COMMITTED');
@@ -175,7 +174,7 @@ describe('승인 본문 저장과 공개 조회수 갱신 분리의 PostgreSQL �
 
   it('여러 출처의 같은 외부 ID와 특수문자를 구분하고 공개본이 없는 원본은 건너뛴다', async () => {
     const first = policy("id' OR 1=1 --");
-    const second = { ...first, source: 'other' };
+    const second = { ...first, source: 'gov24' };
     await repository.saveApprovedPolicy(runner.manager, first, null);
     await repository.saveApprovedPolicy(runner.manager, second, null);
     const before = await published();

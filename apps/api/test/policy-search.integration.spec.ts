@@ -9,8 +9,6 @@ import request from 'supertest';
 import type { DataSource } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import * as database from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
-import { CreateRegions1792162801000 } from '../src/database/migrations/1792162801000-create-regions';
 import snapshot from '../src/database/seeds/regions.json';
 import { seedRegions } from '../src/database/seeds/regions.seed';
 import { createApplication } from '../src/main';
@@ -36,7 +34,6 @@ describe('정책 검색 API 통합', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = database.createDataSource(environment).setOptions({ schema,
-      migrations: [CreatePolicies1792162800000, CreateRegions1792162801000],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` } });
     // 모듈·컨트롤러·서비스는 실제 등록 상태를 사용하고 DB만 임시 스키마로 바꾼다.
     const factory = jest.spyOn(database, 'createDataSource').mockReturnValue(dataSource);

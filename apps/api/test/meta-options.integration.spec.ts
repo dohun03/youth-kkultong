@@ -7,7 +7,6 @@ import request from 'supertest';
 import type { DataSource } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import * as database from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
 import official from './fixtures/eligibility-codes.official.json';
 import { createApplication } from '../src/main';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
@@ -27,8 +26,7 @@ describe('분야·자격 코드 메타 API의 실제 PostgreSQL·HTTP 검증', (
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = database.createDataSource(environment).setOptions({
-      schema, migrations: [CreatePolicies1792162800000],
-      extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
+      schema, extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
 
     // 실제 AppModule·MetaModule을 사용하되 DB 연결 대상만 임시 스키마로 교체

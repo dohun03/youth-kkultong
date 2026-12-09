@@ -71,7 +71,7 @@ describe('격리 DB의 수집 실행 Migration', () => {
       keys.map((key) => values[key]));
   }
 
-  it('엔티티 인덱스의 대상 컬럼과 DB의 부분 조건 및 정렬을 확인한다', async () => {
+  it('현행 엔티티의 출처별 인덱스와 이전 DB의 이력 정렬을 확인한다', async () => {
     const metadata = database.getMetadata(IngestionRun);
     const indexColumns = Object.fromEntries(metadata.indices.map((index) => [
       index.name,
@@ -79,7 +79,7 @@ describe('격리 DB의 수집 실행 Migration', () => {
     ]));
     expect(indexColumns).toMatchObject({
       UQ_ingestion_runs_active_source: ['source'],
-      UQ_ingestion_runs_request_id: ['request_id'],
+      UQ_ingestion_runs_source_request_id: ['source', 'request_id'],
       IDX_ingestion_runs_source_accepted: ['source', 'accepted_at', 'id'],
       IDX_ingestion_runs_last_success: ['source', 'finished_at', 'id'],
     });

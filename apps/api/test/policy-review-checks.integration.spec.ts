@@ -13,12 +13,14 @@ const now = '2026-10-28T12:00:00Z';
 const hash = 'a'.repeat(64);
 const pending = {
   id, source_policy_id: id, kind: 'NEW', status: 'PENDING', content_hash: hash,
+  categories: [],
   raw_snapshot: { plcyNo: 'sample', plcyNm: '검증 정책', nested: [null, { text: '원문' }] },
   base_policy_id: null, base_content_hash: null, base_raw_snapshot: null,
   reviewed_by: null, rejection_reason: null, superseded_reason: null, created_at: now, closed_at: null,
 };
 const original = {
   id, source: 'youthcenter', external_id: 'sample', title: '검증 정책', raw_json: pending.raw_snapshot,
+  normalized_title: null, categories: [], duplicate_group_id: null, duplicate_hidden: false,
   content_hash: hash, view_count: null, first_collected_at: null, last_collected_at: null,
   last_collection_result: null, missing_count: 0, created_at: now, updated_at: now,
 };
@@ -44,9 +46,12 @@ describe('원본·검수 CHECK 정의의 PostgreSQL 판정', () => {
   /** 엔티티의 필수 컬럼·CHECK 식을 그대로 읽어 실제 PostgreSQL에서 한 행의 허용 여부를 평가한다. */
   async function accepts(model: EntityMetadata, values: Record<string, unknown>): Promise<boolean> {
     // 이름·자료형은 내부 메타데이터에서만 가져오고, 검증할 행은 JSON 매개변수 하나로 바인딩한다.
-    const columns = model.columns.map(({ databaseName, type }) => {
+    const columns = model.columns.map(({ databaseName, type, isArray }) => {
       // ORM에 넘기는 null은 SQL NULL이다. JSONB 'null'로 바꾸면 신규의 빈 기준본을 잘못 판정한다.
-      const value = type === 'jsonb' ? `NULLIF(input.value -> '${databaseName}', 'null'::jsonb)`
+      const value = isArray
+        ? `CASE WHEN input.value -> '${databaseName}' IS NULL OR input.value -> '${databaseName}' = 'null'::jsonb THEN NULL
+          ELSE ARRAY(SELECT jsonb_array_elements_text(input.value -> '${databaseName}')) END`
+        : type === 'jsonb' ? `NULLIF(input.value -> '${databaseName}', 'null'::jsonb)`
         : `(input.value ->> '${databaseName}')::${['varchar', 'char', 'text'].includes(String(type)) ? 'text' : type}`;
       return `${value} AS "${databaseName}"`;
     });

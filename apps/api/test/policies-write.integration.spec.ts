@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
 import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
@@ -10,7 +9,6 @@ import { SourcePolicy } from '../src/modules/policies/entities/source-policy.ent
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
 import { SourcePolicyRepository } from '../src/modules/policies/repositories/source-policy.repository';
 import { classifyPolicyCollection } from '../src/modules/policies/rules/collection/policy-collection';
-import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
 import type { PolicyWriteInput } from '../src/modules/policies/types/policy-write.types';
 import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
 
@@ -46,7 +44,7 @@ describe('정책 저장 준비의 실제 PostgreSQL 검증', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
-      schema, entities: [Policy, SourcePolicy, PolicyReview], migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000],
+      schema, entities: [Policy, SourcePolicy, PolicyReview],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();
@@ -97,10 +95,10 @@ describe('정책 저장 준비의 실제 PostgreSQL 검증', () => {
 
   it('출처·외부 ID를 정확히 쌍으로 조회하고 해시 판정에 필요한 세 컬럼만 읽는다', async () => {
     const rows = [
-      { ...candidate('same'), source: 'first' },
-      { ...candidate('same', '다른 출처의 제목'), source: 'second' },
-      { ...candidate('another'), source: 'first' },
-      { ...candidate('another'), source: 'second' },
+      { ...candidate('same'), source: 'youthcenter' },
+      { ...candidate('same', '다른 출처의 제목'), source: 'gov24' },
+      { ...candidate('another'), source: 'youthcenter' },
+      { ...candidate('another'), source: 'gov24' },
       candidate("id' OR 1=1 --"),
     ];
     await seed(runner, rows);

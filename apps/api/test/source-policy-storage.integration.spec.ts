@@ -2,8 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { CreatePolicies1792162800000 } from '../src/database/migrations/1792162800000-create-policies';
-import { CreatePolicyReviewTables1793199600000 } from '../src/database/migrations/1793199600000-create-policy-review-tables';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
@@ -44,7 +42,6 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
     // 테스트 전용 임시 스키마에 실제 Migration을 적용해 원본 저장 테이블을 준비
     connection = createDataSource(environment).setOptions({
       schema, entities: [Policy, SourcePolicy, PolicyReview],
-      migrations: [CreatePolicies1792162800000, CreatePolicyReviewTables1793199600000],
       extra: { options: `-c timezone=Asia/Seoul -c search_path=${schema}` },
     });
     await connection.initialize();
@@ -96,7 +93,7 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
   }
 
   it('출처별 원본 전체를 한 번에 정렬해 FOR UPDATE로 잠근다', async () => {
-    await seed([collected('z'), { ...collected('other'), source: 'outside' }, collected('a'), collected('m')]);
+    await seed([collected('z'), { ...collected('other'), source: 'gov24' }, collected('a'), collected('m')]);
     const query = jest.spyOn(runner, 'query');
     const rows = await repository.findBySourceForUpdate(runner.manager, 'youthcenter');
     expect(rows.map(({ externalId }) => externalId)).toEqual(['a', 'm', 'z']);
@@ -106,7 +103,7 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
   });
 
   it('실제 행 수정은 잠금 반환까지 막고 다른 출처의 원본과 일반 SELECT는 막지 않는다', async () => {
-    await seed([collected('locked'), { ...collected('free'), source: 'outside' }]);
+    await seed([collected('locked'), { ...collected('free'), source: 'gov24' }]);
     await repository.findBySourceForUpdate(runner.manager, 'youthcenter');
     const other = connection.createQueryRunner();
     await other.connect();
@@ -114,7 +111,7 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
       await other.startTransaction();
       await other.query("SET LOCAL lock_timeout = '100ms'");
       expect(await other.manager.getRepository(SourcePolicy).count()).toBe(2);
-      await other.manager.getRepository(SourcePolicy).update({ source: 'outside' }, { title: '별도 출처' });
+      await other.manager.getRepository(SourcePolicy).update({ source: 'gov24' }, { title: '별도 출처' });
       await expect(other.manager.getRepository(SourcePolicy).update({ externalId: 'locked' }, { title: '잠금 대기' }))
         .rejects.toMatchObject({ driverError: { code: '55P03' } });
       await other.rollbackTransaction();
@@ -189,7 +186,7 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
 
   it('원문 특수문자와 복합 식별자를 보존하며 다른 출처의 같은 외부 ID는 구분한다', async () => {
     const input = collected("id' OR 1=1 --", '제목 \' " \\ 한글', 0);
-    const incoming = [input, { ...input, source: 'other' }];
+    const incoming = [input, { ...input, source: 'gov24' }];
     await repository.upsertCollectedPolicies(runner.manager, incoming, firstTime);
     expect(await originals()).toHaveLength(2);
     for (const row of await originals()) expect(row).toMatchObject(incoming.find(({ source }) => source === row.source)!);

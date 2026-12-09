@@ -12,23 +12,24 @@ const original = definitions.find(({ target }) => target === SourcePolicy)!;
 const review = definitions.find(({ target }) => target === PolicyReview)!;
 
 describe('수집 원본·검수 엔티티의 명세 대조', () => {
-  it('원본은 명세의 13개 컬럼만 정의하고 정규화된 공개 본문을 복제하지 않는다', () => {
+  it('원본은 명세의 MVP4 공통 컬럼과 기존 원본 필드를 정의하고 정규화된 공개 본문을 복제하지 않는다', () => {
     expect(original.tableName).toBe('source_policies');
     expect(original.columns.map((column) => [column.databaseName, column.type, column.length, column.isNullable])).toEqual([
       ['id', 'uuid', '', false], ['source', 'varchar', '32', false], ['external_id', 'varchar', '64', false],
-      ['title', 'text', '', false], ['raw_json', 'jsonb', '', false], ['content_hash', 'char', '64', false],
+      ['title', 'text', '', false], ['normalized_title', 'text', '', true], ['categories', 'text', '', false],
+      ['duplicate_group_id', 'uuid', '', true], ['duplicate_hidden', 'boolean', '', false], ['raw_json', 'jsonb', '', false], ['content_hash', 'char', '64', false],
       ['view_count', 'integer', '', true], ['first_collected_at', 'timestamptz', '', true],
       ['last_collected_at', 'timestamptz', '', true], ['last_collection_result', 'varchar', '16', true],
       ['missing_count', 'integer', '', false], ['created_at', 'timestamptz', '', false], ['updated_at', 'timestamptz', '', false],
     ]);
   });
 
-  it('검수는 명세의 15개 컬럼으로 스냅샷·기준본·처리 정보를 구분한다', () => {
+  it('검수는 명세의 공통 분야와 기존 컬럼으로 스냅샷·기준본·처리 정보를 구분한다', () => {
     expect(review.tableName).toBe('policy_reviews');
     expect(review.columns.map((column) => [column.databaseName, column.type, column.length, column.isNullable])).toEqual([
       ['id', 'uuid', '', false], ['source_policy_id', 'uuid', '', false], ['kind', 'varchar', '16', false],
       ['status', 'varchar', '16', false], ['content_hash', 'char', '64', false], ['raw_snapshot', 'jsonb', '', false],
-      ['base_policy_id', 'uuid', '', true], ['base_content_hash', 'char', '64', true], ['base_raw_snapshot', 'jsonb', '', true],
+      ['categories', 'text', '', false], ['base_policy_id', 'uuid', '', true], ['base_content_hash', 'char', '64', true], ['base_raw_snapshot', 'jsonb', '', true],
       ['reviewed_by', 'varchar', '64', true], ['rejection_reason', 'varchar', '1000', true],
       ['superseded_reason', 'varchar', '32', true], ['created_at', 'timestamptz', '', false], ['closed_at', 'timestamptz', '', true],
     ]);
@@ -40,7 +41,7 @@ describe('수집 원본·검수 엔티티의 명세 대조', () => {
       expect(model.primaryColumns[0]).toMatchObject({ propertyName: 'id', isGenerated: true, generationStrategy: 'uuid' });
     }
     expect(original.uniques.map(({ name, columns }) => [name, columns.map(({ databaseName }) => databaseName)]))
-      .toEqual([['UQ_source_policies_source_external_id', ['source', 'external_id']]]);
+      .toEqual([['UQ_source_policies_group_id', ['duplicate_group_id', 'id']], ['UQ_source_policies_source_external_id', ['source', 'external_id']]]);
     // 종료된 해시로 돌아온 새 후보를 막는 전체 UNIQUE를 추가하지 않는다.
     expect(review.uniques).toEqual([]);
   });
@@ -96,11 +97,11 @@ describe('수집 원본·검수 엔티티의 명세 대조', () => {
 
   it('부분·DESC·대기 유일성 인덱스는 Migration 소유로 표시한다', () => {
     expect(original.indices.map(({ name, synchronize }) => [name, synchronize]))
-      .toEqual([['IDX_source_policies_missing', false]]);
+      .toEqual([['IDX_source_policies_missing', false], ['IDX_source_policies_normalized_title_trgm', false], ['IDX_source_policies_normalized_title', false]]);
     expect(review.indices.map(({ name, synchronize }) => [name, synchronize]).sort()).toEqual([
       ['UQ_policy_reviews_pending', false], ['IDX_policy_reviews_processed', false],
       ['IDX_policy_reviews_status_created', false], ['IDX_policy_reviews_source_created', false],
-      ['IDX_policy_reviews_rejected_hash', false],
+      ['IDX_policy_reviews_rejected_hash', false], ['IDX_policy_reviews_categories', false],
     ].sort());
   });
 });
