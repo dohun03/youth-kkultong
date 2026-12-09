@@ -1,11 +1,4 @@
-import { createRunServices } from './helpers/policy-collection';
 import { parseEnvironment } from '../src/common/environment';
-import { DataSource } from 'typeorm';
-import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
-import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
-import { createCollectionWriter } from './helpers/policy-collection';
-import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
-import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
 import { validateYouthCenterCollection, YouthCenterCollectionValidationError } from '../src/modules/ingestion/youth-center/youth-center-page.validation';
 import { YouthCenterClient } from '../src/modules/ingestion/youth-center/youth-center.client';
 import type { YouthCenterListResponse, YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
@@ -29,7 +22,7 @@ function createPage(pageNum: number, totalCount = 5, pageSize = 2): YouthCenterL
 
 /** 실제 재시도·검증 클라이언트와 모의 HTTP 응답으로 전체 수집 흐름을 확인한다. */
 describe('전체 정책 페이지 순차 수집', () => {
-  let service: IngestionService;
+  let service: YouthCenterClient;
   let fetchMock: jest.SpiedFunction<typeof fetch>;
   let requestedPages: number[];
 
@@ -39,11 +32,7 @@ describe('전체 정책 페이지 순차 수집', () => {
       DATABASE_URL: 'postgresql://tester:unit-secret@localhost:5432/example',
       YOUTH_CENTER_API_KEY: 'collection-unit-secret', YOUTH_CENTER_PAGE_SIZE: '2',
     });
-    service = new IngestionService(
-      new YouthCenterClient(environment), new IngestionLockService(new DataSource({ type: 'postgres' })),
-      createCollectionWriter(environment, new PolicyRepository()), new IngestionLogService(environment),
-      ...createRunServices(new DataSource({ type: 'postgres' }), new IngestionLogService(environment)),
-    );
+    service = new YouthCenterClient(environment);
     requestedPages = [];
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const pageNum = Number(new URL(String(input)).searchParams.get('pageNum'));

@@ -1,3 +1,4 @@
+import { RegionRepository } from '../src/modules/meta/repositories/region.repository';
 import { IngestionRunsService } from '../src/modules/ingestion/services/ingestion-runs.service';
 import { IngestionRunRepository } from '../src/modules/ingestion/repositories/ingestion-run.repository';
 import { Logger } from '@nestjs/common';
@@ -54,7 +55,7 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
     jest.spyOn(writer, 'saveCollection').mockImplementation(async (_runner, _source, _policies, _collectedAt, onAttempt) => {
       await onAttempt?.(1);
       return { counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
-        reviewCreatedCount: 1, reviewSupersededCount: 0, publicViewUpdatedCount: 0 };
+        reviewCreatedCount: 1, reviewSupersededCount: 0 };
     });
     log = new IngestionLogService(environment);
     jest.spyOn(log, 'write').mockImplementation(async (entry) => {
@@ -68,7 +69,7 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
       jest.spyOn(repository, method).mockResolvedValue();
     }
     const runs = new IngestionRunsService(repository, log, lock);
-    jest.spyOn(runs, 'recoverWhileLocked').mockResolvedValue({ pid: 1, backendStart: '2026-11-23' });
+    jest.spyOn(runs, 'recoverWhileLocked').mockResolvedValue({ source: 'youthcenter', pid: 1, backendStart: '2026-11-23' });
     // 종료 서비스의 DB 경계는 별도 단위 및 통합 테스트에서 검증. 이 테스트는 전달 내용과 정리 순서 확인
     jest.spyOn(runs, 'finish').mockImplementation(async (entry, _owner, connection, errors) => {
       await connection.close(errors);
@@ -76,7 +77,8 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
       await log.write({ ...entry, event: 'RUN_FINISHED', status: failures.length ? 'FAILED' : 'SUCCESS',
         stage: failures[0]?.stage ?? 'COMPLETE', failures });
     });
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository);
+    jest.spyOn(RegionRepository.prototype, 'findActive').mockResolvedValue([]);
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository, new RegionRepository());
     fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
       resultCode: 200, resultMessage: '성공', result: {
         pagging: { totCount: 1, pageNum: 1, pageSize: 50 }, youthPolicyList: [{ plcyNo: 'p1', plcyNm: '검증 정책' }],
@@ -91,7 +93,7 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
     const startedAt = Date.now();
     await expect(service.importPolicies()).resolves.toEqual({ status: 'COMPLETED', value: {
       counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
-      reviewCreatedCount: 1, reviewSupersededCount: 0, publicViewUpdatedCount: 0,
+      reviewCreatedCount: 1, reviewSupersededCount: 0,
     } });
     expect(order).toEqual(['RUN_STARTED', 'PAGE_ATTEMPT', 'SAVE_ATTEMPT', 'WORK_FINISHED', 'UNLOCK', 'RELEASE', 'RUN_FINISHED']);
     expect(records.at(-1)).toMatchObject({ stage: 'COMPLETE', status: 'SUCCESS', saved: true, saveAttempts: 1, counts: { NEW: 1 } });
@@ -103,7 +105,7 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
     expect(collectedAt.getTime()).toBeGreaterThanOrEqual(startedAt);
     expect(collectedAt.getTime()).toBeLessThanOrEqual(Date.now());
     expect(records.at(-1)).toMatchObject({ commitOutcome: 'COMMITTED', reviewCreatedCount: 1,
-      reviewSupersededCount: 0, publicViewUpdatedCount: 0, missingCount: 0 });
+      reviewSupersededCount: 0, missingCount: 0 });
   });
 
   it('COMMIT 결과 불명은 실패 건수 0 대신 NULL로 기록하고 정리를 계속한다', async () => {
@@ -111,7 +113,7 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
     jest.mocked(writer.saveCollection).mockRejectedValueOnce(error);
     await expect(service.importPolicies()).rejects.toBe(error);
     expect(records.at(-1)).toMatchObject({ saved: null, commitOutcome: 'UNKNOWN', counts: null,
-      missingCount: null, reviewCreatedCount: null, reviewSupersededCount: null, publicViewUpdatedCount: null,
+      missingCount: null, reviewCreatedCount: null, reviewSupersededCount: null,
       failures: [{ stage: 'DATABASE', reason: 'COMMIT_OUTCOME_UNKNOWN' }] });
     expect(runner.release).not.toHaveBeenCalled();
     expect(discard).toHaveBeenCalledTimes(1);

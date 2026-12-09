@@ -10,7 +10,7 @@ const time = '2026-11-19T01:00:00.000Z';
 const later = '2026-11-19T01:01:00.000Z';
 const result = {
   counts: { NEW: 1, CHANGED: 2, UNCHANGED: 3, MISSING: 0 },
-  reviewCreatedCount: 2, reviewSupersededCount: 1, publicViewUpdatedCount: 0,
+  reviewCreatedCount: 2, reviewSupersededCount: 1,
 };
 const failure = { stage: 'DATABASE' as const, reason: 'QUERY_FAILED', code: '40P01' };
 
@@ -88,15 +88,15 @@ describe('수집 상태, DB 반영과 안전한 실패 응답', () => {
       expect(ingestionRunViewSchema.safeParse(item).success).toBe(true);
     }
     expect(ingestionStatusResponseSchema.parse({
-      checkedAt: later, isRunning: null, activityWarning: 'STATE_UNVERIFIED', currentRun: null,
+      source: 'youthcenter', checkedAt: later, isRunning: null, activityWarning: 'STATE_UNVERIFIED', currentRun: null,
       lastRun: interrupted, lastSuccessfulRun: null, requestedRun: null,
     }).requestedRun).toBeNull();
     expect(ingestionStatusResponseSchema.parse({
-      checkedAt: later, isRunning: true, activityWarning: 'LOCK_WITHOUT_RUN', currentRun: null,
+      source: 'youthcenter', checkedAt: later, isRunning: true, activityWarning: 'LOCK_WITHOUT_RUN', currentRun: null,
       lastRun: accepted, lastSuccessfulRun: run(), requestedRun: null,
     }).currentRun).toBeNull();
     expect(ingestionStatusResponseSchema.safeParse({
-      checkedAt: later, isRunning: false, activityWarning: null, currentRun: null,
+      source: 'youthcenter', checkedAt: later, isRunning: false, activityWarning: null, currentRun: null,
       lastRun: failed, lastSuccessfulRun: failed, requestedRun: null,
     }).success).toBe(false);
   });

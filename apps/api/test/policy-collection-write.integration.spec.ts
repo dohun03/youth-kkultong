@@ -1,10 +1,11 @@
+import { seedMigratedPolicies } from './helpers/policy-collection';
+import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import { randomUUID } from 'node:crypto';
 import { QueryFailedError } from 'typeorm';
 import type { DataSource, EntityManager, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
@@ -14,18 +15,18 @@ import { PolicyReviewRepository } from '../src/modules/policies/repositories/pol
 import { PolicyReviewsWriteService } from '../src/modules/policies/services/reviews/policy-reviews-write.service';
 import { PolicyCollectionWriteService } from '../src/modules/policies/services/collection/policy-collection-write.service';
 import type { PolicyCollectionSaveResult } from '../src/modules/policies/services/collection/policy-collection-write.service';
-import type { PolicyWriteInput } from '../src/modules/policies/types/policy-write.types';
+import type { PolicyCollectionInput } from '../src/modules/policies/types/policy-write.types';
 
 const firstAt = new Date('2026-10-29T19:00:00.123Z');
 const nextAt = new Date('2026-10-30T03:00:00.456Z');
 
 /** 전체 수집과 변환, 해시 계산을 마친 저장 입력 생성 */
-function incoming(externalId: string, title = '정책 A', views = '10'): PolicyWriteInput {
+function incoming(externalId: string, title = '정책 A', views = '10') {
   const rawJson = { plcyNo: externalId, plcyNm: title, inqCnt: views, extra: { nested: [null, ' 원문 '] } };
-  return { ...transformYouthCenterPolicy(rawJson), contentHash: createYouthCenterPolicyContentHash(rawJson) };
+  return transformYouthCenterCollectionPolicy(rawJson, new Map());
 }
 
-describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () => {
+describe('전체 수집분의 원본과 검수 저장', () => {
   const schema = `mvp2_step10_${randomUUID().replaceAll('-', '')}`;
   let admin: DataSource;
   let connection: DataSource;
@@ -84,11 +85,8 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
   });
 
   /** 실제 수집 전 이관 상태와 같은 공개 정책과 초기 원본을 준비 */
-  async function seedPublished(values: PolicyWriteInput[]): Promise<void> {
-    await policies.upsertPolicies(connection.manager, values);
-    await connection.query(`INSERT INTO "${schema}".source_policies
-      (source, external_id, title, raw_json, content_hash, view_count)
-      SELECT source, external_id, title, raw_json, content_hash, view_count FROM "${schema}".policies`);
+  async function seedPublished(values: ReturnType<typeof incoming>[]): Promise<void> {
+    await seedMigratedPolicies(connection, values.map(({ rawJson }) => rawJson as YouthCenterRawPolicy));
   }
 
   /** 세 테이블의 확정된 전체 행을 비교할 수 있도록 정렬 조회 */
@@ -101,7 +99,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
   }
 
   /** 온통청년의 정상 전체 수집을 저장 */
-  async function save(values: readonly PolicyWriteInput[], collectedAt = firstAt) {
+  async function save(values: readonly PolicyCollectionInput[], collectedAt = firstAt) {
     return service.saveCollection(runner, 'youthcenter', values, collectedAt);
   }
 
@@ -109,7 +107,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     const values = [incoming('new')];
     const before = structuredClone(values);
     expect(await save(values)).toEqual({ counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
-      reviewCreatedCount: 1, reviewSupersededCount: 0, publicViewUpdatedCount: 0 });
+      reviewCreatedCount: 1, reviewSupersededCount: 0 });
     const after = await state();
     expect(after.policies).toEqual([]);
     expect(after.sources[0]).toMatchObject({ externalId: 'new', firstCollectedAt: firstAt, lastCollectedAt: firstAt,
@@ -126,9 +124,9 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     const before = await state();
     const value = incoming('changed', '수집한 B', '99');
     expect(await save([value])).toEqual({ counts: { NEW: 0, CHANGED: 1, UNCHANGED: 0, MISSING: 0 },
-      reviewCreatedCount: 1, reviewSupersededCount: 0, publicViewUpdatedCount: 1 });
+      reviewCreatedCount: 1, reviewSupersededCount: 0 });
     const after = await state();
-    expect(after.policies[0]).toEqual({ ...before.policies[0], viewCount: 99, updatedAt: expect.any(Date) });
+    expect(after.policies[0]).toEqual(before.policies[0]);
     expect(after.sources[0]).toMatchObject({ title: value.title, rawJson: value.rawJson, contentHash: value.contentHash });
     expect(after.reviews[0]).toMatchObject({ kind: 'CHANGED', basePolicyId: before.policies[0].id,
       baseContentHash: before.policies[0].contentHash, baseRawSnapshot: before.policies[0].rawJson,
@@ -140,9 +138,9 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     const before = await state();
     const value = incoming('same', '정책 A', views);
     expect(await save([value])).toEqual({ counts: { NEW: 0, CHANGED: 0, UNCHANGED: 1, MISSING: 0 },
-      reviewCreatedCount: 0, reviewSupersededCount: 0, publicViewUpdatedCount: 1 });
+      reviewCreatedCount: 0, reviewSupersededCount: 0 });
     const after = await state();
-    expect(after.policies[0]).toEqual({ ...before.policies[0], viewCount: value.viewCount, updatedAt: expect.any(Date) });
+    expect(after.policies[0]).toEqual(before.policies[0]);
     expect(after.sources[0]).toMatchObject({ firstCollectedAt: firstAt, lastCollectedAt: firstAt, rawJson: value.rawJson });
     expect(after.reviews).toEqual([]);
   });
@@ -169,7 +167,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     expect((await state()).reviews).toEqual([expect.objectContaining({ status: 'SUPERSEDED', supersededReason: 'MATCHES_PUBLIC' })]);
   });
 
-  it('거절했던 내용의 동일 재수집도 원본과 공개 조회수는 갱신한다', async () => {
+  it('거절했던 내용의 동일 재수집은 원본을 갱신하고 공개본을 유지한다', async () => {
     await seedPublished([incoming('policy')]);
     await save([incoming('policy', 'B')]);
     await connection.getRepository(PolicyReview).update({ status: 'PENDING' }, {
@@ -177,11 +175,11 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     });
     const before = await state();
     expect(await save([incoming('policy', 'B', '99')], nextAt)).toMatchObject({
-      counts: { UNCHANGED: 1 }, reviewCreatedCount: 0, reviewSupersededCount: 0, publicViewUpdatedCount: 1,
+      counts: { UNCHANGED: 1 }, reviewCreatedCount: 0, reviewSupersededCount: 0,
     });
     const after = await state();
     expect(after.reviews).toEqual(before.reviews);
-    expect(after.policies[0]).toEqual({ ...before.policies[0], viewCount: 99, updatedAt: expect.any(Date) });
+    expect(after.policies[0]).toEqual(before.policies[0]);
   });
 
   it('누락은 공개본과 검수 스냅샷, 원본 내용과 실제 수집 시각을 유지한다', async () => {
@@ -189,7 +187,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     await save([incoming('missing', 'B')]);
     const before = await state();
     expect(await save([], nextAt)).toEqual({ counts: { NEW: 0, CHANGED: 0, UNCHANGED: 0, MISSING: 1 },
-      reviewCreatedCount: 0, reviewSupersededCount: 0, publicViewUpdatedCount: 0 });
+      reviewCreatedCount: 0, reviewSupersededCount: 0 });
     const after = await state();
     expect(after.policies).toEqual(before.policies);
     expect(after.reviews).toEqual(before.reviews);
@@ -221,7 +219,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     const relatedReads = [jest.spyOn(policies, 'findPublicSnapshots'),
       jest.spyOn(reviews, 'findPendingReviews'), jest.spyOn(reviews, 'findRejectedHashes')];
     const writes = [jest.spyOn(sources, 'upsertCollectedPolicies'), jest.spyOn(sources, 'updateMissingPolicies'),
-      jest.spyOn(reviewWriter, 'saveReviewChanges'), jest.spyOn(policies, 'refreshViewCounts')];
+      jest.spyOn(reviewWriter, 'saveReviewChanges')];
     const query = jest.spyOn(runner, 'query');
     const pid = (await runner.query('SELECT pg_backend_pid() AS pid'))[0].pid;
     await save([incoming('new')]);
@@ -245,7 +243,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
       expect(await manager.getRepository(SourcePolicy).count()).toBe(1);
       expect(await manager.getRepository(PolicyReview).count()).toBe(1);
       expect(result).toEqual({ counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
-        reviewCreatedCount: 1, reviewSupersededCount: 0, publicViewUpdatedCount: 0 });
+        reviewCreatedCount: 1, reviewSupersededCount: 0 });
       await manager.query(`INSERT INTO "${schema}".collection_evidence (id, result) VALUES ($1, $2)`,
         ['run-1', JSON.stringify(result)]);
     });
@@ -256,7 +254,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     expect((await state()).sources).toHaveLength(1);
   });
 
-  it('beforeCommit 오류는 원본, 검수, 공개 조회수와 실행 증거를 모두 취소한다', async () => {
+  it('beforeCommit 오류는 원본, 검수와 실행 증거를 모두 취소한다', async () => {
     await seedPublished([incoming('existing')]);
     const before = await state();
     const failure = new Error('실행 증거 기록 실패');
@@ -297,7 +295,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
     const publicRead = jest.spyOn(policies, 'findPublicSnapshots');
     const query = jest.spyOn(runner, 'query');
     expect(await save(values)).toEqual({ counts: { NEW: 401, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
-      reviewCreatedCount: 401, reviewSupersededCount: 0, publicViewUpdatedCount: 0 });
+      reviewCreatedCount: 401, reviewSupersededCount: 0 });
     expect(originals).toHaveBeenCalledTimes(2);
     expect(publicRead.mock.calls.map(([, keys]) => keys.length)).toEqual([200, 200, 1]);
     const reads = query.mock.calls.filter(([sql]) => sql.startsWith('SELECT'));
@@ -306,37 +304,22 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
       firstCollectedAt?.getTime() === firstAt.getTime() && lastCollectedAt?.getTime() === firstAt.getTime())).toBe(true);
   });
 
-  it('세 번째 조회수 묶음의 CHECK 실패는 원본과 누락, 후보 생성과 대체, 앞 묶음 조회수를 모두 취소한다', async () => {
+  it('세 번째 검수 묶음의 CHECK 실패는 원본과 누락, 후보 생성과 대체를 모두 취소한다', async () => {
     const values = Array.from({ length: 401 }, (_, i) => incoming(`policy-${i}`));
     await seedPublished([...values, incoming('missing')]);
     await save(values.map(({ externalId }) => incoming(externalId, '대기 B')));
     const before = await state();
-    // 임시 스키마의 마지막 공개 행에서만 실제 CHECK 위반을 일으켜 후반 묶음 실패를 재현
-    await connection.query(`ALTER TABLE "${schema}".policies ADD CONSTRAINT step12_late_views_check
-      CHECK (external_id <> 'policy-400' OR view_count <> 99)`);
-    const updateViews = policies.refreshViewCounts.bind(policies);
-    let batches = 0;
-    jest.spyOn(policies, 'refreshViewCounts').mockImplementation(async (manager, batch) => {
-      batches += 1;
-      if (batches === 3) {
-        expect(await manager.getRepository(PolicyReview).countBy({ status: 'PENDING' })).toBe(402);
-        expect(await manager.getRepository(PolicyReview).countBy({ status: 'SUPERSEDED' })).toBe(401);
-        expect(await manager.getRepository(SourcePolicy).count()).toBe(403);
-        expect(await manager.getRepository(SourcePolicy).findOneByOrFail({ externalId: 'missing' }))
-          .toMatchObject({ missingCount: 2 });
-        expect(await manager.getRepository(Policy).countBy({ viewCount: 99 })).toBe(400);
-        // 다른 연결에서는 확정 전의 원본과 검수, 공개 조회수가 그대로 보이는지 확인
-        expect(await state()).toEqual(before);
-      }
-      return updateViews(manager, batch);
-    });
+    // 마지막 후보 묶음에서 실제 CHECK 위반을 일으켜 앞선 쓰기의 전체 취소를 확인
+    await connection.query(`ALTER TABLE "${schema}".policy_reviews ADD CONSTRAINT step2_late_review_check
+      CHECK (raw_snapshot->>'plcyNo' <> 'new')`);
+    const query = jest.spyOn(runner, 'query');
     const starts = jest.spyOn(runner, 'startTransaction');
     const rollbacks = jest.spyOn(runner, 'rollbackTransaction');
     const commits = jest.spyOn(runner, 'commitTransaction');
     try {
       await expect(save([...values.map(({ externalId }) => incoming(externalId, '새 내용 C', '99')), incoming('new')], nextAt))
-        .rejects.toMatchObject({ driverError: { code: '23514', constraint: 'step12_late_views_check' } });
-      expect(batches).toBe(3);
+        .rejects.toMatchObject({ driverError: { code: '23514', constraint: 'step2_late_review_check' } });
+      expect(query.mock.calls.filter(([sql]) => sql.startsWith('INSERT INTO') && sql.includes('policy_reviews'))).toHaveLength(3);
       expect(starts).toHaveBeenCalledTimes(1);
       expect(rollbacks).toHaveBeenCalledTimes(1);
       expect(commits).not.toHaveBeenCalled();
@@ -344,7 +327,7 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
       expect(runner.isTransactionActive).toBe(false);
       expect(runner.isReleased).toBe(false);
     } finally {
-      await connection.query(`ALTER TABLE "${schema}".policies DROP CONSTRAINT step12_late_views_check`);
+      await connection.query(`ALTER TABLE "${schema}".policy_reviews DROP CONSTRAINT step2_late_review_check`);
     }
   });
 
@@ -363,8 +346,8 @@ describe('전체 수집분의 원본과 검수 및 공개 조회수 저장', () 
 
   it.each(['40P01', '40001'])('%s 충돌은 같은 연결에서 한 번 재시도하고 확정 건수만 반환한다', async (code) => {
     const conflict = new QueryFailedError('검증용 SQL', [], Object.assign(new Error('검증 충돌'), { code }));
-    const update = policies.refreshViewCounts.bind(policies);
-    jest.spyOn(policies, 'refreshViewCounts').mockRejectedValueOnce(conflict).mockImplementation(update);
+    const update = reviewWriter.saveReviewChanges.bind(reviewWriter);
+    jest.spyOn(reviewWriter, 'saveReviewChanges').mockRejectedValueOnce(conflict).mockImplementation(update);
     const attempts = jest.fn(async () => {});
     expect(await service.saveCollection(runner, 'youthcenter', [incoming('retry')], firstAt, attempts))
       .toMatchObject({ counts: { NEW: 1 }, reviewCreatedCount: 1 });

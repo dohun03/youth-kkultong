@@ -152,7 +152,10 @@ async function completed(runId, owner, timeout = 15000) {
   assert.deepEqual(result.body.run.result.counts, { ...final.counts, MISSING: final.missingCount });
   assert.equal(result.body.run.result.reviewCreatedCount, final.reviewCreatedCount);
   assert.equal(result.body.run.result.reviewSupersededCount, final.reviewSupersededCount);
-  assert.equal(result.body.run.result.publicViewUpdatedCount, final.publicViewUpdatedCount);
+  assert.equal(Object.hasOwn(result.body.run.result, 'publicViewUpdatedCount'), false);
+  assert.equal(Object.hasOwn(final, 'publicViewUpdatedCount'), false);
+  assert.equal(final.source, result.body.run.source);
+  assert.equal(final.trigger, result.body.run.trigger);
   const current = await status();
   assert.equal(current.lastSuccessfulRun.id, runId);
   assert.equal(current.lastSuccessfulRun.collectedAt, result.body.run.collectedAt);

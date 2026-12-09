@@ -1,3 +1,5 @@
+import { Region } from '../src/modules/meta/entities/region.entity';
+import { RegionRepository } from '../src/modules/meta/repositories/region.repository';
 import { IngestionError } from '../src/modules/ingestion/errors/ingestion-error';
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
 import { createRunServices } from './helpers/policy-collection';
@@ -72,7 +74,7 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
     await admin.initialize();
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
-    dataSource = createDataSource(environment).setOptions({ schema, entities: [Policy, SourcePolicy, PolicyReview, IngestionRun],
+    dataSource = createDataSource(environment).setOptions({ schema, entities: [Region, Policy, SourcePolicy, PolicyReview, IngestionRun],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` } });
     await dataSource.initialize();
     await dataSource.runMigrations();
@@ -91,7 +93,7 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
     repository = new PolicyRepository();
     const writer = createCollectionWriter({ ...environment, POLICY_IMPORT_BATCH_SIZE: 200 }, repository);
     save = jest.spyOn(writer, 'saveCollection');
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, directory), ...createRunServices(dataSource, new IngestionLogService(environment, directory)));
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, directory), ...createRunServices(dataSource, new IngestionLogService(environment, directory)), new RegionRepository());
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => response(input));
   });
 

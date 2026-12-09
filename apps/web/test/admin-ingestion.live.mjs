@@ -26,7 +26,7 @@ const repository = new IngestionRunRepository();
 const username = 'ingestion-reviewer';
 const password = randomBytes(24).toString('base64url');
 const counts = { counts: { NEW: 7, CHANGED: 2, UNCHANGED: 0, MISSING: 1 },
-  reviewCreatedCount: 9, reviewSupersededCount: 2, publicViewUpdatedCount: 3 };
+  reviewCreatedCount: 9, reviewSupersededCount: 2 };
 const statusPath = '**/api/v1/admin/ingestion/status';
 const detailPath = '**/api/v1/admin/ingestion/runs/*';
 let host, db, api, app, child, project, browser, origin, cookies, logDirectory, created = false;
@@ -189,7 +189,7 @@ test('관리자 메뉴로 진입해 실제 API의 빈 상태를 표시한다', a
   });
 });
 
-test('마지막 실행 상세와 마지막 정상 수집 시각 및 일곱 집계를 실제 조회로 대조한다', async () => {
+test('마지막 실행 상세와 마지막 정상 수집 시각 및 여섯 집계를 실제 조회로 대조한다', async () => {
   const { id } = await seed();
   await withPage(async (page, context) => {
     await page.goto(`${origin}/admin/ingestion`);
@@ -201,7 +201,7 @@ test('마지막 실행 상세와 마지막 정상 수집 시각 및 일곱 집�
     assert.equal(await fact(detail, '실행 ID'), id);
     assert.equal(await fact(detail, '실행 방식'), '명령행 수집');
     assert.equal(await fact(detail, 'DB 반영 여부'), 'DB 반영 완료');
-    for (const [label, value] of [['신규', 7], ['변경', 2], ['동일', 0], ['누락', 1], ['검수 생성', 9], ['검수 대체', 2], ['공개 조회수 갱신', 3]]) {
+    for (const [label, value] of [['신규', 7], ['변경', 2], ['동일', 0], ['누락', 1], ['검수 생성', 9], ['검수 대체', 2]]) {
       assert.equal(await fact(detail, label), `${value}건`);
     }
     const lastNormal = currentRegion(page).locator('dl > div').filter({ hasText: '마지막 정상 수집 시각' }).locator('time');
@@ -300,7 +300,7 @@ test('실제 잠금에 대응하는 기록이 없으면 실행 정보 확인 중
 
 test('상태 확인 불가와 조회 실패를 수집 대기로 표시하지 않고 실제 재조회로 복구한다', async () => {
   await withPage(async (page) => {
-    await page.route(statusPath, (route) => route.fulfill({ json: { checkedAt: new Date().toISOString(), isRunning: null,
+    await page.route(statusPath, (route) => route.fulfill({ json: { source: 'youthcenter', checkedAt: new Date().toISOString(), isRunning: null,
       activityWarning: 'STATE_UNVERIFIED', currentRun: null, lastRun: null, lastSuccessfulRun: null, requestedRun: null } }));
     await page.goto(`${origin}/admin/ingestion`);
     await currentRegion(page).getByText('현재 수집 여부 확인 불가', { exact: true }).waitFor();
@@ -369,7 +369,7 @@ test('390px 화면에서 모든 집계와 긴 실행 ID를 가로 넘침 없이 
   await withPage(async (page) => {
     await page.goto(`${origin}/admin/ingestion`);
     await detailRegion(page).getByText('실패', { exact: true }).waitFor();
-    assert.equal(await fact(detailRegion(page), '공개 조회수 갱신'), '3건');
+    assert.equal(await detailRegion(page).getByText('공개 조회수 갱신', { exact: true }).count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     await page.screenshot({ path: '/tmp/mvp3-step26-mobile.png', fullPage: true });
   }, { width: 390, height: 844 });

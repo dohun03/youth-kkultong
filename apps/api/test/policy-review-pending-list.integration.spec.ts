@@ -1,3 +1,4 @@
+import { normalizePolicyTitleV1 } from '../src/modules/ingestion/normalization/policy-common-v1';
 import { randomUUID } from 'node:crypto';
 import type { ReviewImportance, ReviewKind, ReviewStatus } from '@youth-kkultong/shared';
 import type { DataSource } from 'typeorm';
@@ -72,7 +73,7 @@ describe('전체 검수 대기 조회 (T3-09~11)', () => {
       published = await connection.getRepository(Policy).findOneByOrFail({ externalId });
     }
     const source = await connection.getRepository(SourcePolicy).save({
-      source: 'youthcenter', externalId, title: target.plcyNm, rawJson: target,
+      source: 'youthcenter', externalId, title: target.plcyNm, normalizedTitle: normalizePolicyTitleV1(target.plcyNm), rawJson: target,
       contentHash: createYouthCenterPolicyContentHash(target), viewCount: 99,
       firstCollectedAt: at(0), lastCollectedAt: at(0), missingCount: 0, lastCollectionResult: 'NEW',
     });

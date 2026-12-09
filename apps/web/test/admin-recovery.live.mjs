@@ -17,6 +17,7 @@ const { PolicyReview } = require('../../api/dist/modules/policies/entities/polic
 const { PolicyRepository } = require('../../api/dist/modules/policies/repositories/policy.repository.js');
 const { PolicyReviewRepository } = require('../../api/dist/modules/policies/repositories/policy-review.repository.js');
 const { PolicyReviewsWriteService } = require('../../api/dist/modules/policies/services/reviews/policy-reviews-write.service.js');
+const { normalizePolicyTitleV1 } = require('../../api/dist/modules/ingestion/normalization/policy-common-v1.js');
 const { transformYouthCenterPolicy } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.transform.js');
 const { createYouthCenterPolicyContentHash: hash } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.hash.js');
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
@@ -84,7 +85,7 @@ async function seed(action) {
       base = await manager.getRepository(Policy).findOneByOrFail({ id });
     }
     const source = await manager.getRepository(SourcePolicy).save({ source: 'youthcenter', externalId: raw.plcyNo,
-      title: raw.plcyNm, rawJson: raw, contentHash: hash(raw), viewCount: 33, firstCollectedAt: new Date(), lastCollectedAt: new Date(),
+      title: raw.plcyNm, normalizedTitle: normalizePolicyTitleV1(raw.plcyNm), rawJson: raw, contentHash: hash(raw), viewCount: 33, firstCollectedAt: new Date(), lastCollectedAt: new Date(),
       lastCollectionResult: action === 'reject' ? 'MISSING' : 'NEW', missingCount: action === 'reject' ? 3 : 0 });
     await writer.saveReviewChanges(manager, [], [{ sourcePolicy: source, basePolicy: base }], new Date());
     const review = await manager.getRepository(PolicyReview).findOneByOrFail({ sourcePolicyId: source.id, status: 'PENDING' });

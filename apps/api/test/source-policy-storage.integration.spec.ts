@@ -1,3 +1,4 @@
+import { normalizePolicyTitleV1 } from '../src/modules/ingestion/normalization/policy-common-v1';
 import { randomUUID } from 'node:crypto';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
@@ -15,7 +16,7 @@ const nextTime = new Date('2026-10-29T03:00:00.456Z');
 /** 원문과 해시, 수집 결과를 갖춘 테스트용 원본 생성 */
 function collected(externalId: string, title = '원본 정책', viewCount: number | null = 10): CollectedSourcePolicyInput {
   const rawJson = { plcyNo: externalId, plcyNm: title, inqCnt: viewCount, nested: { values: [null, false, ' 원문\n '] } };
-  return { source: 'youthcenter', externalId, title, rawJson,
+  return { source: 'youthcenter', externalId, title, normalizedTitle: normalizePolicyTitleV1(title), categories: [], rawJson,
     contentHash: createYouthCenterPolicyContentHash(rawJson), viewCount, lastCollectionResult: 'NEW' };
 }
 
@@ -82,9 +83,9 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
   async function insertUnobserved(input: CollectedSourcePolicyInput, missingCount = 0): Promise<void> {
     await runner.query(`
       INSERT INTO "${schema}".source_policies
-        (source, external_id, title, raw_json, content_hash, view_count, missing_count, created_at, updated_at)
-      VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z')
-    `, [input.source, input.externalId, input.title, JSON.stringify(input.rawJson), input.contentHash, input.viewCount, missingCount]);
+        (source, external_id, title, raw_json, content_hash, view_count, missing_count, normalized_title, created_at, updated_at)
+      VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z')
+    `, [input.source, input.externalId, input.title, JSON.stringify(input.rawJson), input.contentHash, input.viewCount, missingCount, input.normalizedTitle]);
   }
 
   /** 테스트 중인 트랜잭션에서 원본 전체를 정렬해 조회 */

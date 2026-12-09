@@ -4,7 +4,7 @@ import type { ReviewKind } from '@youth-kkultong/shared';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
@@ -56,9 +56,7 @@ describe.each(['approve', 'reject'] as const)('검수 %s의 DB 충돌 재시도'
     if (kind === 'CHANGED') await seedMigratedPolicies(connection, [base]);
     const runner = connection.createQueryRunner();
     try {
-      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', [{
-        ...transformYouthCenterPolicy(raw), contentHash: createYouthCenterPolicyContentHash(raw),
-      }], new Date());
+      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(raw, new Map())], new Date());
     } finally { await runner.release(); }
     return connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
   }

@@ -1,3 +1,5 @@
+import { Region } from '../src/modules/meta/entities/region.entity';
+import { RegionRepository } from '../src/modules/meta/repositories/region.repository';
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
 import { createRunServices } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
@@ -66,6 +68,7 @@ describe('전체 수집·재수집 성공 경로의 실제 PostgreSQL 검증', (
       createCollectionWriter(environment, new PolicyRepository()),
       new IngestionLogService(environment, directory),
       ...createRunServices(dataSource, new IngestionLogService(environment, directory)),
+      new RegionRepository(),
     );
   }
 
@@ -81,8 +84,7 @@ describe('전체 수집·재수집 성공 경로의 실제 PostgreSQL 검증', (
     expect(records.at(-1)).toMatchObject({ event: 'RUN_FINISHED', stage: 'COMPLETE', status: 'SUCCESS', saved: true, counts });
     if (result.status === 'COMPLETED') {
       expect(records.at(-1)).toMatchObject({ commitOutcome: 'COMMITTED', missingCount,
-        reviewCreatedCount: result.value.reviewCreatedCount, reviewSupersededCount: result.value.reviewSupersededCount,
-        publicViewUpdatedCount: result.value.publicViewUpdatedCount });
+        reviewCreatedCount: result.value.reviewCreatedCount, reviewSupersededCount: result.value.reviewSupersededCount });
     }
     // 개발 테이블 대신 이 테스트가 만든 스키마에서만 유일성을 확인한다.
     expect(await dataSource.query(`
@@ -113,7 +115,7 @@ describe('전체 수집·재수집 성공 경로의 실제 PostgreSQL 검증', (
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
-      schema, entities: [Policy, SourcePolicy, PolicyReview, IngestionRun],
+      schema, entities: [Region, Policy, SourcePolicy, PolicyReview, IngestionRun],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();
@@ -224,7 +226,7 @@ describe('전체 수집·재수집 성공 경로의 실제 PostgreSQL 검증', (
     await expectImport({ NEW: 0, CHANGED: 0, UNCHANGED: 3 });
   });
 
-  it('T-20: 조회수만 증가하면 UNCHANGED이며 해시·정규화 내용은 유지하고 원본·조회수만 갱신한다', async () => {
+  it('T-20: 조회수만 증가하면 UNCHANGED이며 해시·정규화 내용은 유지하고 최신 원본을 갱신한다', async () => {
     await expectImport({ NEW: 3, CHANGED: 0, UNCHANGED: 0 });
     await approvePending();
     const publicBefore = await dataSource.getRepository(Policy).findOneByOrFail({ externalId: sample.plcyNo });
@@ -237,7 +239,7 @@ describe('전체 수집·재수집 성공 경로의 실제 PostgreSQL 검증', (
       ...original, viewCount: 99, rawJson: policies[0], updatedAt: expect.any(Date), lastCollectedAt: expect.any(Date), lastCollectionResult: 'UNCHANGED',
     });
     expect(await dataSource.getRepository(Policy).findOneByOrFail({ id: publicBefore.id }))
-      .toEqual({ ...publicBefore, viewCount: 99, updatedAt: expect.any(Date) });
+      .toEqual(publicBefore);
   });
 
   it('한 수집에 신규·내용 변경·조회수 변경·동일 정책이 섞여도 건수와 최신 원본이 일치한다', async () => {

@@ -5,7 +5,7 @@ import { importPolicies } from '../src/cli/import-policies';
 import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
 
 describe('정책 수집 CLI 결과와 애플리케이션 정리', () => {
-  const collect = jest.fn<ReturnType<IngestionService['importPolicies']>, []>();
+  const collect = jest.fn<ReturnType<IngestionService['importPolicies']>, Parameters<IngestionService['importPolicies']>>();
   const close = jest.fn<Promise<void>, []>();
   const get = jest.fn();
   let stdout: jest.SpiedFunction<typeof console.log>;
@@ -14,7 +14,7 @@ describe('정책 수집 CLI 결과와 애플리케이션 정리', () => {
   beforeEach(() => {
     collect.mockReset().mockResolvedValue({ status: 'COMPLETED', value: {
       counts: { NEW: 3, CHANGED: 2, UNCHANGED: 1, MISSING: 4 },
-      reviewCreatedCount: 5, reviewSupersededCount: 2, publicViewUpdatedCount: 3,
+      reviewCreatedCount: 5, reviewSupersededCount: 2,
     } });
     close.mockReset().mockResolvedValue(undefined);
     get.mockReset().mockReturnValue({ importPolicies: collect });
@@ -35,9 +35,10 @@ describe('정책 수집 CLI 결과와 애플리케이션 정리', () => {
     expect(NestFactory.createApplicationContext).toHaveBeenCalledWith(AppModule, { abortOnError: false, logger: ['warn'] });
     expect(NestFactory.create).not.toHaveBeenCalled();
     expect(get).toHaveBeenCalledWith(IngestionService);
+    expect(collect).toHaveBeenCalledWith('CLI', 'youthcenter');
     expect(close).toHaveBeenCalledTimes(1);
     expect(stdout).toHaveBeenCalledWith('정책 수집 DB 반영 완료: 신규 3건, 변경 2건, 동일 1건, 누락 4건. '
-      + '검수 후보 생성 5건, 대체 2건, 공개 조회수 갱신 3건. 본문은 관리자 승인 후 공개됩니다.');
+      + '검수 후보 생성 5건, 대체 2건. 본문은 관리자 승인 후 공개됩니다.');
     expect(stderr).not.toHaveBeenCalled();
   });
 

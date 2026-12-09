@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type {
-  IngestionRunResult, IngestionRunStage, IngestionRunTrigger, SafeIngestionFailure,
+  IngestionRunResult, IngestionRunStage, IngestionRunTrigger, IngestionSource, SafeIngestionFailure,
 } from '@youth-kkultong/shared';
 import { ingestionRunResultSchema, safeIngestionFailureSchema } from '@youth-kkultong/shared';
 import { In } from 'typeorm';
@@ -9,6 +9,7 @@ import { IngestionRun } from '../entities/ingestion-run.entity';
 
 /** 수집 잠금을 소유한 PostgreSQL 세션의 식별 정보 */
 export interface IngestionRunOwner {
+  source: IngestionSource;
   pid: number;
   /** pg_stat_activity.backend_start::text의 원본 값. 마이크로초 정밀도를 유지 */
   backendStart: string;
@@ -34,7 +35,7 @@ export class IngestionRunRepository {
   }): Promise<IngestionRun> {
     // DB가 생성한 UUID, 시각을 RETURNING으로 받아 추가 조회 없이 접수 행을 반환
     const inserted = await manager.getRepository(IngestionRun).createQueryBuilder().insert().values({
-      source: 'youthcenter', trigger: input.trigger, requestId: input.requestId, requestedBy: input.requestedBy,
+      source: input.owner.source, trigger: input.trigger, requestId: input.requestId, requestedBy: input.requestedBy,
       ownerPid: input.owner.pid, ownerBackendStart: () => ':backendStart',
     }).setParameter('backendStart', input.owner.backendStart).returning('*').execute();
     const run = inserted.generatedMaps[0] as IngestionRun | undefined;
@@ -47,27 +48,27 @@ export class IngestionRunRepository {
     return manager.getRepository(IngestionRun).findOneBy({ id });
   }
 
-  /** 온통청년 실행 기록을 접수 시각 내림차순으로 정렬해 가장 최근 실행 한 건 조회 */
-  async findLatest(manager: EntityManager): Promise<IngestionRun | null> {
+  /** 해당 출처의 실행 기록을 접수 시각 내림차순으로 정렬해 가장 최근 실행 한 건 조회 */
+  async findLatest(manager: EntityManager, source: IngestionSource = 'youthcenter'): Promise<IngestionRun | null> {
     return manager.getRepository(IngestionRun).findOne({
-      where: { source: 'youthcenter' }, order: { acceptedAt: 'DESC', id: 'ASC' },
+      where: { source }, order: { acceptedAt: 'DESC', id: 'ASC' },
     });
   }
 
   /** 정상 종료/커밋을 모두 만족하는 마지막 실행 조회 */
-  async findLastSuccessful(manager: EntityManager): Promise<IngestionRun | null> {
+  async findLastSuccessful(manager: EntityManager, source: IngestionSource = 'youthcenter'): Promise<IngestionRun | null> {
     return manager.getRepository(IngestionRun).findOne({
-      where: { source: 'youthcenter', status: 'SUCCESS', commitOutcome: 'COMMITTED' },
+      where: { source, status: 'SUCCESS', commitOutcome: 'COMMITTED' },
       order: { finishedAt: 'DESC', id: 'ASC' },
     });
   }
 
   /** 읽기 전용 트랜잭션에서 같은 시점의 전체 건수 + 목록 조회 */
-  async findPage(manager: EntityManager, page: number, limit: number): Promise<{ items: IngestionRun[]; total: number }> {
+  async findPage(manager: EntityManager, page: number, limit: number, source: IngestionSource = 'youthcenter'): Promise<{ items: IngestionRun[]; total: number }> {
     const repository = manager.getRepository(IngestionRun);
-    const total = await repository.countBy({ source: 'youthcenter' });
+    const total = await repository.countBy({ source });
     const items = await repository.find({
-      where: { source: 'youthcenter' },
+      where: { source },
       order: { acceptedAt: 'DESC', id: 'ASC' },
       skip: (page - 1) * limit, take: limit,
     });
@@ -75,15 +76,15 @@ export class IngestionRunRepository {
   }
 
   /** 미완료 및 미커밋한 실패 실행을 조회하고 행 잠금 획득 */
-  async lockForRecovery(manager: EntityManager): Promise<{ run: IngestionRun; owner: IngestionRunOwner }[]> {
+  async lockForRecovery(manager: EntityManager, source: IngestionSource = 'youthcenter'): Promise<{ run: IngestionRun; owner: IngestionRunOwner }[]> {
     const { entities, raw } = await manager.getRepository(IngestionRun).createQueryBuilder('run')
       .addSelect('run.owner_backend_start::text', 'recovery_backend_start')
-      .where('run.source = :source', { source: 'youthcenter' })
+      .where('run.source = :source', { source })
       .andWhere("(run.status IN ('ACCEPTED', 'RUNNING') OR (run.status IN ('FAILED', 'INTERRUPTED') AND run.commitOutcome = 'UNKNOWN'))")
       .orderBy('run.id', 'ASC').setLock('pessimistic_write').getRawAndEntities();
 
     // 엔티티의 Date로 변환된 시각 대신 같은 SELECT의 원본 문자열로 소유 조건 검사
-    return entities.map((run, index) => ({ run, owner: { pid: run.ownerPid, backendStart: raw[index].recovery_backend_start as string } }));
+    return entities.map((run, index) => ({ run, owner: { source, pid: run.ownerPid, backendStart: raw[index].recovery_backend_start as string } }));
   }
 
   /** 실패하거나 중단된 실행의 UNKNOWN을 NOT_COMMITTED로 확정하고 기존 종료 상태와 실패 내역 보존 */
@@ -96,7 +97,7 @@ export class IngestionRunRepository {
   /** 종료 처리 동안 소유 세션이 일치하는 실행 행을 잠그고 최신 결과 조회 */
   async lockForFinish(manager: EntityManager, id: string, owner: IngestionRunOwner): Promise<IngestionRun> {
     const run = await manager.getRepository(IngestionRun).createQueryBuilder('run')
-      .where('run.id = :id AND run.source = :source', { id, source: 'youthcenter' })
+      .where('run.id = :id AND run.source = :source', { id, source: owner.source })
       .andWhere('run.ownerPid = :pid AND run.ownerBackendStart = :backendStart', owner)
       .setLock('pessimistic_write').getOne();
 
@@ -105,14 +106,14 @@ export class IngestionRunRepository {
   }
 
   /** 웹 요청 ID로 기존 접수 확인 */
-  async findByRequestId(manager: EntityManager, requestId: string): Promise<IngestionRun | null> {
-    return manager.getRepository(IngestionRun).findOneBy({ requestId });
+  async findByRequestId(manager: EntityManager, requestId: string, source: IngestionSource = 'youthcenter'): Promise<IngestionRun | null> {
+    return manager.getRepository(IngestionRun).findOneBy({ source, requestId });
   }
 
   /** 잠금 소유자의 프로세스 번호와 세션 시작 시각이 모두 일치하는 접수 또는 실행 중 기록 조회 */
   async findActiveByOwner(manager: EntityManager, owner: IngestionRunOwner): Promise<IngestionRun | null> {
     return manager.getRepository(IngestionRun).createQueryBuilder('run')
-      .where('run.source = :source', { source: 'youthcenter' })
+      .where('run.source = :source', { source: owner.source })
       .andWhere('run.status IN (:...statuses)', { statuses: ['ACCEPTED', 'RUNNING'] })
       .andWhere('run.ownerPid = :pid', { pid: owner.pid })
       .andWhere('run.ownerBackendStart = :backendStart', { backendStart: owner.backendStart })
@@ -241,7 +242,7 @@ export class IngestionRunRepository {
     outcome?: IngestionRun['commitOutcome']
   ): Promise<void> {
     // 실행 ID, 잠금 소유 세션과 허용된 이전 상태를 한 UPDATE의 조건으로 검사
-    query.where({ id, source: 'youthcenter', ownerPid: owner.pid, status: In(statuses) })
+    query.where({ id, source: owner.source, ownerPid: owner.pid, status: In(statuses) })
       .andWhere('owner_backend_start = :backendStart', { backendStart: owner.backendStart });
     if (outcome) query.andWhere('commit_outcome = :outcome', { outcome });
     const result = await query.execute();

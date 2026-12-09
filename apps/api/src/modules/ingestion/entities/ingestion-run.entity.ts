@@ -1,7 +1,7 @@
 import { Check, Column, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
 import type {
   IngestionCommitOutcome, IngestionRunResult, IngestionRunStage,
-  IngestionRunStatus, IngestionRunTrigger, SafeIngestionFailure,
+  IngestionRunStatus, IngestionRunTrigger, IngestionSource, SafeIngestionFailure,
 } from '@youth-kkultong/shared';
 
 /** 실행 한 건의 상태와 DB 반영 증거를 보관 */
@@ -82,7 +82,7 @@ export class IngestionRun {
   id!: string;
 
   @Column({ type: 'varchar', length: 32 })
-  source!: 'youthcenter' | 'gov24';
+  source!: IngestionSource;
 
   @Column({ type: 'varchar', length: 8 })
   trigger!: IngestionRunTrigger;
@@ -105,7 +105,7 @@ export class IngestionRun {
   commitOutcome!: IngestionCommitOutcome;
 
   @Column({ type: 'jsonb', nullable: true })
-  result!: IngestionRunResult | null;
+  result!: (IngestionRunResult & { publicViewUpdatedCount?: number }) | null;
 
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
   failures!: SafeIngestionFailure[];

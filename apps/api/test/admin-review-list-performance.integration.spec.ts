@@ -1,3 +1,4 @@
+import { normalizePolicyTitleV1 } from '../src/modules/ingestion/normalization/policy-common-v1';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
@@ -77,7 +78,7 @@ describe('검수 목록 5,000건 성능 인수 (T3-13)', () => {
           ...transform(row.base), id: row.policyId, rawJson: row.base, contentHash: hash(row.base),
         })), { reload: false });
         await manager.getRepository(SourcePolicy).save(rows.map((row) => ({
-          id: row.sourceId, source: 'youthcenter', externalId: row.target.plcyNo, title: row.target.plcyNm,
+          id: row.sourceId, source: 'youthcenter', externalId: row.target.plcyNo, title: row.target.plcyNm, normalizedTitle: normalizePolicyTitleV1(row.target.plcyNm),
           rawJson: row.target, contentHash: hash(row.target), viewCount: 10, missingCount: 0,
         })), { reload: false });
         await manager.getRepository(PolicyReview).save(rows.map((row, index) => ({

@@ -4,20 +4,19 @@ import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
-import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
 import { PolicyCollectionWriteService } from '../src/modules/policies/services/collection/policy-collection-write.service';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
 import { createCollectionWriter, clearPolicyTables } from './helpers/policy-collection';
-import type { PolicyWriteInput } from '../src/modules/policies/types/policy-write.types';
+import type { PolicyCollectionInput } from '../src/modules/policies/types/policy-write.types';
 import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
 
 /** 원본 변환과 해시 계산을 마친 테스트 정책 생성 */
-function candidate(id: string, title = '검증 정책', views = '10', fields: Record<string, unknown> = {}): PolicyWriteInput {
+function candidate(id: string, title = '검증 정책', views = '10', fields: Record<string, unknown> = {}) {
   const raw = { plcyNo: id, plcyNm: title, inqCnt: views, ...fields };
-  return { ...transformYouthCenterPolicy(raw), contentHash: createYouthCenterPolicyContentHash(raw) };
+  return transformYouthCenterCollectionPolicy(raw, new Map());
 }
 
 describe('정책 전체 트랜잭션의 실제 PostgreSQL 검증', () => {
@@ -30,7 +29,7 @@ describe('정책 전체 트랜잭션의 실제 PostgreSQL 검증', () => {
   let schemaCreated = false;
 
   /** 새 수집 저장의 확정 건수를 기존 비교 형식으로 반환 */
-  async function savePolicies(connection: QueryRunner, values: readonly PolicyWriteInput[]) {
+  async function savePolicies(connection: QueryRunner, values: readonly PolicyCollectionInput[]) {
     const { counts: { MISSING, ...counts } } = await service.saveCollection(connection, values[0]?.source ?? 'youthcenter', values, new Date());
     return counts;
   }
@@ -101,7 +100,7 @@ describe('정책 전체 트랜잭션의 실제 PostgreSQL 검증', () => {
     expect(incoming).toEqual(before);
   });
 
-  it('401건의 내용 변경과 조회수 갱신도 각각 세 번의 벌크 쿼리로 저장한다', async () => {
+  it('401건의 내용 변경과 조회수 재관측을 각각 세 번의 묶음 쿼리로 저장한다', async () => {
     const incoming = Array.from({ length: 401 }, (_, index) => candidate(`policy-${index}`));
     await savePolicies(runner, incoming);
     const changed = incoming.map((policy) => candidate(policy.externalId, '변경된 제목'));
@@ -113,12 +112,9 @@ describe('정책 전체 트랜잭션의 실제 PostgreSQL 검증', () => {
     query.mockClear();
     const refreshed = changed.map((policy) => ({ ...policy, viewCount: 100, rawJson: { ...policy.rawJson, inqCnt: '100' } }));
     await expect(savePolicies(runner, refreshed)).resolves.toEqual({ NEW: 0, CHANGED: 0, UNCHANGED: 401 });
-    expect(query.mock.calls.filter(([sql]) => sql.trimStart().startsWith('UPDATE '))
-      .map(([, parameters]) => {
-        if (!Array.isArray(parameters)) throw new Error('갱신 매개변수가 배열이 아닙니다.');
-        expect(parameters).toHaveLength(1);
-        return JSON.parse(parameters[0]).length;
-      })).toEqual([200, 200, 1]);
+    expect(query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO') && sql.includes('source_policies'))
+      .map(([, parameters]) => (Array.isArray(parameters) ? JSON.parse(parameters[2]).length : 0))).toEqual([200, 200, 1]);
+    expect(query.mock.calls.some(([sql]) => sql.trimStart().startsWith('UPDATE ') && sql.includes('view_count'))).toBe(false);
     expect(query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO') && sql.includes('policy_reviews'))).toHaveLength(0);
     expect(await dataSource.getRepository(SourcePolicy).countBy({ title: '변경된 제목', viewCount: 100 })).toBe(401);
   });
@@ -137,7 +133,7 @@ describe('정책 전체 트랜잭션의 실제 PostgreSQL 검증', () => {
     try {
       process.env.TZ = timezone;
       await savePolicies(runner, [policy]);
-      const { sourceRegisteredAt, sourceModifiedAt, ...fields } = policy;
+      const { sourceRegisteredAt, sourceModifiedAt, normalizedTitle, categories, targetText, conditionStates, unknownCategories, ...fields } = policy;
       await dataSource.transaction(async (manager) => { await repository.saveApprovedPolicy(manager, policy, null); });
       expect(await dataSource.getRepository(Policy).findOneByOrFail({ externalId: policy.externalId })).toMatchObject(fields);
       expect(await runner.query(`
@@ -215,14 +211,7 @@ describe('정책 전체 트랜잭션의 실제 PostgreSQL 검증', () => {
     const before = await table.find();
     const incoming = [candidate('views', '검증 정책', '99'), ...Array.from({ length: 200 }, (_, index) => candidate(`policy-${index}`))];
     incoming[200].viewCount = -1;
-    const refresh = repository.refreshViewCounts.bind(repository);
-    const refreshed = jest.spyOn(repository, 'refreshViewCounts').mockImplementation(async (manager, policies) => {
-      const updated = await refresh(manager, policies);
-      expect((await manager.getRepository(SourcePolicy).findOneByOrFail({ externalId: 'views' })).viewCount).toBe(99);
-      return updated;
-    });
     await expect(savePolicies(runner, incoming)).rejects.toMatchObject({ driverError: { code: '23514' } });
-    expect(refreshed).not.toHaveBeenCalled();
     expect(await table.find()).toEqual(before);
   });
 

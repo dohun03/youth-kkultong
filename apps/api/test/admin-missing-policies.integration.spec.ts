@@ -1,3 +1,4 @@
+import { normalizePolicyTitleV1 } from '../src/modules/ingestion/normalization/policy-common-v1';
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
@@ -14,7 +15,7 @@ import { SourcePolicy } from '../src/modules/policies/entities/source-policy.ent
 import { SourcePolicyRepository } from '../src/modules/policies/repositories/source-policy.repository';
 import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy, transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { testAdminValues } from './helpers/admin';
 import { clearPolicyTables, createCollectionWriter, seedMigratedPolicies } from './helpers/policy-collection';
 
@@ -72,7 +73,7 @@ describe('관리자 누락 정책 목록 API', () => {
   } = {}) {
     const value = raw(randomUUID(), options.title ?? '최신 원본 제목');
     const source = await connection.getRepository(SourcePolicy).save({
-      source: 'youthcenter', externalId: value.plcyNo, title: value.plcyNm, rawJson: value,
+      source: 'youthcenter', externalId: value.plcyNo, title: value.plcyNm, normalizedTitle: normalizePolicyTitleV1(value.plcyNm), rawJson: value,
       contentHash: createYouthCenterPolicyContentHash(value), viewCount: 10,
       firstCollectedAt: collectedAt, lastCollectedAt: options.lastCollectedAt === undefined ? collectedAt : options.lastCollectedAt,
       missingCount: options.missingCount ?? 1, lastCollectionResult: 'MISSING',
@@ -240,8 +241,7 @@ describe('관리자 누락 정책 목록 API', () => {
     const runner = connection.createQueryRunner();
     try {
       // 이관 원본은 수집되지 않아 누락되고 신규는 실제 수집 시각을 기록
-      await writer.saveCollection(runner, 'youthcenter', [{ ...transformYouthCenterPolicy(value),
-        contentHash: createYouthCenterPolicyContentHash(value) }], collectedAt);
+      await writer.saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(value, new Map())], collectedAt);
       let response = await list().expect(200);
       expect(response.body.items).toHaveLength(1);
       expect(response.body.items[0]).toMatchObject({ externalId: 'migrated', lastCollectedAt: null, missingCount: 1 });
@@ -254,8 +254,7 @@ describe('관리자 누락 정책 목록 API', () => {
       expect(response.body.items[1]).toMatchObject({ externalId: 'new', missingCount: 1,
         policyId: null, lastCollectedAt: collectedAt.toISOString() });
       expect(response.body.items[1].latestPendingReviewId).toBeTruthy();
-      await writer.saveCollection(runner, 'youthcenter', [{ ...transformYouthCenterPolicy(value),
-        contentHash: createYouthCenterPolicyContentHash(value) }], new Date('2026-11-03T19:00:00Z'));
+      await writer.saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(value, new Map())], new Date('2026-11-03T19:00:00Z'));
       expect((await list().expect(200)).body.items.map(({ externalId }: { externalId: string }) => externalId)).toEqual(['migrated']);
     } finally { await runner.release(); }
   });

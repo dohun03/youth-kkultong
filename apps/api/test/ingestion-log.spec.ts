@@ -10,9 +10,9 @@ describe('수집 전용 파일 로그', () => {
   const apiKey = 'log-api-"secret\\value';
   const environment = parseEnvironment({ DATABASE_URL: 'postgresql://tester:db%21secret@db/test', YOUTH_CENTER_API_KEY: apiKey });
   const entry: IngestionLogEntry = {
-    runId: 'run-1', event: 'RUN_FINISHED', stage: 'COMPLETE', status: 'SUCCESS',
+    runId: 'run-1', event: 'RUN_FINISHED', source: 'youthcenter', trigger: 'CLI', stage: 'COMPLETE', status: 'SUCCESS',
     counts: { NEW: 1, CHANGED: 2, UNCHANGED: 3 }, pageNum: 2, attempts: 1, saveAttempts: 1, saved: true,
-    missingCount: 4, reviewCreatedCount: 3, reviewSupersededCount: 2, publicViewUpdatedCount: 1, commitOutcome: 'COMMITTED',
+    missingCount: 4, reviewCreatedCount: 3, reviewSupersededCount: 2, commitOutcome: 'COMMITTED',
   };
   let directory: string;
 
@@ -47,7 +47,7 @@ describe('수집 전용 파일 로그', () => {
 
   it('확정 결과 불명의 NULL 건수와 저장 상태를 파일과 대체 로그에 보존한다', async () => {
     const unknown: IngestionLogEntry = { ...entry, status: 'FAILED', saved: null, counts: null,
-      missingCount: null, reviewCreatedCount: null, reviewSupersededCount: null, publicViewUpdatedCount: null,
+      missingCount: null, reviewCreatedCount: null, reviewSupersededCount: null,
       commitOutcome: 'UNKNOWN' };
     await new IngestionLogService(environment, directory).write(unknown);
     expect(JSON.parse(await readFile(join(directory, 'policies-import.jsonl'), 'utf8'))).toMatchObject(unknown);

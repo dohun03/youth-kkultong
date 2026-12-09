@@ -13,8 +13,7 @@ import { SourcePolicyRepository } from '../../src/modules/policies/repositories/
 import { PolicyReviewRepository } from '../../src/modules/policies/repositories/policy-review.repository';
 import { PolicyReviewsWriteService } from '../../src/modules/policies/services/reviews/policy-reviews-write.service';
 import { PolicyCollectionWriteService } from '../../src/modules/policies/services/collection/policy-collection-write.service';
-import { createYouthCenterPolicyContentHash } from '../../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy } from '../../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import type { YouthCenterRawPolicy } from '../../src/modules/ingestion/youth-center/youth-center-response.schema';
 
 /** 같은 설정과 저장소를 사용하는 실제 수집 저장 서비스를 테스트에 연결 */
@@ -38,15 +37,16 @@ export async function clearPolicyTables(connection: DataSource): Promise<void> {
 export async function seedMigratedPolicies(connection: DataSource, raw: readonly YouthCenterRawPolicy[]): Promise<void> {
   const schema = connection.getRepository(Policy).metadata.schema;
   if (!schema || !/(test_|mvp2_step|step27_cli_)/.test(schema)) throw new Error('테스트 전용 스키마가 필요합니다.');
-  const escaped = connection.driver.escape(schema);
   await connection.transaction(async (manager) => {
-    await new PolicyRepository().upsertPolicies(manager, raw.map((value) => ({
-      ...transformYouthCenterPolicy(value), contentHash: createYouthCenterPolicyContentHash(value),
-    })));
-    await manager.query(`INSERT INTO ${escaped}.source_policies
-      (source, external_id, title, raw_json, content_hash, view_count)
-      SELECT source, external_id, title, raw_json, content_hash, view_count FROM ${escaped}.policies
-      ON CONFLICT (source, external_id) DO NOTHING`);
+    const values = raw.map((value) => transformYouthCenterCollectionPolicy(value, new Map()));
+    await new PolicyRepository().upsertPolicies(manager, values);
+    const table = connection.driver.escape(schema);
+    await manager.query(`INSERT INTO ${table}.source_policies
+      (source, external_id, title, raw_json, content_hash, view_count, normalized_title, categories)
+      SELECT v.source, v."externalId", v.title, v."rawJson", v."contentHash", v."viewCount", v."normalizedTitle", v.categories
+      FROM jsonb_to_recordset($1::jsonb) AS v(source text, "externalId" text, title text, "rawJson" jsonb,
+        "contentHash" text, "viewCount" integer, "normalizedTitle" text, categories text[])
+      ON CONFLICT (source, external_id) DO NOTHING`, [JSON.stringify(values)]);
   });
 }
 

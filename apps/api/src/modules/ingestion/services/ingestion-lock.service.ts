@@ -1,3 +1,4 @@
+import type { IngestionSource } from '@youth-kkultong/shared';
 import { IngestionError } from '../errors/ingestion-error';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -6,6 +7,10 @@ import type { IngestionRunOwner } from '../repositories/ingestion-run.repository
 
 /** 온통청년 수집 작업이 동시에 2개 이상 돌지 못하게 막는 고유 잠금 번호 */
 export const YOUTH_CENTER_INGESTION_LOCK_KEY = '202610180001';
+const ingestionLockKeys: Record<IngestionSource, string> = {
+  youthcenter: YOUTH_CENTER_INGESTION_LOCK_KEY,
+  gov24: '202610180002',
+};
 
 /** DB 연결을 얻어올 때 기다릴 최대 시간 (5초) */
 const CONNECTION_WAIT_MS = 5000;
@@ -51,7 +56,7 @@ export class IngestionConnection {
   // 쿼리 응답을 기다릴 최대 시간(밀리초). 생성 시 지정하고 연결 정리 단계에서는 5초로 변경
   private queryWait: number;
 
-  constructor(readonly runner: QueryRunner, queryWait = RESPONSE_WAIT_MS) {
+  constructor(readonly runner: QueryRunner, queryWait = RESPONSE_WAIT_MS, readonly source: IngestionSource = 'youthcenter') {
     this.queryWait = queryWait;
     // 쿼리 전후로 연결 상태 확인. 응답을 기다리다 시간 초과가 나면 늦은 응답으로 다음 쿼리를 실행하는 것을 차단
     const query = runner.query.bind(runner);
@@ -117,7 +122,7 @@ export class IngestionConnection {
   /** 고정된 수집 키로 DB 세션 잠금을 시도해 획득 여부를 반환하고, 응답 확인 실패 시 연결을 폐기 대상으로 표시 */
   async tryLock(announceDuplicate = true): Promise<boolean> {
     try {
-      const rows = await this.runner.query('SELECT pg_try_advisory_lock($1::bigint) AS acquired', [YOUTH_CENTER_INGESTION_LOCK_KEY]);
+      const rows = await this.runner.query('SELECT pg_try_advisory_lock($1::bigint) AS acquired', [ingestionLockKeys[this.source]]);
       if (typeof rows[0]?.acquired !== 'boolean') throw new Error();
       this.acquired = rows[0].acquired;
       if (!this.acquired && announceDuplicate) {
@@ -187,7 +192,7 @@ export class IngestionConnection {
     if (this.stopped) return this.discard(errors);
     if (this.acquired) {
       try {
-        const rows = await this.runner.query('SELECT pg_advisory_unlock($1::bigint) AS released', [YOUTH_CENTER_INGESTION_LOCK_KEY]);
+        const rows = await this.runner.query('SELECT pg_advisory_unlock($1::bigint) AS released', [ingestionLockKeys[this.source]]);
         if (rows[0]?.released !== true) throw new Error();
       } catch (error) {
         errors.push(this.safeError(error, 'UNLOCK_FAILED'));
@@ -213,22 +218,22 @@ export class IngestionLockService {
   constructor(@Inject(DataSource) private readonly dataSource: DataSource) {}
 
   /** 수집, 실행 기록 정리 또는 종료 기록에 쓸 독립 연결 준비 */
-  createConnection(queryWait?: number): IngestionConnection {
-    return new IngestionConnection(this.dataSource.createQueryRunner(), queryWait);
+  createConnection(queryWait?: number, source: IngestionSource = 'youthcenter'): IngestionConnection {
+    return new IngestionConnection(this.dataSource.createQueryRunner(), queryWait, source);
   }
 
   /** 현재 이 연결(세션)이 실제로 잠금을 쥐고 있는지 DB 시스템 뷰로 확인 */
-  async getOwner(runner: QueryRunner): Promise<IngestionRunOwner> {
-    const owner = await this.findOwner(runner, true);
+  async getOwner(runner: QueryRunner, source: IngestionSource = 'youthcenter'): Promise<IngestionRunOwner> {
+    const owner = await this.findOwner(runner, true, source);
     if (!owner) throw new IngestionError('LOCK', 'ACQUIRE_FAILED');
     return owner;
   }
 
   /** 현재 DB와 고정 수집 키의 실제 보유 세션 조회. 세션 시작 시각은 원본 정밀도로 유지 */
-  async findOwner(runner: QueryRunner, currentSessionOnly = false): Promise<IngestionRunOwner | null> {
+  async findOwner(runner: QueryRunner, currentSessionOnly = false, source: IngestionSource = 'youthcenter'): Promise<IngestionRunOwner | null> {
     try {
       // pg_locks는 64비트 잠금 키를 상위 32비트(classid)와 하위 32비트(objid)로 쪼개서 저장함
-      const rows: IngestionRunOwner[] = await runner.query(`
+      const rows: Omit<IngestionRunOwner, 'source'>[] = await runner.query(`
         SELECT activity.pid, activity.backend_start::text AS "backendStart"
         FROM pg_stat_activity activity
         JOIN pg_locks lock ON lock.pid = activity.pid
@@ -237,7 +242,7 @@ export class IngestionLockService {
           AND lock.database = (SELECT oid FROM pg_database WHERE datname = current_database())
           AND lock.classid = ($1::bigint >> 32)::oid
           AND lock.objid = ($1::bigint & 4294967295)::oid AND lock.objsubid = 1
-      `, [YOUTH_CENTER_INGESTION_LOCK_KEY, currentSessionOnly]);
+      `, [ingestionLockKeys[source], currentSessionOnly]);
       if (rows.length === 0) return null;
       const owner = rows[0];
       if (rows.length !== 1 || !Number.isSafeInteger(owner?.pid) || owner.pid <= 0
@@ -245,7 +250,7 @@ export class IngestionLockService {
         throw new Error('잠금 소유 세션 확인 실패');
       }
       // JS Date 객체로 바꾸면 마이크로초 단위가 잘릴 수 있으므로 DB가 준 문자열 그대로 반환
-      return owner;
+      return { ...owner, source };
     } catch (error) {
       if (error instanceof IngestionError) throw error;
       throw new IngestionError('LOCK', 'ACQUIRE_FAILED');

@@ -222,7 +222,7 @@ describe('수집 중복 실행 잠금', () => {
   });
 
   it('잠금 소유 시각의 마이크로초를 유지하고 연결 정리를 한 번만 실행한다', async () => {
-    const owner = { pid: 123, backendStart: '2026-11-22 10:00:00.123456+09' };
+    const owner = { source: 'youthcenter' as const, pid: 123, backendStart: '2026-11-22 10:00:00.123456+09' };
     query.mockReset().mockResolvedValueOnce([{ acquired: true }]).mockResolvedValueOnce([owner])
       .mockResolvedValueOnce([{ released: true }]);
     const connection = service.createConnection();

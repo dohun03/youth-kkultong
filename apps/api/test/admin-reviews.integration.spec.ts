@@ -1,3 +1,4 @@
+import { normalizePolicyTitleV1 } from '../src/modules/ingestion/normalization/policy-common-v1';
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
@@ -15,7 +16,7 @@ import { PolicyReviewRepository } from '../src/modules/policies/repositories/pol
 import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
 import { PolicyReviewsReadService } from '../src/modules/policies/services/reviews/policy-reviews-read.service';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy, transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { testAdminValues } from './helpers/admin';
 import { clearPolicyTables, createCollectionWriter, seedMigratedPolicies } from './helpers/policy-collection';
 
@@ -77,7 +78,7 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
       [{ HIGH: 'plcySprtCn', NORMAL: 'plcyExplnCn', LOW: 'plcyKywdNm' }[options.importance]]: '등급 검증 변경',
     } : {}) };
     const source = await connection.getRepository(SourcePolicy).save({
-      source: 'youthcenter', externalId, title: target.plcyNm, rawJson: target,
+      source: 'youthcenter', externalId, title: target.plcyNm, normalizedTitle: normalizePolicyTitleV1(target.plcyNm), rawJson: target,
       contentHash: createYouthCenterPolicyContentHash(target), viewCount: 10,
       firstCollectedAt: createdAt, lastCollectedAt: createdAt, lastCollectionResult: 'NEW', missingCount: 0,
     });
@@ -294,13 +295,11 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     const first = raw('history-policy', '당시 B');
     const runner = connection.createQueryRunner();
     try {
-      await writer.saveCollection(runner, 'youthcenter', [{ ...transformYouthCenterPolicy(first),
-        contentHash: createYouthCenterPolicyContentHash(first) }], createdAt);
+      await writer.saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(first, new Map())], createdAt);
       const before = await connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
       const beforeResponse: AdminReviewDetail = (await detail(before.id).expect(200)).body;
       const second = raw('history-policy', '최신 C', '99');
-      await writer.saveCollection(runner, 'youthcenter', [{ ...transformYouthCenterPolicy(second),
-        contentHash: createYouthCenterPolicyContentHash(second) }], closedAt);
+      await writer.saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(second, new Map())], closedAt);
       const latest = await connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
       const afterResponse: AdminReviewDetail = (await detail(before.id).expect(200)).body;
       expect(afterResponse).toMatchObject({ review: { title: '당시 B', status: 'SUPERSEDED' },

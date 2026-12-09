@@ -17,16 +17,16 @@ export async function importPolicies(): Promise<number> {
       abortOnError: false,
       logger: ['warn'],
     });
-    const result = await app.get(IngestionService).importPolicies('CLI');
+    const result = await app.get(IngestionService).importPolicies('CLI', 'youthcenter');
     if (result.status === 'ALREADY_RUNNING') {
       exitCode = 2;
       message = '정책 수집이 이미 실행 중이므로 추가 실행을 건너뜁니다.';
     } else {
       exitCode = 0;
       const { counts: { NEW, CHANGED, UNCHANGED, MISSING }, reviewCreatedCount,
-        reviewSupersededCount, publicViewUpdatedCount } = result.value;
+        reviewSupersededCount } = result.value;
       message = `정책 수집 DB 반영 완료: 신규 ${NEW}건, 변경 ${CHANGED}건, 동일 ${UNCHANGED}건, 누락 ${MISSING}건. `
-        + `검수 후보 생성 ${reviewCreatedCount}건, 대체 ${reviewSupersededCount}건, 공개 조회수 갱신 ${publicViewUpdatedCount}건. `
+        + `검수 후보 생성 ${reviewCreatedCount}건, 대체 ${reviewSupersededCount}건. `
         + '본문은 관리자 승인 후 공개됩니다.';
     }
   } catch {

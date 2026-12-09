@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { CollectionResult, JsonValue } from '@youth-kkultong/shared';
+import type { IngestionRunResult } from '@youth-kkultong/shared';
 import { QueryFailedError } from 'typeorm';
 import type { EntityManager, QueryRunner } from 'typeorm';
 import { ENVIRONMENT } from '../../../../common/environment';
@@ -13,15 +13,10 @@ import { PolicyReviewRepository } from '../../repositories/policy-review.reposit
 import type { SupersededReviewInput } from '../../repositories/policy-review.repository';
 import { PolicyReviewsWriteService } from '../reviews/policy-reviews-write.service';
 import type { ReviewCandidateInput } from '../reviews/policy-reviews-write.service';
-import type { PolicyWriteInput } from '../../types/policy-write.types';
+import type { PolicyCollectionInput } from '../../types/policy-write.types';
 
-/** 한 번의 정상 전체 수집에서 DB에 확정된 판정과 검수 및 공개 조회수 갱신 건수 */
-export interface PolicyCollectionSaveResult {
-  counts: Record<CollectionResult, number>;
-  reviewCreatedCount: number;
-  reviewSupersededCount: number;
-  publicViewUpdatedCount: number;
-}
+/** 한 번의 정상 전체 수집에서 DB에 확정된 판정과 검수 건수 */
+export type PolicyCollectionSaveResult = IngestionRunResult;
 
 /** PostgreSQL이 해당 트랜잭션의 취소를 확정한 충돌만 한 번 재시도 */
 export function isRetryableCollectionConflict(error: unknown): boolean {
@@ -43,7 +38,7 @@ export class PolicyCollectionCommitError extends Error {
   }
 }
 
-/** 수집 원본과 누락 정보, 검수 후보, 공개 조회수를 한 트랜잭션으로 저장 */
+/** 수집 원본과 누락 정보, 검수 후보를 한 트랜잭션으로 저장 */
 @Injectable()
 export class PolicyCollectionWriteService {
   constructor(
@@ -58,7 +53,7 @@ export class PolicyCollectionWriteService {
   async saveCollection(
     runner: QueryRunner,
     source: string,
-    incoming: readonly PolicyWriteInput[],
+    incoming: readonly PolicyCollectionInput[],
     collectedAt: Date,
     onAttempt?: (attempts: number, previousError?: unknown) => Promise<void>,
     beforeCommit?: PolicyCollectionBeforeCommit,
@@ -81,7 +76,7 @@ export class PolicyCollectionWriteService {
         // 정책 저장에 성공한 뒤 같은 트랜잭션으로 실행 결과를 기록해 두 기록을 함께 확정
         await beforeCommit?.(runner.manager, result);
 
-        // 원본, 검수 후보, 조회수와 실행 증거를 한 번에 확정
+        // 원본, 누락, 검수 후보와 실행 증거를 한 번에 확정
         try { await runner.commitTransaction(); }
         catch (error) {
           if (isRetryableCollectionConflict(error)) throw error;
@@ -109,9 +104,9 @@ export class PolicyCollectionWriteService {
     }
   }
 
-  /** 기존 원본과 이번 수집분을 비교해 원본, 누락 상태, 검수 후보, 공개 정책 조회수를 차례로 저장 */
+  /** 기존 원본과 이번 수집분을 비교해 원본, 누락 상태, 검수 후보를 차례로 저장 */
   private async writePolicies(
-    manager: EntityManager, source: string, incoming: readonly PolicyWriteInput[], collectedAt: Date,
+    manager: EntityManager, source: string, incoming: readonly PolicyCollectionInput[], collectedAt: Date,
   ): Promise<PolicyCollectionSaveResult> {
     // 기존 원본 행에 수정 잠금을 걸고 이번 수집분과 비교해 신규, 변경, 동일, 누락 목록 생성
     const previous = await this.sourcePolicyRepository.findBySourceForUpdate(manager, source);
@@ -123,9 +118,11 @@ export class PolicyCollectionWriteService {
       source: policy.source,
       externalId: policy.externalId,
       title: policy.title,
-      rawJson: policy.rawJson as Record<string, JsonValue>,
+      rawJson: policy.rawJson,
       contentHash: policy.contentHash,
       viewCount: policy.viewCount,
+      categories: policy.categories,
+      normalizedTitle: policy.normalizedTitle,
       lastCollectionResult: resultByExternalId.get(policy.externalId)!,
     })), collectedAt);
     await this.sourcePolicyRepository.updateMissingPolicies(manager, plan.missing);
@@ -178,17 +175,10 @@ export class PolicyCollectionWriteService {
     // 새 원본으로 대체된 대기 후보를 종료 처리하고, 새로 검수가 필요한 원본의 후보 저장
     await this.reviewsWriteService.saveReviewChanges(manager, superseded, candidates, new Date());
 
-    // 수집된 정책 중 공개 행이 있는 정책의 조회수만 묶음으로 갱신
-    let publicViewUpdatedCount = 0;
-    for (let offset = 0; offset < collectedSources.length; offset += batchSize) {
-      publicViewUpdatedCount += await this.policyRepository.refreshViewCounts(manager, collectedSources.slice(offset, offset + batchSize));
-    }
-
     return {
       counts: plan.counts,
       reviewCreatedCount: candidates.length,
       reviewSupersededCount: superseded.length,
-      publicViewUpdatedCount,
     };
   }
 }

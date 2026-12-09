@@ -4,7 +4,7 @@ import type { CollectionResult, ReviewStatus, SupersededReason } from '@youth-kk
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy, transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
@@ -76,8 +76,7 @@ describe('검수 후보와 스냅샷 저장의 실제 PostgreSQL 검증', () => 
   async function candidates(count = 1): Promise<ReviewCandidateInput[]> {
     const incoming = Array.from({ length: count }, (_, i) => {
       const value = raw(`policy-${String(i).padStart(3, '0')}`);
-      return { ...transformYouthCenterPolicy(value), contentHash: createYouthCenterPolicyContentHash(value),
-        rawJson: value, lastCollectionResult: 'NEW' as const };
+      return { ...transformYouthCenterCollectionPolicy(value, new Map()), lastCollectionResult: 'NEW' as const };
     });
     await sources.upsertCollectedPolicies(runner.manager, incoming, collectedAt);
     return (await sources.findBySourceForUpdate(runner.manager, 'youthcenter'))
@@ -129,8 +128,7 @@ describe('검수 후보와 스냅샷 저장의 실제 PostgreSQL 검증', () => 
   /** 테스트 원본을 재수집한 내용으로 갱신 */
   async function observe(externalId: string, title: string, views = '10'): Promise<void> {
     const value = raw(externalId, title, views);
-    await sources.upsertCollectedPolicies(runner.manager, [{ ...transformYouthCenterPolicy(value), rawJson: value,
-      contentHash: createYouthCenterPolicyContentHash(value), lastCollectionResult: 'CHANGED' }], closedAt);
+    await sources.upsertCollectedPolicies(runner.manager, [{ ...transformYouthCenterCollectionPolicy(value, new Map()), lastCollectionResult: 'CHANGED' }], closedAt);
   }
 
   it('빈 입력은 조회와 저장 쿼리를 실행하지 않는다', async () => {
@@ -168,8 +166,7 @@ describe('검수 후보와 스냅샷 저장의 실제 PostgreSQL 검증', () => 
     await service.saveReviewChanges(runner.manager, [], [candidate], closedAt);
     const [before] = await reviews();
     const value = raw(candidate.sourcePolicy.externalId, '나중에 수집된 제목', '99');
-    await sources.upsertCollectedPolicies(runner.manager, [{ ...transformYouthCenterPolicy(value), rawJson: value,
-      contentHash: createYouthCenterPolicyContentHash(value), lastCollectionResult: 'CHANGED' }], closedAt);
+    await sources.upsertCollectedPolicies(runner.manager, [{ ...transformYouthCenterCollectionPolicy(value, new Map()), lastCollectionResult: 'CHANGED' }], closedAt);
     // 공개 기준 변경 방어 경로를 테스트 전용 스키마에서 재현
     await new PolicyRepository().upsertPolicies(runner.manager, [{
       ...transformYouthCenterPolicy(value), contentHash: createYouthCenterPolicyContentHash(value),

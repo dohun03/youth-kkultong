@@ -38,7 +38,7 @@ export function IngestionRunDetail({ run }: { run: IngestionRunView }) {
     {run.result === null ? <p className={active ? 'ingestion-pending' : 'ingestion-unverified'}>{active ? '수집이 끝나면 확정 집계를 표시합니다.' : '건수 확인 불가'}</p> : <dl className="ingestion-counts">
       {[
         ['신규', run.result.counts.NEW], ['변경', run.result.counts.CHANGED], ['동일', run.result.counts.UNCHANGED], ['누락', run.result.counts.MISSING],
-        ['검수 생성', run.result.reviewCreatedCount], ['검수 대체', run.result.reviewSupersededCount], ['공개 조회수 갱신', run.result.publicViewUpdatedCount],
+        ['검수 생성', run.result.reviewCreatedCount], ['검수 대체', run.result.reviewSupersededCount],
       ].map(([label, count]) => <div key={label} className={Number(count) >= 100000 ? 'ingestion-long-count' : undefined}><dt>{label}</dt><dd><strong>{Number(count).toLocaleString('ko-KR')}</strong><span>건</span></dd></div>)}
     </dl>}
 

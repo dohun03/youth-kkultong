@@ -34,9 +34,8 @@ export class SourcePolicy {
   @Column({ type: 'text' })
   title!: string;
 
-  // 기존 수집 쓰기는 Step 2에서 연결한 뒤 필수 제약 적용
-  @Column({ name: 'normalized_title', type: 'text', nullable: true })
-  normalizedTitle!: string | null;
+  @Column({ name: 'normalized_title', type: 'text' })
+  normalizedTitle!: string;
 
   @Column({ type: 'text', array: true, default: () => "'{}'::text[]" })
   categories!: CommonCategory[];

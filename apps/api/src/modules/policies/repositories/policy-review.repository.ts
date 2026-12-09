@@ -19,7 +19,7 @@ export type PolicyReviewSnapshotListRow = PolicyReviewListRow & Pick<PolicyRevie
 
 /** 새 대기 후보에 저장할 원본과 공개 기준본 스냅샷 */
 export type PendingReviewInsert = Pick<PolicyReview,
-  'sourcePolicyId' | 'kind' | 'contentHash' | 'rawSnapshot' | 'basePolicyId' | 'baseContentHash' | 'baseRawSnapshot'
+  'sourcePolicyId' | 'kind' | 'contentHash' | 'rawSnapshot' | 'basePolicyId' | 'baseContentHash' | 'baseRawSnapshot' | 'categories'
 >;
 
 /** 기존 대기를 대체할 (검수 ID + 대체 사유) */
@@ -262,7 +262,7 @@ export class PolicyReviewRepository {
         });
 
         return {
-          sourcePolicyId: review.sourcePolicyId, kind: review.kind, contentHash: review.contentHash,
+          sourcePolicyId: review.sourcePolicyId, kind: review.kind, contentHash: review.contentHash, categories: review.categories,
           basePolicyId: review.basePolicyId, baseContentHash: review.baseContentHash,
           rawSnapshot: () => `CAST(:raw${index} AS jsonb)`,
           baseRawSnapshot: () => `CAST(:base${index} AS jsonb)`,

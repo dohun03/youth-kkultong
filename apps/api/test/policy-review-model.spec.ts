@@ -16,7 +16,7 @@ describe('수집 원본·검수 엔티티의 명세 대조', () => {
     expect(original.tableName).toBe('source_policies');
     expect(original.columns.map((column) => [column.databaseName, column.type, column.length, column.isNullable])).toEqual([
       ['id', 'uuid', '', false], ['source', 'varchar', '32', false], ['external_id', 'varchar', '64', false],
-      ['title', 'text', '', false], ['normalized_title', 'text', '', true], ['categories', 'text', '', false],
+      ['title', 'text', '', false], ['normalized_title', 'text', '', false], ['categories', 'text', '', false],
       ['duplicate_group_id', 'uuid', '', true], ['duplicate_hidden', 'boolean', '', false], ['raw_json', 'jsonb', '', false], ['content_hash', 'char', '64', false],
       ['view_count', 'integer', '', true], ['first_collected_at', 'timestamptz', '', true],
       ['last_collected_at', 'timestamptz', '', true], ['last_collection_result', 'varchar', '16', true],

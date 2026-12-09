@@ -31,7 +31,8 @@ describe('정책 테이블과 엔티티의 실제 DB 검증', () => {
     await dataSource.initialize();
     expect(await dataSource.showMigrations()).toBe(true);
     expect((await dataSource.runMigrations()).map((migration) => migration.name))
-      .toEqual(['CreatePolicies1792162800000', 'CreateRegions1792162801000', 'CreatePolicyReviewTables1793199600000', 'CreateIngestionRuns1795114800000', 'AddCommonPolicyStorage1796770800000']);
+      .toEqual(['CreatePolicies1792162800000', 'CreateRegions1792162801000', 'CreatePolicyReviewTables1793199600000',
+        'CreateIngestionRuns1795114800000', 'AddCommonPolicyStorage1796770800000', 'RequireNormalizedPolicyTitle1796857200000']);
     repository = dataSource.getRepository(Policy);
   });
 
@@ -162,11 +163,20 @@ describe('정책 테이블과 엔티티의 실제 DB 검증', () => {
     expect(updated.updatedAt.getTime()).toBeGreaterThan(new Date('2000-01-01T00:00:00Z').getTime());
   });
 
-  it('재실행은 중복 적용하지 않고 자동 역이관은 백업 복원을 안내한다', async () => {
+  it('탐지 제목 제약만 역이관하고 공통 저장 구조의 역이관은 백업 복원을 안내한다', async () => {
     expect(await dataSource.showMigrations()).toBe(false);
     expect(await dataSource.runMigrations()).toEqual([]);
     const before = await repository.count();
+    const nullableTitle = () => dataSource.query(
+      "SELECT is_nullable FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'source_policies' AND column_name = 'normalized_title'",
+      [schema],
+    );
+    expect(await nullableTitle()).toEqual([{ is_nullable: 'NO' }]);
+    await dataSource.undoLastMigration();
+    expect(await nullableTitle()).toEqual([{ is_nullable: 'YES' }]);
     await expect(dataSource.undoLastMigration()).rejects.toThrow('백업');
+    expect((await dataSource.runMigrations()).map(({ name }) => name)).toEqual(['RequireNormalizedPolicyTitle1796857200000']);
+    expect(await nullableTitle()).toEqual([{ is_nullable: 'NO' }]);
     expect(await repository.count()).toBe(before);
     expect(await dataSource.showMigrations()).toBe(false);
   });

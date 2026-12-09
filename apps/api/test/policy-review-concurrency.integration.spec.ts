@@ -5,7 +5,7 @@ import type { BatchReviewResponse, ReviewActionRequest } from '@youth-kkultong/s
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy, transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
@@ -87,9 +87,7 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
     const active = runner ?? observer.createQueryRunner();
     try {
       const values = Array.isArray(value) ? value : [value];
-      return await createCollectionWriter(loadEnvironment()).saveCollection(active, 'youthcenter', values.map((item) => ({
-        ...transformYouthCenterPolicy(item), contentHash: createYouthCenterPolicyContentHash(item),
-      })), new Date());
+      return await createCollectionWriter(loadEnvironment()).saveCollection(active, 'youthcenter', values.map((item) => transformYouthCenterCollectionPolicy(item, new Map())), new Date());
     } finally {
       if (!runner) {
         try { if (active.isTransactionActive) await active.rollbackTransaction(); }
@@ -310,7 +308,7 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
         const approved = action === 'approve' && !conflict;
         expect(after.policies).toHaveLength(approved || kind === 'CHANGED' ? 1 : 0);
         if (after.policies.length) {
-          expect(after.policies[0]).toMatchObject({ viewCount: 99,
+          expect(after.policies[0]).toMatchObject({ viewCount: approved && collectionFirst ? 99 : 10,
             contentHash: approved ? review.contentHash : review.baseContentHash });
           if (kind === 'CHANGED') expect(after.policies[0].id).toBe(before.policies[0].id);
         }
@@ -375,7 +373,7 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
           basePolicyId: review.basePolicyId, baseContentHash: review.baseContentHash,
         })]);
         expect(after.policies).toHaveLength(kind === 'CHANGED' ? 1 : 0);
-        if (kind === 'CHANGED') expect(after.policies[0]).toMatchObject({ title: '공개 A', id: review.basePolicyId, viewCount: 99 });
+        if (kind === 'CHANGED') expect(after.policies[0]).toMatchObject({ title: '공개 A', id: review.basePolicyId, viewCount: 10 });
         await expectClosedRetries(review);
       }
     });
@@ -391,7 +389,7 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
       const after = await state();
       expect(after.sources[0]).toMatchObject({ rawJson: value, viewCount: 99 });
       expect(after.policies).toHaveLength(1);
-      expect(after.policies[0]).toMatchObject({ contentHash: review.contentHash, rawJson: review.rawSnapshot, viewCount: 99 });
+      expect(after.policies[0]).toMatchObject({ contentHash: review.contentHash, rawJson: review.rawSnapshot, viewCount: 10 });
       if (kind === 'CHANGED') expect(after.policies[0].id).toBe(review.basePolicyId);
       const closed = after.reviews.find(({ id }) => id === review.id)!;
       expect(closed).toMatchObject({ status: 'APPROVED', reviewedBy: 'reviewer-0' });
@@ -441,8 +439,7 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
       expect(await collect(raw(undefined, '99'))).toMatchObject({ counts: { UNCHANGED: 1 },
         reviewSupersededCount: 1, reviewCreatedCount: matchesPublic ? 0 : 1 });
       const after = await state();
-      expect(after.policies).toEqual(before.policies.map((policy) => policy.id === currentPublic.id
-        ? { ...policy, viewCount: 99, updatedAt: expect.any(Date) } : policy));
+      expect(after.policies).toEqual(before.policies);
       expect(after.reviews.find(({ id }) => id === review.id)).toEqual({ ...review, status: 'SUPERSEDED',
         supersededReason: matchesPublic ? 'MATCHES_PUBLIC' : 'PUBLIC_BASE_CHANGED', closedAt: expect.any(Date) });
       const pendingReviews = after.reviews.filter(({ status }) => status === 'PENDING');

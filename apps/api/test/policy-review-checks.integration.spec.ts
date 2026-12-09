@@ -20,7 +20,7 @@ const pending = {
 };
 const original = {
   id, source: 'youthcenter', external_id: 'sample', title: '검증 정책', raw_json: pending.raw_snapshot,
-  normalized_title: null, categories: [], duplicate_group_id: null, duplicate_hidden: false,
+  normalized_title: '검증정책', categories: [], duplicate_group_id: null, duplicate_hidden: false,
   content_hash: hash, view_count: null, first_collected_at: null, last_collected_at: null,
   last_collection_result: null, missing_count: 0, created_at: now, updated_at: now,
 };

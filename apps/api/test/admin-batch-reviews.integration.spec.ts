@@ -18,8 +18,7 @@ import { PolicyReview } from '../src/modules/policies/entities/policy-review.ent
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
 import { PolicyReviewRepository } from '../src/modules/policies/repositories/policy-review.repository';
-import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import { testAdminValues } from './helpers/admin';
 import { clearPolicyTables, createCollectionWriter, seedMigratedPolicies } from './helpers/policy-collection';
@@ -81,14 +80,12 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
     }
   });
 
-  /** 실제 수집 저장 서비스로 원본과 후보 및 공개 조회수를 확정 */
+  /** 실제 수집 저장 서비스로 원본과 후보를 확정 */
   async function collect(values: YouthCenterRawPolicy[]): Promise<void> {
     const runner = connection.createQueryRunner();
     try {
       await runner.connect();
-      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => ({
-        ...transformYouthCenterPolicy(value), contentHash: createYouthCenterPolicyContentHash(value),
-      })), new Date());
+      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => transformYouthCenterCollectionPolicy(value, new Map())), new Date());
     } finally {
       try { if (runner.isTransactionActive) await runner.rollbackTransaction(); }
       finally { await runner.release(); }

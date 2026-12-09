@@ -9,7 +9,7 @@ import type { PendingReviewInsert, SupersededReviewInput } from '../../repositor
 
 /** 새로 수집한 원본 + 현재 공개된 정책 */
 export interface ReviewCandidateInput {
-  sourcePolicy: Pick<SourcePolicy, 'id' | 'source' | 'externalId' | 'contentHash' | 'rawJson'>;
+  sourcePolicy: Pick<SourcePolicy, 'id' | 'source' | 'externalId' | 'contentHash' | 'rawJson' | 'categories'>;
   basePolicy: Pick<Policy, 'id' | 'source' | 'externalId' | 'contentHash' | 'rawJson'> | null;
 }
 
@@ -43,6 +43,7 @@ export class PolicyReviewsWriteService {
         sourcePolicyId: sourcePolicy.id,
         kind: basePolicy === null ? 'NEW' : 'CHANGED',
         contentHash: sourcePolicy.contentHash,
+        categories: sourcePolicy.categories,
         rawSnapshot: this.copySnapshot(sourcePolicy.rawJson, sourcePolicy.contentHash),
         basePolicyId: basePolicy?.id ?? null,
         baseContentHash: basePolicy?.contentHash ?? null,

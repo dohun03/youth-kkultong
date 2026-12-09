@@ -1,5 +1,5 @@
 import { ConflictException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
-import type { IngestionRunTrigger, IngestionRunView } from '@youth-kkultong/shared';
+import type { IngestionRunRequest, IngestionRunTrigger, IngestionRunView } from '@youth-kkultong/shared';
 import { randomUUID } from 'node:crypto';
 import type { QueryRunner } from 'typeorm';
 import type { IngestionRun } from '../entities/ingestion-run.entity';
@@ -10,15 +10,16 @@ import { IngestionRunRepository } from '../repositories/ingestion-run.repository
 import type { IngestionRunOwner } from '../repositories/ingestion-run.repository';
 import { YouthCenterClient } from '../youth-center/youth-center.client';
 import type { YouthCenterAttemptObserver } from '../youth-center/youth-center.client';
-import { validateYouthCenterCollection, YouthCenterCollectionValidationError } from '../youth-center/youth-center-page.validation';
-import { transformYouthCenterPolicy } from '../youth-center/youth-center-policy.transform';
-import { createYouthCenterPolicyContentHash } from '../youth-center/youth-center-policy.hash';
+import { transformYouthCenterCollectionPolicy } from '../youth-center/youth-center-policy.transform';
+import { RegionRepository } from '../../meta/repositories/region.repository';
 import type { YouthCenterRawPolicy } from '../youth-center/youth-center-response.schema';
 import { IngestionLockService, throwCollectedErrors } from './ingestion-lock.service';
 import type { IngestionConnection, IngestionLockResult } from './ingestion-lock.service';
 import { describeFailure, IngestionLogService, logResult } from './ingestion-log.service';
 import type { IngestionLogEntry } from './ingestion-log.service';
 import { IngestionRunsService } from './ingestion-runs.service';
+
+type AvailableIngestionSource = NonNullable<IngestionRunRequest['source']>;
 
 /** 접수 후 실행과 종료 정리까지 같은 연결과 잠금을 이어받을 내부 실행 정보 */
 interface AcceptedRun {
@@ -44,12 +45,15 @@ export class IngestionService {
     @Inject(IngestionLogService) private readonly logService: IngestionLogService,
     @Inject(IngestionRunsService) private readonly runsService: IngestionRunsService,
     @Inject(IngestionRunRepository) private readonly runRepository: IngestionRunRepository,
+    @Inject(RegionRepository) private readonly regions: RegionRepository,
   ) {}
 
   /** 웹 요청 수집: 접수 결과를 반환하고, 이후 실행과 예외 처리는 서비스에서 계속 소유 */
-  async startWebRun(requestId: string, requestedBy: string): Promise<{ run: IngestionRunView; created: boolean }> {
+  async startWebRun(
+    requestId: string, requestedBy: string, source: AvailableIngestionSource = 'youthcenter',
+  ): Promise<{ run: IngestionRunView; created: boolean }> {
     try {
-      const accepted = await this.acceptRun('WEB', { requestId, requestedBy });
+      const accepted = await this.acceptRun(source, 'WEB', { requestId, requestedBy });
       if (accepted.status === 'RECORDED') return { run: accepted.run, created: accepted.created };
       if (accepted.status === 'ALREADY_RUNNING') {
         throw new ConflictException({ code: 'INGESTION_ALREADY_RUNNING', currentRunId: accepted.currentRunId });
@@ -69,8 +73,11 @@ export class IngestionService {
   }
 
   /** 명령줄/예약 수집: 접수 이후 실제 실행의 전체 완료까지 대기 */
-  async importPolicies(trigger: Extract<IngestionRunTrigger, 'CLI' | 'CRON'> = 'CLI'): Promise<IngestionLockResult<PolicyCollectionSaveResult>> {
-    const accepted = await this.acceptRun(trigger);
+  async importPolicies(
+    trigger: Extract<IngestionRunTrigger, 'CLI' | 'CRON'> = 'CLI',
+    source: AvailableIngestionSource = 'youthcenter',
+  ): Promise<IngestionLockResult<PolicyCollectionSaveResult>> {
+    const accepted = await this.acceptRun(source, trigger);
     if (accepted.status === 'ALREADY_RUNNING') return { status: 'ALREADY_RUNNING' };
     if (accepted.status !== 'ACCEPTED') throw new IngestionError('RUN_STATE', 'RECORD_WRITE_FAILED');
 
@@ -78,22 +85,24 @@ export class IngestionService {
   }
 
   /** 중복 확인, 잠금 획득과 접수 확정 후 실행 단계에 연결 소유권 전달 */
-  private async acceptRun(trigger: IngestionRunTrigger, web?: { requestId: string; requestedBy: string }): Promise<RunAcceptance> {
+  private async acceptRun(
+    source: AvailableIngestionSource, trigger: IngestionRunTrigger, web?: { requestId: string; requestedBy: string },
+  ): Promise<RunAcceptance> {
     // 웹 요청인 경우, 중복 실행 체크
     if (web) {
-      const existing = await this.runsService.findByRequestId(web.requestId);
+      const existing = await this.runsService.findByRequestId(web.requestId, source);
       if (existing) return { status: 'RECORDED', run: existing, created: false };
     }
 
     // 잠금 유지와 실행 기록과 본 저장을 함께 다룰 전용 DB 연결 관리 객체 생성
-    const connection = this.lockService.createConnection();
+    const connection = this.lockService.createConnection(undefined, source);
     const { runner } = connection;
     const errors: unknown[] = [];
     // 단계별 결과를 추적하는 진행 상태
     const progress: IngestionLogEntry = {
-      runId: randomUUID(), event: 'RUN_STARTED', stage: 'LOCK', status: 'RUNNING', saveAttempts: 0,
+      runId: randomUUID(), source, trigger, event: 'RUN_STARTED', stage: 'LOCK', status: 'RUNNING', saveAttempts: 0,
       counts: { NEW: 0, CHANGED: 0, UNCHANGED: 0 }, missingCount: 0, reviewCreatedCount: 0,
-      reviewSupersededCount: 0, publicViewUpdatedCount: 0, commitOutcome: 'NOT_COMMITTED', saved: false,
+      reviewSupersededCount: 0, commitOutcome: 'NOT_COMMITTED', saved: false,
     };
     // 새 실행(executeAcceptedRun)에 연결을 넘겼는지 여부 경우
     let handedOff = false;
@@ -107,20 +116,20 @@ export class IngestionService {
 
       // 웹 요청 두 개가 같은 requestId로 거의 동시에 접수됐을 수 있어서 requestId로 다시 확인
       if (web) {
-        const existing = await this.runRepository.findByRequestId(runner.manager, web.requestId);
+        const existing = await this.runRepository.findByRequestId(runner.manager, web.requestId, source);
         if (existing) return { status: 'RECORDED', run: this.runsService.toView(existing)!, created: false };
       }
 
       // 이미 확보한 조회 연결에서 실제 잠금 소유자와 대응하는 실행 확인
       if (!acquired) {
-        const owner = web ? await this.lockService.findOwner(runner) : null;
+        const owner = web ? await this.lockService.findOwner(runner, false, source) : null;
         const current = owner ? await this.runRepository.findActiveByOwner(runner.manager, owner) : null;
         return { status: 'ALREADY_RUNNING', currentRunId: current?.id ?? null };
       }
 
       // 이전 실행의 미완료 건을 먼저 정리
       progress.stage = 'RUN_STATE';
-      const owner = await this.runsService.recoverWhileLocked(runner);
+      const owner = await this.runsService.recoverWhileLocked(runner, source);
 
       // 이후 이번 실행을 ACCEPTED 상태로 DB에 등록
       let run: IngestionRun;
@@ -133,7 +142,7 @@ export class IngestionService {
         if (!web) throw error;
         // 불명확한 INSERT가 늦게 이어지지 않도록 연결을 폐기한 후 별도 연결로 확인
         await connection.discard(errors);
-        const confirmed = await this.runsService.findByRequestId(web.requestId);
+        const confirmed = await this.runsService.findByRequestId(web.requestId, source);
         if (!confirmed) throw error;
 
         recoveredRun = true;
@@ -232,9 +241,9 @@ export class IngestionService {
     // 2단계: 수집한 원본 정책을 내부 저장 형태로 변환하고 변경 감지용 해시 생성
     progress.stage = 'TRANSFORMATION';
     await recordRunWrite(this.runRepository.updateStage(manager, runId, owner, 'TRANSFORMATION'));
-    const policies = raw.map((policy) => ({
-      ...transformYouthCenterPolicy(policy), contentHash: createYouthCenterPolicyContentHash(policy),
-    }));
+    const regions = new Map((await this.regions.findActive(manager))
+      .map((region) => [region.code, { ...region, isActive: true }]));
+    const policies = raw.map((policy) => transformYouthCenterCollectionPolicy(policy, regions));
 
     // 3단계: DB 저장 및 실행 결과 확정 기록
     progress.stage = 'DATABASE';
@@ -244,7 +253,7 @@ export class IngestionService {
     await recordRunWrite(this.runRepository.markCommitUnknown(manager, runId, owner));
     Object.assign(progress, logResult('UNKNOWN', null));
 
-    return this.collectionWriteService.saveCollection(runner, 'youthcenter', policies, collectedAt,
+    return this.collectionWriteService.saveCollection(runner, progress.source, policies, collectedAt,
       // 저장 재시도 횟수와 직전 실패 원인을 로그로 남기는 콜백
       async (attempts, previous) => {
         progress.saveAttempts = attempts;
@@ -268,34 +277,7 @@ export class IngestionService {
       }] : [] });
     };
 
-    // 전체 수집 과정 동안 중복 정책 ID를 걸러내기 위한 집합
-    const seenIds = new Set<string>();
-    // 1페이지를 먼저 호출해 실제 전체 건수(totCount)와 페이지 크기(pageSize)를 확보
-    const firstPage = await this.youthCenterClient.fetchPageWithRetry(1, seenIds, recordAttempt);
-    const { totCount, pageSize } = firstPage.body.result.pagging;
-    // 데이터가 0건이어도 이미 1페이지는 조회했으므로 최소 1페이지까지는 확인 대상으로 잡음
-    const totalPages = Math.max(1, Math.ceil(totCount / pageSize));
-    // 실제로 응답을 받은 페이지 번호를 기록해 누락 페이지가 없는지 나중에 검증
-    const receivedPages = new Set([firstPage.body.result.pagging.pageNum]);
-    const policies = [...firstPage.body.result.youthPolicyList];
-
-    // 2페이지부터 마지막 페이지까지 순서대로 가져오며 전체 건수 변동 여부를 감시
-    for (let pageNum = 2; pageNum <= totalPages; pageNum += 1) {
-      const page = await this.youthCenterClient.fetchPageWithRetry(pageNum, seenIds, recordAttempt);
-      const { pagging, youthPolicyList } = page.body.result;
-      // 수집 도중 전체 건수가 바뀌면 페이지 경계가 어긋날 수 있으므로 즉시 검증 오류 발생
-      if (pagging.totCount !== totCount) {
-        throw new YouthCenterCollectionValidationError('TOTAL_COUNT_CHANGED', {
-          expected: totCount, actual: pagging.totCount,
-        }, pageNum, page.attempts);
-      }
-      receivedPages.add(pagging.pageNum);
-      for (const policy of youthPolicyList) policies.push(policy);
-    }
-
-    // 전체 건수, 예상 페이지 수, 수신 페이지 집합이 모두 맞는지 최종 검증
-    validateYouthCenterCollection(policies, totCount, totalPages, receivedPages);
-    return policies;
+    return this.youthCenterClient.collectPolicies(recordAttempt);
   }
 }
 

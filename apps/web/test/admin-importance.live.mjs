@@ -22,6 +22,7 @@ const { PolicyRepository } = require('../../api/dist/modules/policies/repositori
 const { PolicyReviewRepository } = require('../../api/dist/modules/policies/repositories/policy-review.repository.js');
 const { PolicyReviewsWriteService } = require('../../api/dist/modules/policies/services/reviews/policy-reviews-write.service.js');
 const { PolicyReviewsBatchService } = require('../../api/dist/modules/policies/services/reviews/policy-reviews-batch.service.js');
+const { normalizePolicyTitleV1 } = require('../../api/dist/modules/ingestion/normalization/policy-common-v1.js');
 const { transformYouthCenterPolicy: transform } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.transform.js');
 const { createYouthCenterPolicyContentHash: hash } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.hash.js');
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
@@ -55,7 +56,7 @@ async function prepare(group, index) {
       published = await manager.getRepository(Policy).findOneByOrFail({ id });
     }
     const source = await manager.getRepository(SourcePolicy).save({ source: 'youthcenter', externalId: raw.plcyNo,
-      title: raw.plcyNm, rawJson: raw, contentHash: hash(raw), viewCount: 10,
+      title: raw.plcyNm, normalizedTitle: normalizePolicyTitleV1(raw.plcyNm), rawJson: raw, contentHash: hash(raw), viewCount: 10,
       firstCollectedAt: new Date(), lastCollectedAt: new Date(), lastCollectionResult: 'NEW', missingCount: 0 });
     await new PolicyReviewsWriteService(new PolicyReviewRepository(loadEnvironment()))
       .saveReviewChanges(manager, [], [{ sourcePolicy: source, basePolicy: published }], new Date());

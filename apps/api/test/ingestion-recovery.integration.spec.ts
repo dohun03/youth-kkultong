@@ -29,7 +29,7 @@ describe('재시작 후 수집 상태 확인과 실행 기록 정리', () => {
   let logs: IngestionLogService;
   const children: ChildProcess[] = [];
   const result = { counts: { NEW: 2, CHANGED: 1, UNCHANGED: 3, MISSING: 4 },
-    reviewCreatedCount: 3, reviewSupersededCount: 1, publicViewUpdatedCount: 2 };
+    reviewCreatedCount: 3, reviewSupersededCount: 1 };
 
   beforeAll(async () => {
     host = createDataSource(environment).setOptions({ entities: [], migrations: [] });
@@ -182,9 +182,9 @@ describe('재시작 후 수집 상태 확인과 실행 기록 정리', () => {
     let pending!: ReturnType<IngestionRunsService['recover']>;
     let id = '';
     let owner!: IngestionRunOwner;
-    const entry: IngestionLogEntry = { runId: '', event: 'RUN_FINISHED', stage: 'DATABASE', status: 'RUNNING',
+    const entry: IngestionLogEntry = { runId: '', event: 'RUN_FINISHED', source: 'youthcenter', trigger: 'CLI', stage: 'DATABASE', status: 'RUNNING',
       commitOutcome: 'UNKNOWN', saved: null, counts: null, missingCount: null, reviewCreatedCount: null,
-      reviewSupersededCount: null, publicViewUpdatedCount: null, saveAttempts: 1 };
+      reviewSupersededCount: null, saveAttempts: 1 };
     const verifyWaiting = async () => {
       let completed = false;
       pending = service.recover().then((value) => { completed = true; return value; });

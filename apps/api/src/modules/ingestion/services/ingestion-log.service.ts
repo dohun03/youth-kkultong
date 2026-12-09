@@ -1,5 +1,5 @@
 import { QueryFailedError } from 'typeorm';
-import type { IngestionCommitOutcome, IngestionRunStage, SafeIngestionFailure } from '@youth-kkultong/shared';
+import type { IngestionCommitOutcome, IngestionRunStage, IngestionRunTrigger, IngestionSource, SafeIngestionFailure } from '@youth-kkultong/shared';
 import { PolicyCollectionCommitError } from '../../policies/services/collection/policy-collection-write.service';
 import { IngestionError } from '../errors/ingestion-error';
 import { YouthCenterCollectionValidationError, YouthCenterPageValidationError } from '../youth-center/youth-center-page.validation';
@@ -24,6 +24,8 @@ export interface IngestionFailure extends SafeIngestionFailure {
 /** 한 줄에 기록할 수집 진행 상황과 결과 */
 export interface IngestionLogEntry {
   runId: string;
+  source: IngestionSource;
+  trigger: IngestionRunTrigger;
   event: 'RUN_STARTED' | 'PAGE_ATTEMPT' | 'SAVE_ATTEMPT' | 'WORK_FINISHED' | 'RUN_FINISHED';
   stage: IngestionRunStage;
   status: 'RUNNING' | 'SUCCESS' | 'FAILED' | 'ALREADY_RUNNING';
@@ -31,7 +33,6 @@ export interface IngestionLogEntry {
   missingCount: number | null;
   reviewCreatedCount: number | null;
   reviewSupersededCount: number | null;
-  publicViewUpdatedCount: number | null;
   commitOutcome: IngestionCommitOutcome;
   pageNum?: number;
   attempts?: number;
@@ -77,7 +78,7 @@ export function logResult(commitOutcome: IngestionCommitOutcome, result: PolicyC
     commitOutcome, saved: commitOutcome === 'UNKNOWN' ? null : commitOutcome === 'COMMITTED',
     counts: result ? { NEW: result.counts.NEW, CHANGED: result.counts.CHANGED, UNCHANGED: result.counts.UNCHANGED } : null,
     missingCount: result?.counts.MISSING ?? null, reviewCreatedCount: result?.reviewCreatedCount ?? null,
-    reviewSupersededCount: result?.reviewSupersededCount ?? null, publicViewUpdatedCount: result?.publicViewUpdatedCount ?? null,
+    reviewSupersededCount: result?.reviewSupersededCount ?? null,
   };
 }
 
@@ -133,11 +134,11 @@ export class IngestionLogService {
   private serialize(entry: IngestionLogEntry): string {
     // 허용한 항목만 복사해 실수로 원본 응답이나 DB 오류를 넘겨도 기록하지 않음
     const record = {
-      timestamp: new Date().toISOString(), runId: entry.runId, event: entry.event,
+      timestamp: new Date().toISOString(), runId: entry.runId, source: entry.source, trigger: entry.trigger, event: entry.event,
       stage: entry.stage, status: entry.status,
       counts: entry.counts === null ? null : { NEW: entry.counts.NEW, CHANGED: entry.counts.CHANGED, UNCHANGED: entry.counts.UNCHANGED },
       missingCount: entry.missingCount, reviewCreatedCount: entry.reviewCreatedCount,
-      reviewSupersededCount: entry.reviewSupersededCount, publicViewUpdatedCount: entry.publicViewUpdatedCount,
+      reviewSupersededCount: entry.reviewSupersededCount,
       commitOutcome: entry.commitOutcome,
       pageNum: entry.pageNum, attempts: entry.attempts, saveAttempts: entry.saveAttempts, saved: entry.saved,
       failures: entry.failures?.map((failure) => ({

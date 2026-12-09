@@ -17,6 +17,7 @@ import { IngestionConnection, IngestionLockService } from '../src/modules/ingest
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
 import { IngestionRunsService } from '../src/modules/ingestion/services/ingestion-runs.service';
+import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import { testAdminValues } from './helpers/admin';
 
 const base = '/api/v1/admin/ingestion';
@@ -44,6 +45,7 @@ describe('웹 수집 비동기 접수 HTTP API', () => {
   let requestTime = Date.now();
   let external: ReturnType<typeof gate>;
   let externalStarted: ReturnType<typeof gate>;
+  let collected: YouthCenterRawPolicy[];
   let fetchMock: jest.SpiedFunction<typeof fetch>;
   let repository: IngestionRunRepository;
   const evidence: Record<string, unknown> = {};
@@ -61,9 +63,9 @@ describe('웹 수집 비동기 접수 HTTP API', () => {
   }
 
   /** 기존 쿠키 인증과 Origin을 통과하는 접수 POST */
-  function post(requestId = randomUUID()) {
+  function post(requestId = randomUUID(), source?: 'youthcenter') {
     return request(app.getHttpServer()).post(`${base}/runs`).set('Cookie', cookie)
-      .set('Origin', testAdminValues.ADMIN_WEB_ORIGIN).send({ requestId });
+      .set('Origin', testAdminValues.ADMIN_WEB_ORIGIN).send({ requestId, source });
   }
 
   /** 기본 조회 경로로 원래 요청과 현재 상태 재확인 */
@@ -126,14 +128,15 @@ describe('웹 수집 비동기 접수 HTTP API', () => {
       .headers['set-cookie'][0].split(';')[0];
     external = gate();
     externalStarted = gate();
+    collected = [{ plcyNo: 'web-step29-policy', plcyNm: '웹 접수 검증 정책', inqCnt: '7' }];
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       if (new URL(String(input)).hostname !== 'www.youthcenter.go.kr') return originalFetch(input, init);
       externalStarted.resume();
       await external.promise;
       const pageSize = Number(new URL(String(input)).searchParams.get('pageSize'));
       return Response.json({ resultCode: 200, resultMessage: '성공', result: {
-        pagging: { totCount: 1, pageNum: 1, pageSize },
-        youthPolicyList: [{ plcyNo: 'web-step29-policy', plcyNm: '웹 접수 검증 정책', inqCnt: '7' }],
+        pagging: { totCount: collected.length, pageNum: 1, pageSize },
+        youthPolicyList: collected,
       } });
     });
   });
@@ -170,7 +173,8 @@ describe('웹 수집 비동기 접수 HTTP API', () => {
   });
 
   it.each([{}, { requestId: 'bad' }, { requestId: null }, { requestId: [randomUUID()] },
-    { requestId: randomUUID(), requestedBy: 'forged-admin' }])('잘못된 입력 %j는 400', async (body) => {
+    { requestId: randomUUID(), requestedBy: 'forged-admin' },
+    { requestId: randomUUID(), source: 'unknown' }])('잘못된 입력 %j는 400', async (body) => {
     await request(app.getHttpServer()).post(`${base}/runs`).set('Cookie', cookie)
       .set('Origin', testAdminValues.ADMIN_WEB_ORIGIN).send(body).expect(400);
     expect(await db.getRepository(IngestionRun).count()).toBe(0);
@@ -197,7 +201,9 @@ describe('웹 수집 비동기 접수 HTTP API', () => {
     expect(JSON.stringify(response.body)).not.toMatch(/ownerPid|backendStart/);
     await externalStarted.promise;
     expect((await status(requestId)).requestedRun.id).toBe(run.id);
-    expect((await post(requestId).expect(200)).body.run.id).toBe(run.id);
+    const repeated = await post(requestId, 'youthcenter').expect(200);
+    expect(repeated.body.run.id).toBe(run.id);
+    evidence.repeated = { status: repeated.status, id: repeated.body.run.id };
     evidence.during = await snapshot();
     expect(evidence.during).toMatchObject({ sources: [], reviews: [], publicCount: 0 });
     const conflict = await post().expect(409);
@@ -213,6 +219,82 @@ describe('웹 수집 비동기 접수 HTTP API', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     evidence.after = await snapshot();
     expect((evidence.after as { runs: unknown[] }).runs).toHaveLength(1);
+  });
+
+  it('다른 출처의 동일 요청 ID를 건드리지 않고 과거 실행 집계를 공통 형식으로 반환한다', async () => {
+    const requestId = randomUUID();
+    const result = { counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
+      reviewCreatedCount: 1, reviewSupersededCount: 0 };
+    const legacyResult = { ...result, publicViewUpdatedCount: 7 };
+    const [{ id: legacyId }] = await db.query(`
+      INSERT INTO ingestion_runs (source, trigger, request_id, requested_by, owner_pid, owner_backend_start,
+        status, stage, commit_outcome, result, started_at, collected_at, finished_at)
+      VALUES ('gov24', 'WEB', $1, 'test-admin', pg_backend_pid(), now(), 'SUCCESS', 'COMPLETE',
+        'COMMITTED', $2, now(), now(), now()) RETURNING id
+    `, [requestId, JSON.stringify(legacyResult)]);
+    const detail = await request(app.getHttpServer()).get(`${base}/runs/${legacyId}`)
+      .set('Cookie', cookie).expect(200);
+    expect(ingestionRunResponseSchema.parse(detail.body).run).toMatchObject({ id: legacyId, source: 'gov24' });
+    expect(detail.body.run.result).toEqual(result);
+    expect(await db.query('SELECT result FROM ingestion_runs WHERE id = $1', [legacyId])).toEqual([{ result: legacyResult }]);
+    expect(await status(requestId)).toMatchObject({ source: 'youthcenter', requestedRun: null, lastSuccessfulRun: null });
+    external.resume();
+    const response = await post(requestId).expect(202);
+    const run = await finished(requestId);
+    expect(run.id).toBe(response.body.run.id);
+    expect(run.id).not.toBe(legacyId);
+    expect(await db.query('SELECT result FROM ingestion_runs WHERE id = $1', [run.id])).toEqual([{ result }]);
+    const list = await request(app.getHttpServer()).get(`${base}/runs`).query({ source: 'youthcenter' })
+      .set('Cookie', cookie).expect(200);
+    expect(list.body.items.map(({ id }: { id: string }) => id)).toEqual([run.id]);
+    evidence.compatibility = { legacyId, stored: legacyResult, response: detail.body.run.result, currentId: run.id };
+  });
+
+  it('두 번 누락된 승인 정책이 조회수만 달라져 복귀하면 누락을 초기화하고 승인 행과 후보를 보존한다', async () => {
+    const raw = { plcyNo: 'step2-return', plcyNm: '청년 Ａ (2)', lclsfNm: '주거, 교육･직업훈련', inqCnt: '7' };
+    async function collect(values: YouthCenterRawPolicy[]) {
+      collected = values;
+      const requestId = randomUUID();
+      await post(requestId, 'youthcenter').expect(202);
+      const run = await finished(requestId);
+      expect(run).toMatchObject({ source: 'youthcenter', status: 'SUCCESS', commitOutcome: 'COMMITTED' });
+      return run;
+    }
+    async function sources() {
+      return db.query(`SELECT id, normalized_title, categories, content_hash, missing_count,
+          last_collection_result, raw_json->>'inqCnt' AS views
+        FROM source_policies WHERE external_id = $1`, [raw.plcyNo]);
+    }
+
+    external.resume();
+    const first = await collect([raw]);
+    const [review] = await db.query('SELECT id, categories, content_hash, base_content_hash FROM policy_reviews');
+    const response = await request(app.getHttpServer()).post(`/api/v1/admin/reviews/${review.id}/approve`)
+      .set('Cookie', cookie).set('Origin', testAdminValues.ADMIN_WEB_ORIGIN)
+      .send({ contentHash: review.content_hash, baseContentHash: review.base_content_hash }).expect(200);
+    const readPublic = () => db.query("SELECT to_jsonb(p) AS data FROM policies p WHERE p.id = $1", [response.body.policyId]);
+    const publicBefore = await readPublic();
+    const before = await sources();
+    expect(before[0]).toMatchObject({ normalized_title: '청년a2', categories: ['HOUSING', 'EDUCATION'],
+      content_hash: review.content_hash, missing_count: 0, views: '7' });
+    expect(review.categories).toEqual(before[0].categories);
+    const observations = [{ id: first.id, result: first.result, source: before[0] }];
+    for (const missingCount of [1, 2]) {
+      const run = await collect([]);
+      const [source] = await sources();
+      expect(run.result.counts.MISSING).toBe(1);
+      expect(source).toEqual({ ...before[0], missing_count: missingCount, last_collection_result: 'MISSING' });
+      observations.push({ id: run.id, result: run.result, source });
+    }
+    const returned = await collect([{ ...raw, inqCnt: '99' }]);
+    const [source] = await sources();
+    expect(returned.result).toEqual({ counts: { NEW: 0, CHANGED: 0, UNCHANGED: 1, MISSING: 0 },
+      reviewCreatedCount: 0, reviewSupersededCount: 0 });
+    expect(source).toEqual({ ...before[0], views: '99', last_collection_result: 'UNCHANGED' });
+    expect(await readPublic()).toEqual(publicBefore);
+    expect(await db.query('SELECT id, status FROM policy_reviews')).toEqual([{ id: review.id, status: 'APPROVED' }]);
+    observations.push({ id: returned.id, result: returned.result, source });
+    evidence.returned = { publicId: response.body.policyId, reviewId: review.id, observations };
   });
 
   it('동일 요청의 접수 COMMIT 전에는 일시적 409/NULL, 확정 후 상태에서 같은 실행 확인', async () => {

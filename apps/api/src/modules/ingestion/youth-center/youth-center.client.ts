@@ -2,8 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ENVIRONMENT } from '../../../common/environment';
 import type { Environment } from '../../../common/environment';
 import { parseYouthCenterPageResponse } from './youth-center-response.schema';
-import type { YouthCenterListResponse } from './youth-center-response.schema';
-import { validateYouthCenterPage } from './youth-center-page.validation';
+import type { YouthCenterListResponse, YouthCenterRawPolicy } from './youth-center-response.schema';
+import { validateYouthCenterCollection, validateYouthCenterPage, YouthCenterCollectionValidationError } from './youth-center-page.validation';
 
 /** HTTP 상태와 온통청년의 성공 여부를 분리한 단일 페이지 응답 */
 export interface YouthCenterPageResponse {
@@ -57,6 +57,38 @@ export class YouthCenterClient {
   private lastPageFinishedAt?: number;
 
   constructor(@Inject(ENVIRONMENT) private readonly environment: Environment) {}
+
+  /** 첫 응답의 전체 건수에 맞춰 목록을 순차 수집하고 최종 완전성을 검사 */
+  async collectPolicies(recordAttempt?: YouthCenterAttemptObserver): Promise<YouthCenterRawPolicy[]> {
+    // 전체 수집 과정 동안 중복 정책 ID를 걸러내기 위한 집합
+    const seenIds = new Set<string>();
+    // 1페이지를 먼저 호출해 실제 전체 건수(totCount)와 페이지 크기(pageSize)를 확보
+    const firstPage = await this.fetchPageWithRetry(1, seenIds, recordAttempt);
+    const { totCount, pageSize } = firstPage.body.result.pagging;
+    // 데이터가 0건이어도 이미 1페이지는 조회했으므로 최소 1페이지까지는 확인 대상으로 잡음
+    const totalPages = Math.max(1, Math.ceil(totCount / pageSize));
+    // 실제로 응답을 받은 페이지 번호를 기록해 누락 페이지가 없는지 나중에 검증
+    const receivedPages = new Set([firstPage.body.result.pagging.pageNum]);
+    const policies = [...firstPage.body.result.youthPolicyList];
+
+    // 2페이지부터 마지막 페이지까지 순서대로 가져오며 전체 건수 변동 여부를 감시
+    for (let pageNum = 2; pageNum <= totalPages; pageNum += 1) {
+      const page = await this.fetchPageWithRetry(pageNum, seenIds, recordAttempt);
+      const { pagging, youthPolicyList } = page.body.result;
+      // 수집 도중 전체 건수가 바뀌면 페이지 경계가 어긋날 수 있으므로 즉시 검증 오류 발생
+      if (pagging.totCount !== totCount) {
+        throw new YouthCenterCollectionValidationError('TOTAL_COUNT_CHANGED', {
+          expected: totCount, actual: pagging.totCount,
+        }, pageNum, page.attempts);
+      }
+      receivedPages.add(pagging.pageNum);
+      for (const policy of youthPolicyList) policies.push(policy);
+    }
+
+    // 전체 건수, 예상 페이지 수, 수신 페이지 집합이 모두 맞는지 최종 검증
+    validateYouthCenterCollection(policies, totCount, totalPages, receivedPages);
+    return policies;
+  }
 
   /** 지정한 페이지를 요청하고 일시 오류만 재시도한 뒤, 응답 구조와 전체 수집 내 정책 ID 중복 검증 */
   async fetchPageWithRetry(

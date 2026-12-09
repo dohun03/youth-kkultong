@@ -1,5 +1,5 @@
+import type { EntityManager } from 'typeorm';
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
-import { createRunServices } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
 import { createCollectionWriter, clearPolicyTables, seedMigratedPolicies } from './helpers/policy-collection';
@@ -9,20 +9,17 @@ import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
-import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
-import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
 import { YouthCenterClient } from '../src/modules/ingestion/youth-center/youth-center.client';
-import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
 import { PolicyCollectionWriteService } from '../src/modules/policies/services/collection/policy-collection-write.service';
 import type { PolicyWriteInput } from '../src/modules/policies/types/policy-write.types';
 import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
 
 /** 원본 변환과 해시 계산을 마친 테스트 정책 생성 */
-function candidate(id: string, title = '검증 정책', views = '10'): PolicyWriteInput {
+function candidate(id: string, title = '검증 정책', views = '10') {
   const raw = { plcyNo: id, plcyNm: title, inqCnt: views };
-  return { ...transformYouthCenterPolicy(raw), contentHash: createYouthCenterPolicyContentHash(raw) };
+  return transformYouthCenterCollectionPolicy(raw, new Map());
 }
 
 describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
@@ -95,8 +92,7 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     } }));
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     const lock = new IngestionLockService(dataSource);
-    const collector = new IngestionService(new YouthCenterClient(environment), lock, service, new IngestionLogService(environment), ...createRunServices(dataSource, new IngestionLogService(environment)));
-    const refresh = repository.refreshViewCounts.bind(repository);
+    const collector = new YouthCenterClient(environment);
     const read = repository.findPublicSnapshots.bind(repository);
     const pids: number[] = [];
     jest.spyOn(repository, 'findPublicSnapshots').mockImplementation(async (manager, keys) => {
@@ -105,19 +101,20 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
       return read(manager, keys);
     });
     let conflict: unknown;
-    jest.spyOn(repository, 'refreshViewCounts').mockImplementationOnce(async (manager, values) => {
-      // 테스트에서만 원본 잠금을 거치지 않는 공개 기준 변경을 재현
+    const conflictAtCommit = async (manager: EntityManager) => {
+      if (conflict) return;
       await repository.upsertPolicies(dataSource.manager, [candidate('same', '경쟁 공개 C')]);
-      try { return await refresh(manager, values); }
+      // 반복 읽기 스냅샷에서 다른 연결이 갱신한 행을 잠가 실제 40001 재현
+      try { await manager.sql`SELECT id FROM policies WHERE external_id = 'same' FOR UPDATE`; }
       catch (error) { conflict = error; throw error; }
-    });
+    };
     await expect(lock.runWithLock(async (lockedRunner) => {
       const start = lockedRunner.startTransaction.bind(lockedRunner);
       // 테스트에서만 격리 수준을 높여 공개 행의 동시 갱신으로 실제 직렬화 충돌을 재현
       const starts = jest.spyOn(lockedRunner, 'startTransaction').mockImplementation(() => start('REPEATABLE READ'));
       const raw = await collector.collectPolicies();
-      const values = raw.map((value) => ({ ...transformYouthCenterPolicy(value), contentHash: createYouthCenterPolicyContentHash(value) }));
-      const result = await service.saveCollection(lockedRunner, 'youthcenter', values, new Date());
+      const values = raw.map((value) => (transformYouthCenterCollectionPolicy(value, new Map())));
+      const result = await service.saveCollection(lockedRunner, 'youthcenter', values, new Date(), undefined, conflictAtCommit);
       expect(starts).toHaveBeenCalledTimes(2);
       return result;
     })).resolves.toMatchObject({ value: { counts: { NEW: 1, CHANGED: 0, UNCHANGED: 1 }, reviewCreatedCount: 2 } });
@@ -126,7 +123,7 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     expect(pids).toHaveLength(2);
     expect(pids[0]).toBe(pids[1]);
     const published = await dataSource.getRepository(Policy).findOneByOrFail({ externalId: 'same' });
-    expect(published).toMatchObject({ title: '경쟁 공개 C', viewCount: 20 });
+    expect(published).toMatchObject({ title: '경쟁 공개 C', viewCount: 10 });
     expect(await dataSource.getRepository(PolicyReview).countBy({ baseContentHash: published.contentHash })).toBe(1);
   });
 
@@ -169,7 +166,7 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
       // 경쟁 연결이 같은 내용을 먼저 확정하므로 재시도 결과는 CHANGED 대신 UNCHANGED
       expect(await service.saveCollection(runner, 'youthcenter', incoming, new Date()))
         .toEqual({ counts: { NEW: 0, CHANGED: 0, UNCHANGED: 2, MISSING: 0 },
-          reviewCreatedCount: 2, reviewSupersededCount: 2, publicViewUpdatedCount: 0 });
+          reviewCreatedCount: 2, reviewSupersededCount: 2 });
       await work;
       expect(competitorError).toBeUndefined();
       expect(conflict).toMatchObject({ driverError: { code: '40P01' } });
@@ -195,14 +192,13 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
       { plcyNo: 'missing', plcyNm: '검증 정책', inqCnt: '10' },
     ]);
     const incoming = candidate('same', '수집 B', '99');
-    const refresh = repository.refreshViewCounts.bind(repository);
     let conflict: unknown;
-    // 별도 연결이 공개 기준을 갱신하면 첫 시도의 반복 읽기 스냅샷과 충돌
-    jest.spyOn(repository, 'refreshViewCounts').mockImplementationOnce(async (manager, values) => {
+    const conflictAtCommit = async (manager: EntityManager) => {
+      if (conflict) return;
       await repository.upsertPolicies(dataSource.manager, [candidate('same', '공개 C')]);
-      try { return await refresh(manager, values); }
+      try { await manager.sql`SELECT id FROM policies WHERE external_id = 'same' FOR UPDATE`; }
       catch (error) { conflict = error; throw error; }
-    });
+    };
     const start = runner.startTransaction.bind(runner);
     const starts = jest.spyOn(runner, 'startTransaction').mockImplementation(() => start('REPEATABLE READ'));
     const rollbacks = jest.spyOn(runner, 'rollbackTransaction');
@@ -241,9 +237,9 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
         finally { await competitor.release(); }
       }
     });
-    expect(await service.saveCollection(runner, 'youthcenter', [incoming], collectedAt, attempts)).toEqual({
+    expect(await service.saveCollection(runner, 'youthcenter', [incoming], collectedAt, attempts, conflictAtCommit)).toEqual({
       counts: { NEW: 0, CHANGED: 0, UNCHANGED: 1, MISSING: 1 },
-      reviewCreatedCount: 0, reviewSupersededCount: 0, publicViewUpdatedCount: 1,
+      reviewCreatedCount: 0, reviewSupersededCount: 0,
     });
     expect(conflict).toMatchObject({ driverError: { code: '40001' } });
     expect(starts).toHaveBeenCalledTimes(2);
@@ -260,32 +256,27 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     expect(await dataSource.getRepository(SourcePolicy).findOneByOrFail({ externalId: 'missing' }))
       .toMatchObject({ missingCount: 2 });
     expect(await dataSource.getRepository(Policy).findOneByOrFail({ externalId: 'same' }))
-      .toMatchObject({ title: '공개 C', viewCount: 99, contentHash: candidate('same', '공개 C').contentHash });
+      .toMatchObject({ title: '공개 C', viewCount: 10, contentHash: candidate('same', '공개 C').contentHash });
   });
 
-  it.each(['40P01', '40001'])('%s가 두 시도 모두 발생하면 원본과 후보, 공개 조회수를 모두 취소하고 멈춘다', async (code) => {
+  it.each(['40P01', '40001'])('%s가 두 시도 모두 발생하면 원본과 후보를 모두 취소하고 멈춘다', async (code) => {
     await seedMigratedPolicies(dataSource, [
       { plcyNo: 'same', plcyNm: '검증 정책', inqCnt: '10' },
       { plcyNo: 'outside', plcyNm: '검증 정책', inqCnt: '10' },
     ]);
     await service.saveCollection(runner, 'youthcenter', [candidate('same', '대기 B')], new Date());
     const before = await state();
-    const refresh = repository.refreshViewCounts.bind(repository);
-    // 원본과 누락, 기존 대기 대체, 신규 후보와 공개 조회수를 쓴 뒤 DB가 충돌 오류를 반환
-    jest.spyOn(repository, 'refreshViewCounts').mockImplementation(async (manager) => {
-      await refresh(manager, [candidate('same', '수집 C', '99')]);
-      expect(await manager.getRepository(Policy).findOneByOrFail({ externalId: 'same' })).toMatchObject({ viewCount: 99 });
+    const conflictAtCommit = async (manager: EntityManager) => {
       expect(await manager.getRepository(PolicyReview).countBy({ status: 'SUPERSEDED' })).toBe(1);
       expect(await manager.getRepository(PolicyReview).countBy({ status: 'PENDING' })).toBe(2);
       expect(await state()).toEqual(before);
       await manager.query(`DO $$ BEGIN RAISE EXCEPTION '검증 충돌' USING ERRCODE = '${code}'; END; $$`);
-      return 0;
-    });
+    };
     const starts = jest.spyOn(runner, 'startTransaction');
     const rollbacks = jest.spyOn(runner, 'rollbackTransaction');
     const commits = jest.spyOn(runner, 'commitTransaction');
     const attempts = jest.fn(async () => {});
-    await expect(service.saveCollection(runner, 'youthcenter', [candidate('same', '수집 C', '99'), candidate('new')], new Date(), attempts))
+    await expect(service.saveCollection(runner, 'youthcenter', [candidate('same', '수집 C', '99'), candidate('new')], new Date(), attempts, conflictAtCommit))
       .rejects.toMatchObject({ driverError: { code } });
     expect(starts).toHaveBeenCalledTimes(2);
     expect(rollbacks).toHaveBeenCalledTimes(2);
@@ -300,13 +291,12 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     const connection: { end(): Promise<void> } = await runner.connect();
     const rollback = runner.rollbackTransaction.bind(runner);
     jest.spyOn(runner, 'rollbackTransaction').mockImplementationOnce(async () => { await rollback(); await connection.end(); });
-    const write = jest.spyOn(repository, 'refreshViewCounts').mockImplementation(async (manager) => {
+    const write = jest.fn(async (manager: EntityManager) => {
       await manager.sql`DO $$ BEGIN RAISE EXCEPTION '검증 충돌' USING ERRCODE = '40P01'; END; $$`;
-      return 0;
     });
     const starts = jest.spyOn(runner, 'startTransaction');
     const create = jest.spyOn(dataSource, 'createQueryRunner');
-    await expect(service.saveCollection(runner, 'youthcenter', [candidate('new')], new Date())).rejects.toBeInstanceOf(AggregateError);
+    await expect(service.saveCollection(runner, 'youthcenter', [candidate('new')], new Date(), undefined, write)).rejects.toBeInstanceOf(AggregateError);
     expect(starts).toHaveBeenCalledTimes(1);
     expect(create).not.toHaveBeenCalled();
     expect(write).toHaveBeenCalledTimes(1);

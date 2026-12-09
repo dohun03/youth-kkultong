@@ -14,7 +14,7 @@ function policy(externalId: string, title = '승인된 제목', views = '10', fi
   return { ...transformYouthCenterPolicy(rawJson), contentHash: createYouthCenterPolicyContentHash(rawJson) };
 }
 
-describe('승인 본문 저장과 공개 조회수 갱신 분리의 PostgreSQL 검증', () => {
+describe('승인 본문 저장의 PostgreSQL 검증', () => {
   const schema = `mvp2_step7_${randomUUID().replaceAll('-', '')}`;
   let admin: DataSource;
   let connection: DataSource;
@@ -155,82 +155,11 @@ describe('승인 본문 저장과 공개 조회수 갱신 분리의 PostgreSQL �
     expect((await published())[0]).toMatchObject({ viewCount: 99, rawJson: { inqCnt: '10' }, contentHash: input.contentHash });
   });
 
-  it.each([99, 0, null])('조회수 %s 갱신은 원문과 해시를 포함한 나머지 전체 컬럼을 보존한다', async (viewCount) => {
-    const input = policy('views', '승인 제목', '10', {
-      plcyExplnCn: '공개 설명', frstRegDt: '2026-10-29 04:00:00', unknown: { nested: [null, '원문'] },
-    });
-    await repository.saveApprovedPolicy(runner.manager, input, null);
-    await setOldTimes();
-    const [before] = await published();
-    // 미승인 본문이 입력 객체에 섞여도 조회수 갱신용 필드만 사용되는지 확인
-    const incoming = { source: input.source, externalId: input.externalId, viewCount,
-      title: '미승인 제목', rawJson: { plcyNm: '미승인 원문' }, contentHash: 'a'.repeat(64) };
-    expect(await repository.refreshViewCounts(runner.manager, [incoming])).toBe(1);
-    const [after] = await published();
-    expect(after).toEqual({ ...before, viewCount, updatedAt: expect.any(Date) });
-    expect(after.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
-    expect(after.rawJson.inqCnt).toBe('10');
-  });
-
-  it('여러 출처의 같은 외부 ID와 특수문자를 구분하고 공개본이 없는 원본은 건너뛴다', async () => {
-    const first = policy("id' OR 1=1 --");
-    const second = { ...first, source: 'gov24' };
-    await repository.saveApprovedPolicy(runner.manager, first, null);
-    await repository.saveApprovedPolicy(runner.manager, second, null);
-    const before = await published();
-    expect(await repository.refreshViewCounts(runner.manager, [
-      { source: first.source, externalId: first.externalId, viewCount: null },
-      { source: second.source, externalId: second.externalId, viewCount: 0 },
-      { source: first.source, externalId: 'unpublished', viewCount: 999 },
-    ])).toBe(2);
-    const after = await published();
-    expect(after).toHaveLength(2);
-    for (const row of after) {
-      const original = before.find(({ id }) => id === row.id)!;
-      expect(row).toEqual({ ...original, viewCount: row.source === first.source ? null : 0, updatedAt: expect.any(Date) });
-    }
-  });
-
-  it('공개본이 전혀 없는 조회수 갱신은 0건이며 새 정책을 공개하지 않는다', async () => {
-    expect(await repository.refreshViewCounts(runner.manager, [{ source: 'youthcenter', externalId: 'unpublished', viewCount: 10 }])).toBe(0);
-    expect(await published()).toEqual([]);
-  });
-
-  it('조회수 묶음 200건을 한 번의 UPDATE로 갱신하고 본문은 모두 보존한다', async () => {
-    const input = Array.from({ length: 200 }, (_, i) => policy(`policy-${String(i).padStart(3, '0')}`));
-    // 공개 정책을 묶음으로 준비하는 테스트 자료 저장
-    await repository.upsertPolicies(runner.manager, input);
-    const before = await published();
-    const query = jest.spyOn(runner, 'query');
-    const incoming = input.map(({ source, externalId }, i) => ({ source, externalId, viewCount: i % 2 === 0 ? i : null }));
-    expect(await repository.refreshViewCounts(runner.manager, incoming)).toBe(200);
-    expect(query).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0][0]).toMatch(/^\s*UPDATE/);
-    const after = await published();
-    for (let i = 0; i < after.length; i += 1) {
-      expect(after[i]).toEqual({ ...before[i], viewCount: incoming[i].viewCount, updatedAt: expect.any(Date) });
-    }
-  });
-
-  it('빈 조회수 입력은 DB 쿼리 없이 0건을 반환한다', async () => {
-    const query = jest.spyOn(runner, 'query');
-    expect(await repository.refreshViewCounts(runner.manager, [])).toBe(0);
-    expect(query).not.toHaveBeenCalled();
-  });
-
-  it('같은 출처와 외부 ID의 중복 조회수 입력은 갱신 전에 거부한다', async () => {
-    const item = { source: 'youthcenter', externalId: 'duplicate', viewCount: 10 };
-    const query = jest.spyOn(runner, 'query');
-    await expect(repository.refreshViewCounts(runner.manager, [item, { ...item, viewCount: 20 }])).rejects.toThrow('중복');
-    expect(query).not.toHaveBeenCalled();
-  });
-
-  it('조회수 갱신 뒤 본문 저장이 실패하면 전체 트랜잭션 취소로 공개 상태를 복원한다', async () => {
+  it('승인 본문 저장이 실패하면 전체 트랜잭션 취소로 공개 상태를 복원한다', async () => {
     await repository.saveApprovedPolicy(runner.manager, policy('existing'), null);
     await runner.commitTransaction();
     const before = await connection.getRepository(Policy).find();
     await runner.startTransaction('READ COMMITTED');
-    await repository.refreshViewCounts(runner.manager, [{ source: 'youthcenter', externalId: 'existing', viewCount: 99 }]);
     await repository.saveApprovedPolicy(runner.manager, policy('existing', '취소될 승인 본문'), before[0].id);
     await repository.saveApprovedPolicy(runner.manager, policy('new'), null);
     expect(await published()).toHaveLength(2);
@@ -246,8 +175,6 @@ describe('승인 본문 저장과 공개 조회수 갱신 분리의 PostgreSQL �
     const before = await connection.getRepository(Policy).find();
     await runner.startTransaction('READ COMMITTED');
     const query = jest.spyOn(runner, 'query');
-    await expect(repository.refreshViewCounts(runner.manager, [{ source: 'youthcenter', externalId: 'invalid-views', viewCount }]))
-      .rejects.toThrow('공개 조회수');
     await expect(repository.saveApprovedPolicy(runner.manager, { ...policy('invalid-views'), viewCount }, before[0].id))
       .rejects.toThrow('공개 조회수');
     expect(query).not.toHaveBeenCalled();
@@ -255,9 +182,8 @@ describe('승인 본문 저장과 공개 조회수 갱신 분리의 PostgreSQL �
     expect(await connection.getRepository(Policy).find()).toEqual(before);
   });
 
-  it('자동 확정 연결의 승인 저장과 조회수 갱신은 거부한다', async () => {
+  it('자동 확정 연결의 승인 저장은 거부한다', async () => {
     await expect(repository.saveApprovedPolicy(connection.manager, policy('invalid'), null)).rejects.toThrow('트랜잭션 관리자');
-    await expect(repository.refreshViewCounts(connection.manager, [])).rejects.toThrow('트랜잭션 관리자');
     expect(await connection.getRepository(Policy).count()).toBe(0);
   });
 });

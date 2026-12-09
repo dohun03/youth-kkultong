@@ -5,12 +5,13 @@ import { YouthCenterClient } from './youth-center/youth-center.client';
 import { IngestionService } from './services/ingestion.service';
 import { IngestionLockService } from './services/ingestion-lock.service';
 import { IngestionLogService } from './services/ingestion-log.service';
+import { MetaModule } from '../meta/meta.module';
 import { PoliciesModule } from '../policies/policies.module';
 import { IngestionRunRepository } from './repositories/ingestion-run.repository';
 
 /** 외부 API 클라이언트·전체 수집·중복 실행 잠금 서비스를 제공한다. */
 @Module({
-  imports: [DatabaseModule, PoliciesModule],
+  imports: [DatabaseModule, PoliciesModule, MetaModule],
   providers: [YouthCenterClient, IngestionService, IngestionLockService, IngestionLogService, IngestionRunRepository, IngestionRunsService],
   exports: [YouthCenterClient, IngestionService, IngestionLockService, IngestionRunRepository, IngestionRunsService],
 })

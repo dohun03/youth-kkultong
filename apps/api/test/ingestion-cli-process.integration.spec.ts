@@ -82,8 +82,7 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 후 실행 
       if (final.event === 'RUN_FINISHED') expect(stored?.commitOutcome).toBe(final.commitOutcome);
       if (final.event === 'RUN_FINISHED') expect(stored?.status).toBe(final.status);
       if (stored?.result && final.saved === true) expect(stored.result).toEqual({ counts: { ...final.counts, MISSING: final.missingCount },
-        reviewCreatedCount: final.reviewCreatedCount, reviewSupersededCount: final.reviewSupersededCount,
-        publicViewUpdatedCount: final.publicViewUpdatedCount });
+        reviewCreatedCount: final.reviewCreatedCount, reviewSupersededCount: final.reviewSupersededCount, });
     }
     return entries;
   }
@@ -97,13 +96,12 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 후 실행 
     };
   }
 
-  /** 정상 CLI 수집 뒤 원본과 후보, 누락, 공개 조회수의 확정 결과 확인 */
+  /** 정상 CLI 수집 뒤 원본과 후보, 누락의 확정 결과와 공개본 보존 확인 */
   async function expectCollected(before: Awaited<ReturnType<typeof state>>, missingCount = 1) {
     const after = await state();
     expect(after.sources).toHaveLength(3);
     expect(after.reviews).toHaveLength(2);
-    expect(after.policies).toEqual(before.policies.map((policy) => policy.externalId === 'policy-0'
-      ? { ...policy, viewCount: 20, updatedAt: expect.any(Date) } : policy));
+    expect(after.policies).toEqual(before.policies);
     expect(after.sources.find(({ externalId }) => externalId === 'outside')).toEqual({
       ...before.sources.find(({ externalId }) => externalId === 'outside'),
       missingCount, lastCollectionResult: 'MISSING', updatedAt: expect.any(Date),
@@ -217,7 +215,7 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 후 실행 
     expect(second.events).not.toContain('API_REQUEST');
     expect((await records(second)).at(-1)).toMatchObject({ status: 'ALREADY_RUNNING', saved: false,
       commitOutcome: 'NOT_COMMITTED', saveAttempts: 0, counts: { NEW: 0, CHANGED: 0, UNCHANGED: 0 },
-      missingCount: 0, reviewCreatedCount: 0, reviewSupersededCount: 0, publicViewUpdatedCount: 0 });
+      missingCount: 0, reviewCreatedCount: 0, reviewSupersededCount: 0 });
     first.child.send('RESUME');
     const completed = await first.finished;
     expect(completed).toMatchObject({ code: 0, signal: null });
@@ -225,7 +223,7 @@ describe('독립 CLI 두 개의 잠금 경쟁과 프로세스 종료 후 실행 
     expect(second.events).toContain('SCHEDULE_ABSENT');
     expect((await records(first)).at(-1)).toMatchObject({ status: 'SUCCESS', saved: true, commitOutcome: 'COMMITTED',
       counts: { NEW: 1, CHANGED: 1, UNCHANGED: 0 }, missingCount: 1,
-      reviewCreatedCount: 2, reviewSupersededCount: 0, publicViewUpdatedCount: 1 });
+      reviewCreatedCount: 2, reviewSupersededCount: 0 });
     await expectCollected(before);
     if (mode === 'API_PAUSE') {
       const runId = (await records(first))[0].runId;

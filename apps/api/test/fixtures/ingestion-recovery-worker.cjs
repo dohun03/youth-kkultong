@@ -26,7 +26,7 @@ async function main() {
       const [{ now }] = await runner.query('SELECT clock_timestamp() AS now');
       await repository.saveCommittedResult(runner.manager, run.id, owner, {
         counts: { NEW: 2, CHANGED: 1, UNCHANGED: 3, MISSING: 4 },
-        reviewCreatedCount: 3, reviewSupersededCount: 1, publicViewUpdatedCount: 2,
+        reviewCreatedCount: 3, reviewSupersededCount: 1,
       }, now);
       if (mode === 'AFTER_COMMIT') await runner.commitTransaction();
     }

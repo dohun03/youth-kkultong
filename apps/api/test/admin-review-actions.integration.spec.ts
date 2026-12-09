@@ -14,8 +14,7 @@ import { PolicyReview } from '../src/modules/policies/entities/policy-review.ent
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
 import { PolicyReviewRepository } from '../src/modules/policies/repositories/policy-review.repository';
-import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import { testAdminValues } from './helpers/admin';
 import { clearPolicyTables, createCollectionWriter, seedMigratedPolicies } from './helpers/policy-collection';
@@ -77,14 +76,12 @@ describe('관리자 검수 승인과 거절 HTTP API', () => {
     }
   });
 
-  /** 실제 수집 저장 서비스로 원본과 후보 및 공개 조회수를 확정 */
+  /** 실제 수집 저장 서비스로 원본과 후보를 확정 */
   async function collect(values: YouthCenterRawPolicy[]): Promise<void> {
     const runner = connection.createQueryRunner();
     try {
       await runner.connect();
-      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => ({
-        ...transformYouthCenterPolicy(value), contentHash: createYouthCenterPolicyContentHash(value),
-      })), new Date());
+      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => transformYouthCenterCollectionPolicy(value, new Map())), new Date());
     } finally {
       try { if (runner.isTransactionActive) await runner.rollbackTransaction(); }
       finally { await runner.release(); }
@@ -243,9 +240,7 @@ describe('관리자 검수 승인과 거절 HTTP API', () => {
           if (scenario === '공개 UUID') await connection.query(`UPDATE "${schema}".policies SET external_id = $1 WHERE id = $2`, ['old-base', review.basePolicyId]);
           if (scenario === '공개 UUID' || scenario === '신규 공개본') {
             const published = raw(externalId, '이전 공개 내용');
-            await new PolicyRepository().upsertPolicies(connection.manager, [{
-              ...transformYouthCenterPolicy(published), contentHash: createYouthCenterPolicyContentHash(published),
-            }]);
+            await new PolicyRepository().upsertPolicies(connection.manager, [transformYouthCenterCollectionPolicy(published, new Map())]);
           }
           const before = await state();
           const response = await post(review.id, action, bodyFor(action, body)).expect(409);

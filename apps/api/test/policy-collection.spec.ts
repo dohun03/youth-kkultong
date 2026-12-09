@@ -11,7 +11,7 @@ function original(externalId: string, title = '직전 원본', overrides: Partia
   return {
     id: randomUUID(), source, externalId, title, rawJson,
     contentHash: createYouthCenterPolicyContentHash(rawJson), viewCount: 10,
-    normalizedTitle: null, categories: [], duplicateGroupId: null, duplicateHidden: false,
+    normalizedTitle: title, categories: [], duplicateGroupId: null, duplicateHidden: false,
       firstCollectedAt: new Date('2026-10-29T19:00:00Z'), lastCollectedAt: new Date('2026-10-29T19:00:00Z'),
     lastCollectionResult: 'UNCHANGED', missingCount: 0,
     createdAt: new Date('2026-10-28T00:00:00Z'), updatedAt: new Date('2026-10-29T19:00:00Z'), ...overrides,

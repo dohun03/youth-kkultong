@@ -6,14 +6,15 @@ import type { Environment } from '../../../common/environment';
 import { SourcePolicy } from '../entities/source-policy.entity';
 import { Policy } from '../entities/policy.entity';
 import { PolicyReview } from '../entities/policy-review.entity';
+import type { PolicyCollectionInput } from '../types/policy-write.types';
 
 /** 누락 목록의 실제 수집 시각을 DB의 Date 또는 NULL로 전달하는 조회 결과 */
 export type MissingPolicyRow = Omit<MissingPolicyItem, 'lastCollectedAt'> & { lastCollectedAt: Date | null };
 
 /** 실제 수집된 원본과 수집 결과를 담는 저장 입력 타입 */
-export type CollectedSourcePolicyInput = Pick<SourcePolicy,
-  'source' | 'externalId' | 'title' | 'rawJson' | 'contentHash' | 'viewCount'
-> & { lastCollectionResult: Exclude<CollectionResult, 'MISSING'> };
+export type CollectedSourcePolicyInput = PolicyCollectionInput & {
+  lastCollectionResult: Exclude<CollectionResult, 'MISSING'>;
+};
 
 /** 누락 원본의 ID와 계산된 누락 횟수를 담는 저장 입력 타입 */
 export type MissingSourcePolicyInput = Pick<SourcePolicy, 'id' | 'missingCount'>;
@@ -102,18 +103,18 @@ export class SourcePolicyRepository {
       // 첫 수집 시각은 비어 있을 때만 채우고 다시 수집된 원본의 누락 횟수는 0으로 초기화
       await manager.sql`
         INSERT INTO ${() => this.tableName(manager)} AS original
-          (source, external_id, title, raw_json, content_hash, view_count,
+          (source, external_id, title, raw_json, content_hash, view_count, categories, normalized_title,
            first_collected_at, last_collected_at, last_collection_result, missing_count)
         SELECT incoming.source, incoming."externalId", incoming.title, incoming."rawJson",
-               incoming."contentHash", incoming."viewCount", ${observedAt}::timestamptz,
+               incoming."contentHash", incoming."viewCount", incoming.categories, incoming."normalizedTitle", ${observedAt}::timestamptz,
                ${observedAt}::timestamptz, incoming."lastCollectionResult", 0
         FROM jsonb_to_recordset(${JSON.stringify(batch)}::jsonb)
           AS incoming(source text, "externalId" text, title text, "rawJson" jsonb,
-                      "contentHash" text, "viewCount" integer, "lastCollectionResult" text)
+                      "contentHash" text, "viewCount" integer, categories text[], "normalizedTitle" text, "lastCollectionResult" text)
         ORDER BY incoming.source, incoming."externalId"
         ON CONFLICT (source, external_id) DO UPDATE SET
           title = EXCLUDED.title, raw_json = EXCLUDED.raw_json, content_hash = EXCLUDED.content_hash,
-          view_count = EXCLUDED.view_count,
+          view_count = EXCLUDED.view_count, categories = EXCLUDED.categories, normalized_title = EXCLUDED.normalized_title,
           first_collected_at = COALESCE(original.first_collected_at, EXCLUDED.first_collected_at),
           last_collected_at = EXCLUDED.last_collected_at,
           last_collection_result = EXCLUDED.last_collection_result,

@@ -40,16 +40,16 @@ describe('수집 실행 저장소', () => {
   beforeEach(async () => database.query('TRUNCATE TABLE ingestion_runs'));
 
   /** DB에서 잠금 연결과 같은 PID 및 시작 시각을 읽어 입력 */
-  async function owner(): Promise<{ pid: number; backendStart: string }> {
+  async function owner(): Promise<{ source: 'youthcenter'; pid: number; backendStart: string }> {
     const [row]: { pid: number; backend_start: string }[] = await database.query(`
       SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()
     `);
-    return { pid: row.pid, backendStart: row.backend_start };
+    return { source: 'youthcenter', pid: row.pid, backendStart: row.backend_start };
   }
 
   const result = {
     counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
-    reviewCreatedCount: 1, reviewSupersededCount: 0, publicViewUpdatedCount: 0,
+    reviewCreatedCount: 1, reviewSupersededCount: 0,
   };
 
   it('같은 웹 요청과 활성 출처를 중복 접수하지 않고 종료 후 같은 요청을 조회한다', async () => {

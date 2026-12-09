@@ -1,15 +1,10 @@
-import { createRunServices } from './helpers/policy-collection';
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
-import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
 import { YouthCenterClient } from '../src/modules/ingestion/youth-center/youth-center.client';
-import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
-import { createCollectionWriter } from './helpers/policy-collection';
-import { PolicyRepository } from '../src/modules/policies/repositories/policy.repository';
 
 /** 작업 중간에서 잠금 보유 여부를 확인하기 위한 수동 완료 신호를 만든다. */
 function createGate(): { promise: Promise<void>; resume: () => void } {
@@ -65,11 +60,7 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
 
   it('독립 연결의 두 번째 수집은 API 호출 전 건너뛰고 첫 작업 종료 후 다시 실행된다', async () => {
     const environment = { ...loadEnvironment(), YOUTH_CENTER_API_KEY: 'lock-integration-placeholder', YOUTH_CENTER_REQUEST_DELAY_MS: 0 };
-    const collector = new IngestionService(
-      new YouthCenterClient(environment), firstService,
-      createCollectionWriter(environment, new PolicyRepository()), new IngestionLogService(environment),
-      ...createRunServices(firstSource, new IngestionLogService(environment)),
-    );
+    const collector = new YouthCenterClient(environment);
     const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
       resultCode: 200, resultMessage: '성공', result: {
         pagging: { totCount: 1, pageNum: 1, pageSize: environment.YOUTH_CENTER_PAGE_SIZE },
@@ -176,12 +167,13 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
   });
 
   it('해제 쿼리가 실패하면 실제 세션을 종료해 잠금과 해당 풀 연결을 폐기한다', async () => {
-    let pid: number | undefined;
+    let pid!: number;
     await expect(firstService.runWithLock(async (runner) => {
       pid = (await runner.query('SELECT pg_backend_pid() AS pid'))[0].pid;
       jest.spyOn(runner, 'query').mockRejectedValueOnce(new Error('모의 해제 실패'));
       return 1;
     })).rejects.toMatchObject({ reason: 'UNLOCK_FAILED' });
+    await waitForSessionEnd(pid);
     await expect(secondService.runWithLock(async () => 2)).resolves.toEqual({ status: 'COMPLETED', value: 2 });
     await firstService.runWithLock(async (runner) => {
       expect((await runner.query('SELECT pg_backend_pid() AS pid'))[0].pid).not.toBe(pid);
@@ -210,7 +202,7 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
       const [actual] = await secondSource.query(
         'SELECT pid, backend_start::text AS "backendStart" FROM pg_stat_activity WHERE pid = $1', [owner.pid],
       );
-      expect(owner).toEqual(actual);
+      expect(owner).toEqual({ ...actual, source: 'youthcenter' });
       await runner.startTransaction();
       await runner.commitTransaction();
       expect(await firstService.getOwner(runner)).toEqual(owner);

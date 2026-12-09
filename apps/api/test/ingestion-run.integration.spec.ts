@@ -1,3 +1,5 @@
+import { Region } from '../src/modules/meta/entities/region.entity';
+import { RegionRepository } from '../src/modules/meta/repositories/region.repository';
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
 import { createRunServices } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
@@ -83,7 +85,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
-      schema, entities: [Policy, SourcePolicy, PolicyReview, IngestionRun],
+      schema, entities: [Region, Policy, SourcePolicy, PolicyReview, IngestionRun],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();
@@ -97,7 +99,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     log = new IngestionLogService(environment, directory);
     repository = new PolicyRepository();
     writer = createCollectionWriter({ ...environment, POLICY_IMPORT_BATCH_SIZE: 2 }, repository);
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, ...createRunServices(dataSource, log));
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, ...createRunServices(dataSource, log), new RegionRepository());
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => (
       Response.json(page(Number(new URL(String(input)).searchParams.get('pageNum'))))
     ));
@@ -204,7 +206,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     const blocked = join(directory, 'blocked');
     await writeFile(blocked, '폴더 대신 파일');
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, blocked), ...createRunServices(dataSource, new IngestionLogService(environment, blocked)));
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, blocked), ...createRunServices(dataSource, new IngestionLogService(environment, blocked)), new RegionRepository());
     await expect(service.importPolicies()).resolves.toMatchObject({ status: 'COMPLETED' });
     expect(await dataSource.getRepository(IngestionRun).find()).toMatchObject([{ status: 'SUCCESS', commitOutcome: 'COMMITTED', failures: [], result: { counts: { NEW: 3 } } }]);
     const lines = warn.mock.calls.map(([line]) => String(line));
@@ -235,7 +237,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     expect(attempted.at(-1)).toMatchObject({ event: 'RUN_FINISHED', status: 'SUCCESS', saved: true,
       commitOutcome: 'COMMITTED',
       counts: { NEW: 3, CHANGED: 0, UNCHANGED: 0 },
-      missingCount: 0, reviewCreatedCount: 3, reviewSupersededCount: 0, publicViewUpdatedCount: 0,
+      missingCount: 0, reviewCreatedCount: 3, reviewSupersededCount: 0,
     });
     expect(starts).toHaveBeenCalledTimes(2);
     expect(commits).toHaveBeenCalledTimes(2);
@@ -261,9 +263,9 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     jest.spyOn(dataSource, 'createQueryRunner').mockReturnValueOnce(runner);
     const starts = jest.spyOn(runner, 'startTransaction');
     if (stage === 'DURING_SAVE') {
-      const refresh = repository.refreshViewCounts.bind(repository);
-      jest.spyOn(repository, 'refreshViewCounts').mockImplementationOnce(async (manager, values) => {
-        await refresh(manager, values);
+      const write = writer['reviewsWriteService'].saveReviewChanges.bind(writer['reviewsWriteService']);
+      jest.spyOn(writer['reviewsWriteService'], 'saveReviewChanges').mockImplementationOnce(async (manager, superseded, candidates, closedAt) => {
+        await write(manager, superseded, candidates, closedAt);
         await disconnect(runner);
         // 실제 연결을 잃은 저장 쿼리의 실패가 전체 저장 취소로 이어지는지 확인
         return manager.query('SELECT 1');
@@ -285,7 +287,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
       commitOutcome: unknown ? 'UNKNOWN' : committed ? 'COMMITTED' : 'NOT_COMMITTED',
       counts: unknown ? null : { NEW: committed ? 3 : 0, CHANGED: 0, UNCHANGED: 0 },
       missingCount: unknown ? null : committed ? 1 : 0, reviewCreatedCount: unknown ? null : committed ? 3 : 0,
-      reviewSupersededCount: unknown ? null : 0, publicViewUpdatedCount: unknown ? null : 0,
+      reviewSupersededCount: unknown ? null : 0,
     });
     expect(starts).toHaveBeenCalledTimes(2);
     expect(commits).toHaveBeenCalledTimes(stage === 'DURING_SAVE' ? 1 : 2);
@@ -328,7 +330,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     });
     await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
     expect((await records()).at(-1)).toMatchObject({ status: 'FAILED', saved: committed ? true : null, commitOutcome: committed ? 'COMMITTED' : 'UNKNOWN', counts: committed ? { NEW: 3, CHANGED: 0, UNCHANGED: 0 } : null,
-      missingCount: committed ? 0 : null, reviewCreatedCount: committed ? 3 : null, reviewSupersededCount: committed ? 0 : null, publicViewUpdatedCount: committed ? 0 : null,
+      missingCount: committed ? 0 : null, reviewCreatedCount: committed ? 3 : null, reviewSupersededCount: committed ? 0 : null,
       failures: expect.arrayContaining([
         { stage: 'DATABASE', reason: 'COMMIT_OUTCOME_UNKNOWN' },
         ...(committed ? [] : [{ stage: 'DATABASE', reason: 'UNEXPECTED_ERROR' }]),
@@ -384,7 +386,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     const save = jest.spyOn(repository, 'saveCommittedResult').mockRejectedValueOnce(
       new QueryFailedError('검증 SQL', [], Object.assign(new Error('검증용 충돌'), { code })),
     );
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository);
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository, new RegionRepository());
     await expect(service.importPolicies()).resolves.toMatchObject({ status: 'COMPLETED' });
     expect(save).toHaveBeenCalledTimes(2);
     const final = (await records()).at(-1)!;
@@ -399,7 +401,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     const before = await state();
     const [runs, repository] = createRunServices(dataSource, log);
     jest.spyOn(repository, 'saveCommittedResult').mockRejectedValueOnce(new Error('검증용 증거 기록 실패'));
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository);
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository, new RegionRepository());
     await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
     expect(await state()).toEqual(before);
     const final = (await records()).at(-1)!;
@@ -419,7 +421,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     jest.spyOn(dataSource, 'createQueryRunner').mockReturnValueOnce(runner);
     await expect(service.importPolicies()).rejects.toMatchObject({ name: 'PolicyCollectionCommitError' });
     expect((await records()).at(-1)).toMatchObject({ saved: true, counts: { NEW: 3, CHANGED: 0, UNCHANGED: 0 }, commitOutcome: 'COMMITTED',
-      missingCount: 0, reviewCreatedCount: 3, reviewSupersededCount: 0, publicViewUpdatedCount: 0 });
+      missingCount: 0, reviewCreatedCount: 3, reviewSupersededCount: 0 });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(runner.isReleased).toBe(true);
     const pending = await dataSource.getRepository(PolicyReview).find({ order: { id: 'ASC' } });

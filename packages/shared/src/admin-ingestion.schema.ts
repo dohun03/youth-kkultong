@@ -27,13 +27,12 @@ export const ingestionRunResultSchema = z.strictObject({
   counts: z.strictObject({ NEW: count, CHANGED: count, UNCHANGED: count, MISSING: count }),
   reviewCreatedCount: count,
   reviewSupersededCount: count,
-  publicViewUpdatedCount: count,
 });
 
 /** 실행 상세의 상태, DB 반영 증거, NULL 집계와 안전한 실패 정보를 검사 */
 export const ingestionRunViewSchema = z.strictObject({
   id: uuid,
-  source: z.literal('youthcenter'),
+  source: z.enum(['youthcenter', 'gov24']),
   trigger: z.enum(['WEB', 'CLI', 'CRON']),
   requestId: uuid.nullable(),
   requestedBy: z.string().min(1).max(64).regex(/^\S+$/u).nullable(),
@@ -91,13 +90,19 @@ export const ingestionRunViewSchema = z.strictObject({
 }) satisfies z.ZodType<IngestionRunView>;
 
 /** 같은 requestId의 중복 접수를 방지할 웹 시작 본문 검사 */
-export const ingestionRunRequestSchema = z.strictObject({ requestId: uuid }) satisfies z.ZodType<IngestionRunRequest>;
+const availableSource = z.literal('youthcenter').optional();
+
+export const ingestionRunRequestSchema = z.strictObject({
+  source: availableSource, requestId: uuid,
+}) satisfies z.ZodType<IngestionRunRequest>;
 
 /** 실행 ID 경로 검사 */
 export const ingestionRunIdSchema = uuid;
 
 /** 원래 웹 요청 확인에 쓰는 선택적 requestId query 검사 */
-export const ingestionStatusQuerySchema = z.strictObject({ requestId: uuid.optional() }) satisfies z.ZodType<IngestionStatusQuery>;
+export const ingestionStatusQuerySchema = z.strictObject({
+  source: availableSource, requestId: uuid.optional(),
+}) satisfies z.ZodType<IngestionStatusQuery>;
 
 // HTTP query는 문자열만 허용해 배열로 전달되는 중복 키도 거부
 const positivePage = z.string().regex(/^[0-9]+$/).transform(Number)
@@ -106,6 +111,7 @@ const listLimit = positivePage.pipe(z.union([z.literal(20), z.literal(50), z.lit
 
 /** 실행 기록 목록의 페이지, 표시 개수와 안전한 offset 범위 검사 */
 export const ingestionRunListQuerySchema = z.strictObject({
+  source: availableSource,
   page: positivePage.default(1),
   limit: listLimit.default(20),
 }).superRefine((query, context) => {
@@ -130,6 +136,7 @@ export const ingestionRunListResponseSchema = z.strictObject({
 
 /** 잠금 확인 불가와 접수 전 NULL을 구분하는 현재 상태 응답 검사 */
 export const ingestionStatusResponseSchema = z.strictObject({
+  source: z.enum(['youthcenter', 'gov24']),
   checkedAt: utcTime,
   isRunning: z.boolean().nullable(),
   activityWarning: z.enum(['STATE_UNVERIFIED', 'LOCK_WITHOUT_RUN']).nullable(),

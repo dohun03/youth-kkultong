@@ -10,10 +10,10 @@ import { IngestionConnection, IngestionLockService } from '../src/modules/ingest
 /** 응답이 늦거나 없는 종료 작업의 클라이언트 시간 제한 검증 */
 describe('종료 기록 대기 상한', () => {
   const environment = parseEnvironment({ DATABASE_URL: 'postgresql://unit@localhost/test' });
-  const owner = { pid: 1, backendStart: '2026-11-22 00:00:00+00' };
-  const entry: IngestionLogEntry = { runId: 'id', event: 'RUN_FINISHED', stage: 'DATABASE', status: 'RUNNING',
+  const owner = { source: 'youthcenter' as const, pid: 1, backendStart: '2026-11-22 00:00:00+00' };
+  const entry: IngestionLogEntry = { runId: 'id', event: 'RUN_FINISHED', source: 'youthcenter', trigger: 'CLI', stage: 'DATABASE', status: 'RUNNING',
     counts: null, missingCount: null, reviewCreatedCount: null, reviewSupersededCount: null,
-    publicViewUpdatedCount: null, commitOutcome: 'UNKNOWN', saved: null, saveAttempts: 1 };
+    commitOutcome: 'UNKNOWN', saved: null, saveAttempts: 1 };
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
@@ -30,7 +30,7 @@ describe('종료 기록 대기 상한', () => {
     const release = jest.spyOn(runner, 'release').mockResolvedValue();
     const runs = new IngestionRunRepository();
     const lock = jest.spyOn(runs, 'lockForFinish').mockResolvedValue({ status: 'RUNNING', commitOutcome: 'COMMITTED', result: {
-      counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 }, reviewCreatedCount: 1, reviewSupersededCount: 0, publicViewUpdatedCount: 0,
+      counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 }, reviewCreatedCount: 1, reviewSupersededCount: 0,
     } } as never);
     const success = jest.spyOn(runs, 'markSuccess').mockResolvedValue();
     const failed = jest.spyOn(runs, 'markFailed').mockResolvedValue();

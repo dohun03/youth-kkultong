@@ -21,7 +21,8 @@ const { PolicyReviewRepository } = require('../../api/dist/modules/policies/repo
 const { PolicyReviewsWriteService } = require('../../api/dist/modules/policies/services/reviews/policy-reviews-write.service.js');
 const { PolicyCollectionWriteService } = require('../../api/dist/modules/policies/services/collection/policy-collection-write.service.js');
 const { SourcePolicyRepository } = require('../../api/dist/modules/policies/repositories/source-policy.repository.js');
-const { transformYouthCenterPolicy: transform } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.transform.js');
+const { normalizePolicyTitleV1 } = require('../../api/dist/modules/ingestion/normalization/policy-common-v1.js');
+const { transformYouthCenterPolicy: transform, transformYouthCenterCollectionPolicy } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.transform.js');
 const { createYouthCenterPolicyContentHash: hash } = require('../../api/dist/modules/ingestion/youth-center/youth-center-policy.hash.js');
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 const schema = `mvp2_step39_${randomUUID().replaceAll('-', '')}`;
@@ -61,7 +62,7 @@ async function prepare(name, kind, missingCount = 0) {
       base = await manager.getRepository(Policy).findOneByOrFail({ id });
     }
     const source = await manager.getRepository(SourcePolicy).save({ source: 'youthcenter', externalId: raw.plcyNo,
-      title: raw.plcyNm, rawJson: raw, contentHash: hash(raw), viewCount: 99,
+      title: raw.plcyNm, normalizedTitle: normalizePolicyTitleV1(raw.plcyNm), rawJson: raw, contentHash: hash(raw), viewCount: 99,
       firstCollectedAt: missingCount ? null : new Date(), lastCollectedAt: missingCount ? null : new Date(),
       lastCollectionResult: missingCount ? 'MISSING' : 'NEW', missingCount });
     await new PolicyReviewsWriteService(new PolicyReviewRepository(loadEnvironment()))
@@ -245,7 +246,7 @@ test('화면을 연 뒤 실제 재수집으로 후보가 교체되면 승인 409
     const writer = new PolicyCollectionWriteService(new SourcePolicyRepository(environment), new PolicyRepository(), reviews,
       new PolicyReviewsWriteService(reviews), environment);
     const runner = connection.createQueryRunner();
-    try { await writer.saveCollection(runner, 'youthcenter', [{ ...transform(raw), contentHash: hash(raw) }], new Date()); }
+    try { await writer.saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(raw, new Map())], new Date()); }
     finally { await runner.release(); }
     await page.getByRole('button', { name: '승인', exact: true }).click();
     const response = page.waitForResponse((r) => r.url().endsWith(`/${fixture.review.id}/approve`));
@@ -257,7 +258,7 @@ test('화면을 연 뒤 실제 재수집으로 후보가 교체되면 승인 409
     await page.getByRole('heading', { name: raw.plcyNm, exact: true }).waitFor();
     assert.equal(await connection.getRepository(PolicyReview).countBy({ sourcePolicyId: fixture.source.id, status: 'PENDING' }), 1);
     const published = await connection.getRepository(Policy).findOneByOrFail({ id: fixture.base.id });
-    assert.deepEqual({ ...published }, { ...fixture.base, viewCount: 99, updatedAt: published.updatedAt });
+    assert.deepEqual(published, fixture.base);
     await page.screenshot({ path: '/tmp/mvp2-step39-live-conflict.png', fullPage: true });
   });
 }, { timeout: 45000 });

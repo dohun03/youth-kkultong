@@ -1,7 +1,19 @@
 import { IngestionError } from '../src/modules/ingestion/errors/ingestion-error';
-import { transformYouthCenterPolicyBasicInfo } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy, transformYouthCenterPolicyBasicInfo } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import sample from './fixtures/youth-center-policy.json';
+
+it('공통 수집 자료에 지원 대상, 조건 상태와 탐지 제목을 붙이면서 원문과 기존 해시를 보존한다', () => {
+  const raw = { plcyNo: 'normalization', plcyNm: '청년 Ａ (2)', lclsfNm: '교육･직업훈련, 주거, 주거',
+    addAplyQlfcCndCn: '  종로구 거주 청년  ', sprtTrgtMinAge: '19', sprtTrgtMaxAge: '34',
+    jobCd: '0013010', schoolCd: '', zipCd: '11110', inqCnt: '12' };
+  const regions = new Map([['11110', { code: '11110', name: '종로구', parentCode: null, isActive: true }]]);
+  const policy = transformYouthCenterCollectionPolicy(raw, regions);
+  expect(policy).toMatchObject({ rawJson: raw, normalizedTitle: '청년a2', categories: ['HOUSING', 'EDUCATION'],
+    targetText: '종로구 거주 청년', conditionStates: { age: 'KNOWN', job: 'UNRESTRICTED', school: 'UNKNOWN', region: 'KNOWN' },
+    contentHash: createYouthCenterPolicyContentHash(raw) });
+});
 
 /** 외부 응답에서 기본 정보와 후속 변환용 코드만 발췌한 자료의 매핑을 검증한다. */
 describe('온통청년 정책 기본 정보 변환', () => {

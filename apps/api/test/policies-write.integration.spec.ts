@@ -1,3 +1,4 @@
+import { normalizePolicyTitleV1 } from '../src/modules/ingestion/normalization/policy-common-v1';
 import { randomUUID } from 'node:crypto';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
@@ -25,7 +26,13 @@ async function seed(runner: QueryRunner, policies: PolicyWriteInput[]): Promise<
     rawJson: policy.rawJson, viewCount: policy.viewCount, contentHash: policy.contentHash,
   })));
   const schema = runner.manager.getRepository(Policy).metadata.schema!;
-  await runner.query(`INSERT INTO "${schema}".source_policies (source, external_id, title, raw_json, content_hash, view_count) SELECT source, external_id, title, raw_json, content_hash, view_count FROM "${schema}".policies ON CONFLICT (source, external_id) DO NOTHING`);
+  for (const policy of policies) {
+    await runner.query(`INSERT INTO "${schema}".source_policies
+      (source, external_id, title, raw_json, content_hash, view_count, normalized_title)
+      VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (source, external_id) DO NOTHING`,
+    [policy.source, policy.externalId, policy.title, JSON.stringify(policy.rawJson), policy.contentHash, policy.viewCount,
+      normalizePolicyTitleV1(policy.title)]);
+  }
 }
 
 describe('정책 저장 준비의 실제 PostgreSQL 검증', () => {

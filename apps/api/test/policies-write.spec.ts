@@ -1,8 +1,7 @@
 import { QueryFailedError } from 'typeorm';
 import type { EntityManager, QueryRunner } from 'typeorm';
 import { parseEnvironment } from '../src/common/environment';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
-import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { PolicyCollectionCommitError } from '../src/modules/policies/services/collection/policy-collection-write.service';
 import { createCollectionWriter } from './helpers/policy-collection';
 import type { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
@@ -15,7 +14,7 @@ function databaseError(code: string): QueryFailedError {
 describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
   const environment = parseEnvironment({ DATABASE_URL: 'postgresql://test@db/test' });
   const rawJson = { plcyNo: 'p', plcyNm: '검증 정책', inqCnt: '10' };
-  const input = { ...transformYouthCenterPolicy(rawJson), contentHash: createYouthCenterPolicyContentHash(rawJson) };
+  const input = transformYouthCenterCollectionPolicy(rawJson, new Map());
   const observedAt = new Date('2026-10-30T04:00:00Z');
   let runner: QueryRunner;
   let manager: EntityManager;
@@ -33,14 +32,13 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
     } as unknown as QueryRunner;
     service = createCollectionWriter(environment);
     const original: SourcePolicy = { ...input, id: '00000000-0000-4000-8000-000000000001', rawJson,
-      normalizedTitle: null, categories: [], duplicateGroupId: null, duplicateHidden: false,
+      duplicateGroupId: null, duplicateHidden: false,
       firstCollectedAt: observedAt, lastCollectedAt: observedAt, lastCollectionResult: 'NEW', missingCount: 0,
       createdAt: observedAt, updatedAt: observedAt };
     jest.spyOn(service['sourcePolicyRepository'], 'findBySourceForUpdate').mockImplementation(async () => stored ? [original] : []);
     jest.spyOn(service['sourcePolicyRepository'], 'upsertCollectedPolicies').mockImplementation(async () => { stored = true; });
     jest.spyOn(service['sourcePolicyRepository'], 'updateMissingPolicies').mockResolvedValue();
     jest.spyOn(service['policyRepository'], 'findPublicSnapshots').mockResolvedValue([]);
-    jest.spyOn(service['policyRepository'], 'refreshViewCounts').mockResolvedValue(0);
     jest.spyOn(service['policyReviewRepository'], 'findPendingReviews').mockResolvedValue([]);
     jest.spyOn(service['policyReviewRepository'], 'findRejectedHashes').mockResolvedValue([]);
     jest.spyOn(service['reviewsWriteService'], 'saveReviewChanges').mockResolvedValue();
@@ -54,19 +52,19 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
 
   it('같은 관리자로 저장한 뒤 한 번만 확정하고 연결을 유지한다', async () => {
     expect(await save()).toEqual({ counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
-      reviewCreatedCount: 1, reviewSupersededCount: 0, publicViewUpdatedCount: 0 });
+      reviewCreatedCount: 1, reviewSupersededCount: 0 });
     expect(runner.startTransaction).toHaveBeenCalledWith('READ COMMITTED');
     expect(runner.commitTransaction).toHaveBeenCalledTimes(1);
     expect(runner.release).not.toHaveBeenCalled();
     expect(service['sourcePolicyRepository'].upsertCollectedPolicies).toHaveBeenCalledWith(manager,
       [expect.objectContaining({ rawJson, lastCollectionResult: 'NEW' })], observedAt);
   });
-  it.each(['조회', '원본', '검수', '조회수'])('%s 실패는 전체 취소하고 원래 오류를 전달한다', async (stage) => {
+  it.each(['조회', '원본', '검수', '공개 기준 조회'])('%s 실패는 전체 취소하고 원래 오류를 전달한다', async (stage) => {
     const error = new Error(stage);
     if (stage === '조회') jest.mocked(service['sourcePolicyRepository'].findBySourceForUpdate).mockRejectedValueOnce(error);
     if (stage === '원본') jest.mocked(service['sourcePolicyRepository'].upsertCollectedPolicies).mockRejectedValueOnce(error);
     if (stage === '검수') jest.mocked(service['reviewsWriteService'].saveReviewChanges).mockRejectedValueOnce(error);
-    if (stage === '조회수') jest.mocked(service['policyRepository'].refreshViewCounts).mockRejectedValueOnce(error);
+    if (stage === '공개 기준 조회') jest.mocked(service['policyRepository'].findPublicSnapshots).mockRejectedValueOnce(error);
     await expect(save()).rejects.toBe(error);
     expect(runner.rollbackTransaction).toHaveBeenCalledTimes(1);
     expect(runner.commitTransaction).not.toHaveBeenCalled();
@@ -85,7 +83,7 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
   });
   it.each(['40P01', '40001'])('%s는 한 번만 재시도하고 판정을 다시 계산한다', async (code) => {
     const error = databaseError(code);
-    jest.mocked(service['policyRepository'].refreshViewCounts).mockRejectedValueOnce(error);
+    jest.mocked(service['reviewsWriteService'].saveReviewChanges).mockRejectedValueOnce(error);
     const observer = jest.fn(async () => {});
     expect(await save(observer)).toMatchObject({ counts: { NEW: 1 }, reviewCreatedCount: 1 });
     expect(runner.startTransaction).toHaveBeenCalledTimes(2);
@@ -93,17 +91,17 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
     expect(observer).toHaveBeenNthCalledWith(2, 2, error);
   });
   it.each(['40P01', '40001'])('%s가 두 번 발생하면 두 번 모두 취소하고 멈춘다', async (code) => {
-    const error = databaseError(code); jest.mocked(service['policyRepository'].refreshViewCounts).mockRejectedValue(error);
+    const error = databaseError(code); jest.mocked(service['reviewsWriteService'].saveReviewChanges).mockRejectedValue(error);
     await expect(save()).rejects.toBe(error);
     expect(runner.startTransaction).toHaveBeenCalledTimes(2); expect(runner.rollbackTransaction).toHaveBeenCalledTimes(2);
   });
   it.each(['23505', '22001', '08006', '57014', '40000', 'ECONNRESET'])('%s는 재시도하지 않는다', async (code) => {
-    const error = databaseError(code); jest.mocked(service['policyRepository'].refreshViewCounts).mockRejectedValueOnce(error);
+    const error = databaseError(code); jest.mocked(service['reviewsWriteService'].saveReviewChanges).mockRejectedValueOnce(error);
     await expect(save()).rejects.toBe(error); expect(runner.startTransaction).toHaveBeenCalledTimes(1);
   });
   it('일반 오류의 충돌 코드는 재시도 대상으로 취급하지 않는다', async () => {
     const error = Object.assign(new Error('일반 오류'), { code: '40001' });
-    jest.mocked(service['policyRepository'].refreshViewCounts).mockRejectedValueOnce(error);
+    jest.mocked(service['reviewsWriteService'].saveReviewChanges).mockRejectedValueOnce(error);
     await expect(save()).rejects.toBe(error); expect(runner.startTransaction).toHaveBeenCalledTimes(1);
   });
   it.each(['조회', 'COMMIT'])('%s의 직렬화 충돌도 전체 재시도한다', async (stage) => {
@@ -119,12 +117,12 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
   });
   it('취소 실패는 원래 오류와 함께 보존한다', async () => {
     const error = databaseError('40P01'); const rollbackError = new Error('취소 실패');
-    jest.mocked(service['policyRepository'].refreshViewCounts).mockRejectedValueOnce(error);
+    jest.mocked(service['reviewsWriteService'].saveReviewChanges).mockRejectedValueOnce(error);
     jest.mocked(runner.rollbackTransaction).mockRejectedValueOnce(rollbackError);
     await expect(save()).rejects.toMatchObject({ errors: [error, rollbackError] }); expect(runner.startTransaction).toHaveBeenCalledTimes(1);
   });
   it.each(['활성 상태', '반환됨'])('충돌 취소 뒤 %s 연결은 재시도하지 않는다', async (state) => {
-    const error = databaseError('40P01'); jest.mocked(service['policyRepository'].refreshViewCounts).mockRejectedValueOnce(error);
+    const error = databaseError('40P01'); jest.mocked(service['reviewsWriteService'].saveReviewChanges).mockRejectedValueOnce(error);
     jest.mocked(runner.rollbackTransaction).mockImplementationOnce(async () => {
       flags.active = state === '활성 상태'; flags.released = state === '반환됨';
     });
@@ -132,7 +130,7 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
   });
   it('같은 연결 확인 실패는 두 오류를 보존하고 재시도를 중단한다', async () => {
     const error = databaseError('40001'); const connectionError = new Error('연결 끊김');
-    jest.mocked(service['policyRepository'].refreshViewCounts).mockRejectedValueOnce(error);
+    jest.mocked(service['reviewsWriteService'].saveReviewChanges).mockRejectedValueOnce(error);
     jest.mocked(manager.sql).mockRejectedValueOnce(connectionError);
     await expect(save()).rejects.toMatchObject({ errors: [error, connectionError] }); expect(runner.startTransaction).toHaveBeenCalledTimes(1);
   });

@@ -10,8 +10,7 @@ import { PolicyReviewRepository } from '../src/modules/policies/repositories/pol
 import { PolicyReviewApprovalService } from '../src/modules/policies/services/reviews/policy-review-approval.service';
 import { PolicyReviewRejectionService } from '../src/modules/policies/services/reviews/policy-review-rejection.service';
 import { clearPolicyTables, createCollectionWriter, seedMigratedPolicies } from './helpers/policy-collection';
-import { transformYouthCenterPolicy as transform } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
-import { createYouthCenterPolicyContentHash as hash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 
 describe.each(['approve', 'reject'] as const)('일괄 호출용 %s 실행 경계', (action) => {
   const schema = `mvp3_step10_test_${randomUUID().replaceAll('-', '')}`;
@@ -42,7 +41,7 @@ describe.each(['approve', 'reject'] as const)('일괄 호출용 %s 실행 경계
     const target = { ...base, plcyNm: '검수 후보' };
     await seedMigratedPolicies(connection, [base]);
     const runner = connection.createQueryRunner();
-    try { await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', [{ ...transform(target), contentHash: hash(target) }], new Date()); }
+    try { await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(target, new Map())], new Date()); }
     finally { await runner.release(); }
     return connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
   }

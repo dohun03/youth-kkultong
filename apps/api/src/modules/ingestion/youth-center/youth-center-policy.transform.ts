@@ -1,4 +1,8 @@
+import type { JsonValue } from '@youth-kkultong/shared';
 import { IngestionError } from '../errors/ingestion-error';
+import { commonTextV1, normalizeCategoriesV1, normalizePolicyTitleV1, normalizeYouthConditionStatesV1 } from '../normalization/policy-common-v1';
+import type { CommonRegion } from '../normalization/policy-common-v1';
+import { createYouthCenterPolicyContentHash } from './youth-center-policy.hash';
 import type { YouthCenterRawPolicy } from './youth-center-response.schema';
 
 /** 자격 조건·기간·해시를 붙이기 전의 정책 기본 정보 */
@@ -161,5 +165,26 @@ export function transformYouthCenterPolicy(raw: YouthCenterRawPolicy): YouthCent
     applicationPeriodRaw,
     applicationStartDate,
     applicationEndDate,
+  };
+}
+
+/** 원문을 보존하며 공통 수집 자료에 분야, 지원 대상, 조건 상태, 탐지 제목과 해시를 연결 */
+export function transformYouthCenterCollectionPolicy(raw: YouthCenterRawPolicy, regions: ReadonlyMap<string, CommonRegion>) {
+  const policy = transformYouthCenterPolicy(raw);
+  const contentHash = createYouthCenterPolicyContentHash(raw);
+  const targetText = commonTextV1(policy.extraQualification);
+  const conditionStates = normalizeYouthConditionStatesV1({
+    ...policy,
+    texts: [policy.description, policy.benefitText, targetText, policy.participationRestriction]
+      .filter((value): value is string => value !== null),
+  }, regions);
+  return {
+    ...policy,
+    rawJson: raw as Record<string, JsonValue>,
+    ...normalizeCategoriesV1(policy.source, policy.category),
+    targetText,
+    conditionStates,
+    normalizedTitle: normalizePolicyTitleV1(policy.title),
+    contentHash,
   };
 }

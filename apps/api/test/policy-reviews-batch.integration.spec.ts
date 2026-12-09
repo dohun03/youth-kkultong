@@ -11,8 +11,7 @@ import { PolicyReviewRepository } from '../src/modules/policies/repositories/pol
 import { PolicyReviewApprovalService } from '../src/modules/policies/services/reviews/policy-review-approval.service';
 import { PolicyReviewRejectionService } from '../src/modules/policies/services/reviews/policy-review-rejection.service';
 import { clearPolicyTables, createCollectionWriter, seedMigratedPolicies } from './helpers/policy-collection';
-import { transformYouthCenterPolicy as transform } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
-import { createYouthCenterPolicyContentHash as hash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 
 describe.each(['approve', 'reject'] as const)('후보별 일괄 %s 실제 저장', (action) => {
   const schema = `mvp3_step11_test_${randomUUID().replaceAll('-', '')}`;
@@ -45,7 +44,7 @@ describe.each(['approve', 'reject'] as const)('후보별 일괄 %s 실제 저장
     const target = base.map((item) => ({ ...item, plcyNm: `검수 후보 ${item.plcyNo}` }));
     await seedMigratedPolicies(connection, base);
     const runner = connection.createQueryRunner();
-    try { await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', target.map((item) => ({ ...transform(item), contentHash: hash(item) })), new Date()); }
+    try { await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', target.map((item) => (transformYouthCenterCollectionPolicy(item, new Map()))), new Date()); }
     finally { await runner.release(); }
     const pending = await connection.getRepository(PolicyReview).find({ where: { status: 'PENDING' }, order: { id: 'ASC' } });
     return { pending, target };
@@ -72,7 +71,7 @@ describe.each(['approve', 'reject'] as const)('후보별 일괄 %s 실제 저장
       expect(published.viewCount).toBe(10);
     }
     const runner = connection.createQueryRunner();
-    try { await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', target.map((item) => ({ ...transform(item), contentHash: hash(item) })), new Date()); }
+    try { await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', target.map((item) => (transformYouthCenterCollectionPolicy(item, new Map()))), new Date()); }
     finally { await runner.release(); }
     expect(await connection.getRepository(PolicyReview).countBy({ status: 'PENDING' })).toBe(0);
     expect(await connection.getRepository(PolicyReview).count()).toBe(5);

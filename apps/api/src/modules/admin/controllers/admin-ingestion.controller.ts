@@ -24,7 +24,7 @@ export class AdminIngestionController {
     @Req() request: AdminRequest,
     @Res({ passthrough: true }) response: ServerResponse,
   ): Promise<IngestionRunResponse> {
-    const { run, created } = await this.ingestion.startWebRun(body.requestId, request.admin!.username);
+    const { run, created } = await this.ingestion.startWebRun(body.requestId, request.admin!.username, body.source);
     response.statusCode = created ? 202 : 200;
     return { run };
   }
@@ -35,7 +35,7 @@ export class AdminIngestionController {
     return this.runs.findStatus(query);
   }
 
-  /** 전체 실행 상태와 실행 경로를 포함한 기록 목록 조회 */
+  /** 선택한 출처의 실행 상태와 실행 경로를 포함한 기록 목록 조회 */
   @Get('runs')
   list(@Query(new ZodValidationPipe(ingestionRunListQuerySchema)) query: IngestionRunListQuery): Promise<IngestionRunListResponse> {
     return this.runs.findList(query);

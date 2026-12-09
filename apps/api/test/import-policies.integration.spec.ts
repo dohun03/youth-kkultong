@@ -146,7 +146,7 @@ describe('독립 NestJS 수집 CLI와 실제 PostgreSQL 연결', () => {
     });
   });
 
-  it.each(['0', '해석 불가'])('이관 동일 자료의 실제 CLI 재수집은 대기 없이 조회수 %s만 갱신한다', async (views) => {
+  it.each(['0', '해석 불가'])('이관 동일 자료의 실제 CLI 재수집은 대기 없이 최신 원문 조회수 %s를 보존한다', async (views) => {
     const fixture = createDataSource(environment).setOptions({ schema,
       extra: { options: `-c timezone=Asia/Seoul -c search_path=${schema}` } });
     await fixture.initialize();
@@ -161,10 +161,10 @@ describe('독립 NestJS 수집 CLI와 실제 PostgreSQL 연결', () => {
       expect(await importPolicies()).toBe(0);
       expect(await finalRecord()).toMatchObject({ saved: true, commitOutcome: 'COMMITTED',
         counts: { NEW: 0, CHANGED: 0, UNCHANGED: 1 }, missingCount: 0,
-        reviewCreatedCount: 0, reviewSupersededCount: 0, publicViewUpdatedCount: 1 });
+        reviewCreatedCount: 0, reviewSupersededCount: 0 });
       const viewCount = views === '0' ? 0 : null;
       expect(await fixture.getRepository(Policy).findOneByOrFail({ id: before.id }))
-        .toEqual({ ...before, viewCount, updatedAt: expect.any(Date) });
+        .toEqual(before);
       expect(await fixture.getRepository(SourcePolicy).findOneByOrFail({ externalId: 'migrated' }))
         .toMatchObject({ firstCollectedAt: expect.any(Date), lastCollectedAt: expect.any(Date), viewCount,
           rawJson: { ...raw, inqCnt: views } });

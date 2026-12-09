@@ -24,10 +24,10 @@ describe('수집 실행 종료', () => {
   let log: IngestionLogService;
   let write: jest.SpiedFunction<IngestionLogService['write']>;
   const result = { counts: { NEW: 2, CHANGED: 0, UNCHANGED: 0, MISSING: 1 },
-    reviewCreatedCount: 2, reviewSupersededCount: 0, publicViewUpdatedCount: 0 };
-  const entry: IngestionLogEntry = { runId: '', event: 'RUN_FINISHED', stage: 'DATABASE', status: 'RUNNING',
+    reviewCreatedCount: 2, reviewSupersededCount: 0 };
+  const entry: IngestionLogEntry = { runId: '', event: 'RUN_FINISHED', source: 'youthcenter', trigger: 'CLI', stage: 'DATABASE', status: 'RUNNING',
     commitOutcome: 'UNKNOWN', saved: null, counts: null, missingCount: null, reviewCreatedCount: null,
-    reviewSupersededCount: null, publicViewUpdatedCount: null, saveAttempts: 1 };
+    reviewSupersededCount: null, saveAttempts: 1 };
 
   beforeAll(async () => {
     host = createDataSource(environment).setOptions({ entities: [], migrations: [] });
@@ -55,7 +55,7 @@ describe('수집 실행 종료', () => {
   /** 잠금 연결에서 실제 실행과 반영 증거를 준비 */
   async function execute(committed = true, errors: unknown[] = []) {
     let id = '';
-    let owner!: { pid: number; backendStart: string };
+    let owner!: { source: 'youthcenter' | 'gov24'; pid: number; backendStart: string };
     const lock = new IngestionLockService(db);
     const connection = lock.createConnection();
     await connection.connect();

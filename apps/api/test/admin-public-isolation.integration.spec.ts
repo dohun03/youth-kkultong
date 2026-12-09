@@ -13,8 +13,7 @@ import { PolicyReview } from '../src/modules/policies/entities/policy-review.ent
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
 import { PolicyReviewRepository } from '../src/modules/policies/repositories/policy-review.repository';
 import { SourcePolicyRepository } from '../src/modules/policies/repositories/source-policy.repository';
-import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import { testAdminValues } from './helpers/admin';
 import { clearPolicyTables, createCollectionWriter, seedMigratedPolicies } from './helpers/policy-collection';
@@ -82,9 +81,7 @@ describe('공개 데이터 분리와 관리자 API 전체 경로 계약', () => 
   async function collect(values: YouthCenterRawPolicy[]) {
     const runner = connection.createQueryRunner();
     try {
-      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => ({
-        ...transformYouthCenterPolicy(value), contentHash: createYouthCenterPolicyContentHash(value),
-      })), new Date());
+      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => transformYouthCenterCollectionPolicy(value, new Map())), new Date());
     } finally {
       try { if (runner.isTransactionActive) await runner.rollbackTransaction(); }
       finally { await runner.release(); }
@@ -149,13 +146,7 @@ describe('공개 데이터 분리와 관리자 API 전체 경로 계약', () => 
     if (status === 'REJECTED') await action(review, 'reject');
     if (status === 'MISSING') await collect([stable]);
     const after = await publicState();
-    const expected = structuredClone(before);
-    // 공개 본문은 승인본을 유지하고 조회수만 최신 수집값을 반영
-    if (kind === 'CHANGED') {
-      expected.search.items.find(({ title }) => title === base.plcyNm)!.viewCount = 99;
-      expected.details.find(({ externalId }) => externalId === 'target')!.viewCount = 99;
-    }
-    expect(after).toEqual(expected);
+    expect(after).toEqual(before);
     expect(JSON.stringify(after)).not.toContain(value.plcyNm);
     expect(JSON.stringify(after)).not.toContain(value.lclsfNm);
     const targetSearch = await request(app.getHttpServer()).post('/api/v1/policies/search')

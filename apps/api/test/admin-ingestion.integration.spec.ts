@@ -19,7 +19,7 @@ import { testAdminValues } from './helpers/admin';
 
 const base = '/api/v1/admin/ingestion';
 const result = { counts: { NEW: 0, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
-  reviewCreatedCount: 0, reviewSupersededCount: 0, publicViewUpdatedCount: 0 };
+  reviewCreatedCount: 0, reviewSupersededCount: 0 };
 
 /** 실제 로그인, HTTP 앱, 격리 DB와 독립 CLI로 수집 조회 계약 검증 */
 describe('관리자 수집 상태와 실행 기록 HTTP API', () => {

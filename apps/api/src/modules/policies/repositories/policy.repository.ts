@@ -15,13 +15,10 @@ export type PolicyCandidate = Pick<Policy,
   hasExtraText: boolean;
 };
 
-/** 수집 후 공개 정책의 조회수 갱신에 필요한 식별자와 최신 조회수 */
-export type PolicyViewCountInput = Pick<Policy, 'source' | 'externalId' | 'viewCount'>;
-
 /** 검수 후보의 공개 기준을 확인하고 원문을 복사하는 데 필요한 공개 정책 정보 */
 export type PublicPolicySnapshot = Pick<Policy, 'id' | 'source' | 'externalId' | 'contentHash' | 'rawJson'>;
 
-/** 공개 정책 조회와 본문 저장, 조회수 갱신을 담당하는 저장소 */
+/** 공개 정책 조회와 본문 저장을 담당하는 저장소 */
 @Injectable()
 export class PolicyRepository {
   /** 전체 정책 목록 조회 (경량) */
@@ -152,29 +149,6 @@ export class PolicyRepository {
     return basePolicyId;
   }
 
-  /** 전달받은 묶음의 공개 조회수와 DB 반영 시각을 갱신하고 반영 행 수를 반환 */
-  async refreshViewCounts(manager: EntityManager, policies: readonly PolicyViewCountInput[]): Promise<number> {
-    this.requireTransaction(manager);
-    if (policies.length === 0) return 0;
-
-    // 같은 공개 정책에 서로 다른 조회수가 적용되는 일을 막기 위해 중복 식별자를 확인
-    const keys = policies.map(({ source, externalId }) => JSON.stringify([source, externalId]));
-    if (new Set(keys).size !== keys.length) throw new Error('조회수를 갱신할 정책 식별자가 중복되었습니다.');
-    for (const policy of policies) this.requireViewCount(policy.viewCount);
-
-    // 갱신할 세 필드만 전달하고 공개 행이 있는 정책을 출처와 외부 ID로 연결
-    const incoming = policies.map(({ source, externalId, viewCount }) => ({ source, externalId, viewCount }));
-    // PostgreSQL UPDATE 결과는 TypeORM에서 [행 목록, 반영 건수]로 반환
-    const [, updatedCount]: [unknown[], number] = await manager.sql`
-      UPDATE ${() => this.tableName(manager)} AS policy
-      SET view_count = incoming."viewCount", updated_at = CURRENT_TIMESTAMP
-      FROM jsonb_to_recordset(${JSON.stringify(incoming)}::jsonb)
-        AS incoming(source text, "externalId" text, "viewCount" integer)
-      WHERE policy.source = incoming.source AND policy.external_id = incoming."externalId"
-    `;
-    return updatedCount;
-  }
-
   /** 신규 정책 추가, 변경 정책 갱신 */
   async upsertPolicies(manager: EntityManager, policies: readonly PolicyWriteInput[]): Promise<void> {
     if (policies.length === 0) return;
@@ -218,17 +192,10 @@ export class PolicyRepository {
     }
   }
 
-  /** 공개 본문 저장과 조회수 갱신에 사용할 트랜잭션 상태를 확인 */
+  /** 공개 기준 조회와 승인 저장에 사용할 트랜잭션 상태 확인 */
   private requireTransaction(manager: EntityManager): void {
     if (!manager.queryRunner?.isTransactionActive) {
-      throw new Error('공개 정책 저장과 조회수 갱신에는 진행 중인 트랜잭션 관리자가 필요합니다.');
+      throw new Error('공개 기준 조회와 승인 저장에는 진행 중인 트랜잭션 관리자가 필요합니다.');
     }
-  }
-
-  /** 현재 연결에서 사용하는 정책 테이블의 스키마·이름 가져오기 */
-  private tableName(manager: EntityManager): string {
-    const { schema, tableName } = manager.getRepository(Policy).metadata;
-    return [schema, tableName].filter((name): name is string => Boolean(name))
-      .map((name) => manager.dataSource.driver.escape(name)).join('.');
   }
 }

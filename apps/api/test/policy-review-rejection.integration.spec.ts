@@ -3,8 +3,7 @@ import type { DataSource, QueryRunner } from 'typeorm';
 import type { RejectReviewRequest, ReviewKind } from '@youth-kkultong/shared';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
-import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
+import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
@@ -59,9 +58,7 @@ describe('검수 거절과 이력 저장 트랜잭션', () => {
     const runner = connection.createQueryRunner();
     try {
       await runner.connect();
-      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => ({
-        ...transformYouthCenterPolicy(value), contentHash: createYouthCenterPolicyContentHash(value),
-      })), new Date());
+      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => transformYouthCenterCollectionPolicy(value, new Map())), new Date());
     } finally {
       try { if (runner.isTransactionActive) await runner.rollbackTransaction(); }
       finally { await runner.release(); }
@@ -172,9 +169,7 @@ describe('검수 거절과 이력 저장 트랜잭션', () => {
       }
       if (scenario === '신규 공개본' || scenario === '공개 UUID') {
         const base = raw('이전 공개 내용');
-        await new PolicyRepository().upsertPolicies(connection.manager, [{
-          ...transformYouthCenterPolicy(base), contentHash: createYouthCenterPolicyContentHash(base),
-        }]);
+        await new PolicyRepository().upsertPolicies(connection.manager, [transformYouthCenterCollectionPolicy(base, new Map())]);
       }
       const before = await state();
       await expect(service.reject(review.id, request, actor)).rejects.toMatchObject({ status: 409, response: {
