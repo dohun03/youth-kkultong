@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
+import { transformGov24CollectionPolicy } from '../src/modules/ingestion/gov24/gov24-policy.transform';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 import { transformYouthCenterCollectionPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
@@ -174,13 +175,20 @@ describe('정책 전체 트랜잭션의 실제 PostgreSQL 검증', () => {
   });
 
   it('같은 외부 ID도 출처별로 저장하며 특수 문자와 원본 JSON을 보존한다', async () => {
-    const incoming = [
-      { ...candidate("id' OR 1=1 --", '제목 \' " \\ 한글', '0', { extra: { values: ['\n', null, 0] } }), source: 'youthcenter' },
-      { ...candidate("id' OR 1=1 --", '다른 출처', '1'), source: 'gov24' },
+    const sharedId = 'Shared01';
+    const gov24Row = { 서비스ID: sharedId, 서비스명: '다른 출처' };
+    const incoming: PolicyCollectionInput[] = [
+      candidate("id' OR 1=1 --", '제목 \' " \\ 한글', '0', { extra: { values: ['\n', null, 0] } }),
+      candidate(sharedId, '온통청년 같은 ID'),
+      transformGov24CollectionPolicy({
+        serviceList: { ...gov24Row, 조회수: 1 }, serviceDetail: gov24Row, supportConditions: gov24Row,
+      }),
     ];
-    for (const value of incoming) await expect(savePolicies(runner, [value])).resolves.toEqual({ NEW: 1, CHANGED: 0, UNCHANGED: 0 });
+    await expect(savePolicies(runner, incoming.slice(0, 2))).resolves.toEqual({ NEW: 2, CHANGED: 0, UNCHANGED: 0 });
+    await expect(savePolicies(runner, incoming.slice(2))).resolves.toEqual({ NEW: 1, CHANGED: 0, UNCHANGED: 0 });
     incoming[0] = { ...incoming[0], viewCount: null, rawJson: { ...incoming[0].rawJson, inqCnt: '' } };
-    for (const value of incoming) await expect(savePolicies(runner, [value])).resolves.toEqual({ NEW: 0, CHANGED: 0, UNCHANGED: 1 });
+    await expect(savePolicies(runner, incoming.slice(0, 2))).resolves.toEqual({ NEW: 0, CHANGED: 0, UNCHANGED: 2 });
+    await expect(savePolicies(runner, incoming.slice(2))).resolves.toEqual({ NEW: 0, CHANGED: 0, UNCHANGED: 1 });
     for (const policy of incoming) {
       expect(await dataSource.getRepository(SourcePolicy).findOneByOrFail({ source: policy.source, externalId: policy.externalId }))
         .toMatchObject({ title: policy.title, rawJson: policy.rawJson, viewCount: policy.viewCount });

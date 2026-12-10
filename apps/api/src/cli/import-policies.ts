@@ -1,11 +1,22 @@
 import 'reflect-metadata';
+import type { IngestionSource } from '@youth-kkultong/shared';
 import type { INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../app.module';
 import { IngestionService } from '../modules/ingestion/services/ingestion.service';
 
-/** HTTP 서버 없이 정책을 한 번 수집하고 성공(0)·실패(1)·중복 실행(2)을 반환한다. */
-export async function importPolicies(): Promise<number> {
+/** 명령줄에서 출처를 선택해 한 번 수집하고 성공(0), 실패(1), 중복 실행(2)을 반환 */
+export async function importPolicies(args: readonly string[] = []): Promise<number> {
+  // 기존 명령은 온통청년을 기본으로 사용. 출처를 지정한 경우에는 앱을 띄우기 전에 인자 검사
+  let source: IngestionSource = 'youthcenter';
+  if (args.length !== 0) {
+    if (args.length !== 2 || args[0] !== '--source' || (args[1] !== 'youthcenter' && args[1] !== 'gov24')) {
+      console.error('사용법: npm run import:policies -- --source youthcenter|gov24');
+      return 1;
+    }
+    source = args[1];
+  }
+
   let app: INestApplicationContext | undefined;
   let exitCode = 1;
   let message = '';
@@ -17,7 +28,7 @@ export async function importPolicies(): Promise<number> {
       abortOnError: false,
       logger: ['warn'],
     });
-    const result = await app.get(IngestionService).importPolicies('CLI', 'youthcenter');
+    const result = await app.get(IngestionService).importPolicies('CLI', source);
     if (result.status === 'ALREADY_RUNNING') {
       exitCode = 2;
       message = '정책 수집이 이미 실행 중이므로 추가 실행을 건너뜁니다.';
@@ -53,5 +64,5 @@ export async function importPolicies(): Promise<number> {
 
 // 강제 종료 대신 종료 코드만 설정해 로그 출력과 남은 자원 정리를 마친다.
 if (require.main === module) {
-  void importPolicies().then((exitCode) => { process.exitCode = exitCode; });
+  void importPolicies(process.argv.slice(2)).then((exitCode) => { process.exitCode = exitCode; });
 }

@@ -1,25 +1,24 @@
 import { ConflictException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
-import type { IngestionRunRequest, IngestionRunTrigger, IngestionRunView } from '@youth-kkultong/shared';
+import type { IngestionRunTrigger, IngestionRunView, IngestionSource } from '@youth-kkultong/shared';
 import { randomUUID } from 'node:crypto';
-import type { QueryRunner } from 'typeorm';
+import type { EntityManager, QueryRunner } from 'typeorm';
 import type { IngestionRun } from '../entities/ingestion-run.entity';
 import { isRetryableCollectionConflict, PolicyCollectionCommitError, PolicyCollectionWriteService } from '../../policies/services/collection/policy-collection-write.service';
 import type { PolicyCollectionSaveResult } from '../../policies/services/collection/policy-collection-write.service';
+import type { PolicyCollectionInput } from '../../policies/types/policy-write.types';
 import { IngestionError } from '../errors/ingestion-error';
 import { IngestionRunRepository } from '../repositories/ingestion-run.repository';
 import type { IngestionRunOwner } from '../repositories/ingestion-run.repository';
+import { Gov24Client } from '../gov24/gov24.client';
+import { transformGov24CollectionPolicy } from '../gov24/gov24-policy.transform';
 import { YouthCenterClient } from '../youth-center/youth-center.client';
-import type { YouthCenterAttemptObserver } from '../youth-center/youth-center.client';
 import { transformYouthCenterCollectionPolicy } from '../youth-center/youth-center-policy.transform';
 import { RegionRepository } from '../../meta/repositories/region.repository';
-import type { YouthCenterRawPolicy } from '../youth-center/youth-center-response.schema';
 import { IngestionLockService, throwCollectedErrors } from './ingestion-lock.service';
 import type { IngestionConnection, IngestionLockResult } from './ingestion-lock.service';
 import { describeFailure, IngestionLogService, logResult } from './ingestion-log.service';
 import type { IngestionLogEntry } from './ingestion-log.service';
 import { IngestionRunsService } from './ingestion-runs.service';
-
-type AvailableIngestionSource = NonNullable<IngestionRunRequest['source']>;
 
 /** 접수 후 실행과 종료 정리까지 같은 연결과 잠금을 이어받을 내부 실행 정보 */
 interface AcceptedRun {
@@ -46,11 +45,12 @@ export class IngestionService {
     @Inject(IngestionRunsService) private readonly runsService: IngestionRunsService,
     @Inject(IngestionRunRepository) private readonly runRepository: IngestionRunRepository,
     @Inject(RegionRepository) private readonly regions: RegionRepository,
+    @Inject(Gov24Client) private readonly gov24Client: Gov24Client,
   ) {}
 
   /** 웹 요청 수집: 접수 결과를 반환하고, 이후 실행과 예외 처리는 서비스에서 계속 소유 */
   async startWebRun(
-    requestId: string, requestedBy: string, source: AvailableIngestionSource = 'youthcenter',
+    requestId: string, requestedBy: string, source: IngestionSource = 'youthcenter',
   ): Promise<{ run: IngestionRunView; created: boolean }> {
     try {
       const accepted = await this.acceptRun(source, 'WEB', { requestId, requestedBy });
@@ -75,7 +75,7 @@ export class IngestionService {
   /** 명령줄/예약 수집: 접수 이후 실제 실행의 전체 완료까지 대기 */
   async importPolicies(
     trigger: Extract<IngestionRunTrigger, 'CLI' | 'CRON'> = 'CLI',
-    source: AvailableIngestionSource = 'youthcenter',
+    source: IngestionSource = 'youthcenter',
   ): Promise<IngestionLockResult<PolicyCollectionSaveResult>> {
     const accepted = await this.acceptRun(source, trigger);
     if (accepted.status === 'ALREADY_RUNNING') return { status: 'ALREADY_RUNNING' };
@@ -86,7 +86,7 @@ export class IngestionService {
 
   /** 중복 확인, 잠금 획득과 접수 확정 후 실행 단계에 연결 소유권 전달 */
   private async acceptRun(
-    source: AvailableIngestionSource, trigger: IngestionRunTrigger, web?: { requestId: string; requestedBy: string },
+    source: IngestionSource, trigger: IngestionRunTrigger, web?: { requestId: string; requestedBy: string },
   ): Promise<RunAcceptance> {
     // 웹 요청인 경우, 중복 실행 체크
     if (web) {
@@ -232,20 +232,9 @@ export class IngestionService {
     const { manager } = runner;
     const { runId } = progress;
 
-    // 1단계: 외부 API에서 전체 페이지 수집과 검증 수행
-    progress.stage = 'API';
-    await recordRunWrite(this.runRepository.updateStage(manager, runId, owner, 'API'));
-    // 모든 페이지 검증을 통과한 원본 목록만 받으며, 중간에 실패하면 저장 단계로 넘어가지 않음
-    const raw = await this.collectPolicies(progress);
+    const policies = await this.collectAndTransform(manager, owner, progress);
 
-    // 2단계: 수집한 원본 정책을 내부 저장 형태로 변환하고 변경 감지용 해시 생성
-    progress.stage = 'TRANSFORMATION';
-    await recordRunWrite(this.runRepository.updateStage(manager, runId, owner, 'TRANSFORMATION'));
-    const regions = new Map((await this.regions.findActive(manager))
-      .map((region) => [region.code, { ...region, isActive: true }]));
-    const policies = raw.map((policy) => transformYouthCenterCollectionPolicy(policy, regions));
-
-    // 3단계: DB 저장 및 실행 결과 확정 기록
+    // 접수 때 잠금을 얻은 DB 연결을 넘겨 정책과 실행 결과를 같은 트랜잭션으로 저장
     progress.stage = 'DATABASE';
     // 트랜잭션 내 여러 작업이 같은 수집 기준 시각을 쓰도록 DB 현재 시각을 먼저 조회
     const [{ collectedAt }] = await runner.query('SELECT clock_timestamp() AS "collectedAt"');
@@ -265,19 +254,45 @@ export class IngestionService {
     );
   }
 
-  /** 첫 페이지 응답의 전체 건수 기준으로 나머지 페이지를 순차 수집하고 검증 */
-  async collectPolicies(progress?: IngestionLogEntry): Promise<YouthCenterRawPolicy[]> {
-    // 페이지별 요청 시도 횟수와 직전 시도 실패 정보를 로그에 남기는 관찰자 함수
-    const recordAttempt: YouthCenterAttemptObserver = async (pageNum, attempts, previous) => {
-      if (!progress) return;
-      progress.pageNum = pageNum;
-      progress.attempts = attempts;
-      await this.logService.write({ ...progress, event: 'PAGE_ATTEMPT', failures: previous ? [{
-        stage: 'API', reason: previous.failure, httpStatus: previous.httpStatus, pageNum, attempts: attempts - 1,
-      }] : [] });
+  /** 출처의 전체 페이지를 검증하고 실행 단계 전환을 기록한 뒤 공통 저장 입력으로 변환 */
+  private async collectAndTransform(manager: EntityManager, owner: IngestionRunOwner, progress: IngestionLogEntry): Promise<PolicyCollectionInput[]> {
+    // 실행 상태를 API 수집으로 기록하고 출처의 전체 페이지를 검증
+    progress.stage = 'API';
+    await recordRunWrite(this.runRepository.updateStage(manager, progress.runId, owner, 'API'));
+
+    /** 검증이 끝난 원본의 변환을 시작하기 전에 실행 단계를 기록 */
+    const recordTransformationStage = async () => {
+      progress.stage = 'TRANSFORMATION';
+      await recordRunWrite(this.runRepository.updateStage(manager, progress.runId, owner, 'TRANSFORMATION'));
     };
 
-    return this.youthCenterClient.collectPolicies(recordAttempt);
+    switch (progress.source) {
+      // 정부24 수집 진행
+      case 'gov24': {
+        const raw = await this.gov24Client.collectPolicies(async (endpoint, pageNum, attempts, previous) => {
+          // 로그 기록
+          Object.assign(progress, { endpoint, pageNum, attempts });
+          await this.logService.write({ ...progress, event: 'PAGE_ATTEMPT', failures: previous ? [previous] : [] });
+        });
+        await recordTransformationStage();
+        return raw.map(transformGov24CollectionPolicy);
+      }
+      // 온통청년 수집 진행
+      case 'youthcenter': {
+        // 페이지 요청 직전에 이번 시도 번호를 기록하고 실패 정보에는 직전 시도 번호를 표시
+        const raw = await this.youthCenterClient.collectPolicies(async (pageNum, attempts, previous) => {
+          Object.assign(progress, { pageNum, attempts });
+          await this.logService.write({ ...progress, event: 'PAGE_ATTEMPT', failures: previous ? [{
+            stage: 'API', reason: previous.failure, httpStatus: previous.httpStatus, pageNum, attempts: attempts - 1,
+          }] : [] });
+        });
+        await recordTransformationStage();
+        // 온통청년의 지역 자격 조건을 해석할 때 쓸 현행 지역표를 한 번 읽어 모든 정책 변환에 공유
+        const regions = new Map((await this.regions.findActive(manager))
+          .map((region) => [region.code, { ...region, isActive: true }]));
+        return raw.map((policy) => transformYouthCenterCollectionPolicy(policy, regions));
+      }
+    }
   }
 }
 

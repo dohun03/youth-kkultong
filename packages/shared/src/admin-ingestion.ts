@@ -23,10 +23,15 @@ export interface IngestionRunResult {
   reviewSupersededCount: number;
 }
 
+/** 정부24 API 요청 경로와 실패 기록에 쓰는 엔드포인트 이름 */
+export const gov24Endpoints = ['serviceList', 'serviceDetail', 'supportConditions'] as const;
+export type Gov24Endpoint = typeof gov24Endpoints[number];
+
 /** 웹용 실패 정보 */
 export interface SafeIngestionFailure {
   stage: IngestionRunStage;
   reason: string;
+  endpoint?: Gov24Endpoint;
   pageNum?: number;
   attempts?: number;
   httpStatus?: number;
@@ -53,13 +58,13 @@ export interface IngestionRunView {
 }
 
 /** 웹 수집 접수의 중복 방지 식별자 */
-export interface IngestionRunRequest { source?: 'youthcenter'; requestId: string }
+export interface IngestionRunRequest { source?: IngestionSource; requestId: string }
 
 /** 접수와 상세 조회에서 공통으로 반환하는 실행 */
 export interface IngestionRunResponse { run: IngestionRunView }
 
 /** 목록의 선택적 페이지와 표시 개수 */
-export interface IngestionRunListQuery { source?: 'youthcenter'; page?: number; limit?: number }
+export interface IngestionRunListQuery { source?: IngestionSource; page?: number; limit?: number }
 
 /** 실행 기록 목록과 기존 공통 페이지 정보 */
 export interface IngestionRunListResponse {
@@ -68,7 +73,7 @@ export interface IngestionRunListResponse {
 }
 
 /** 응답 유실 후 원래 웹 요청을 확인하기 위한 조건 */
-export interface IngestionStatusQuery { source?: 'youthcenter'; requestId?: string }
+export interface IngestionStatusQuery { source?: IngestionSource; requestId?: string }
 
 /** 잠금 상태, 최신 실행과 원래 웹 요청의 확인 결과 */
 export interface IngestionStatusResponse {

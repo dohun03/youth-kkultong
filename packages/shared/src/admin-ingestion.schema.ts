@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { gov24Endpoints } from './admin-ingestion.js';
 import type {
   IngestionRunListQuery, IngestionRunListResponse, IngestionRunRequest, IngestionRunResponse,
   IngestionRunView, IngestionStatusQuery, IngestionStatusResponse, SafeIngestionFailure,
@@ -16,6 +17,7 @@ const stage = z.enum([
 export const safeIngestionFailureSchema = z.strictObject({
   stage,
   reason: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/),
+  endpoint: z.enum(gov24Endpoints).optional(),
   pageNum: z.number().int().min(1).optional(),
   attempts: z.number().int().min(0).optional(),
   httpStatus: z.number().int().min(100).max(599).optional(),
@@ -90,7 +92,7 @@ export const ingestionRunViewSchema = z.strictObject({
 }) satisfies z.ZodType<IngestionRunView>;
 
 /** 같은 requestId의 중복 접수를 방지할 웹 시작 본문 검사 */
-const availableSource = z.literal('youthcenter').optional();
+const availableSource = z.enum(['youthcenter', 'gov24']).optional();
 
 export const ingestionRunRequestSchema = z.strictObject({
   source: availableSource, requestId: uuid,

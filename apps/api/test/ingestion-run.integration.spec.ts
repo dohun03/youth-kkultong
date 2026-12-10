@@ -17,6 +17,7 @@ import { createDataSource } from '../src/database/data-source';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
+import { Gov24Client } from '../src/modules/ingestion/gov24/gov24.client';
 import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
 import { YouthCenterClient } from '../src/modules/ingestion/youth-center/youth-center.client';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
@@ -47,6 +48,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
   let repository: PolicyRepository;
   let writer: PolicyCollectionWriteService;
   let service: IngestionService;
+  let youthCenterClient: YouthCenterClient;
   let fetchMock: jest.SpiedFunction<typeof fetch>;
   let schemaCreated = false;
 
@@ -99,7 +101,8 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     log = new IngestionLogService(environment, directory);
     repository = new PolicyRepository();
     writer = createCollectionWriter({ ...environment, POLICY_IMPORT_BATCH_SIZE: 2 }, repository);
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, ...createRunServices(dataSource, log), new RegionRepository());
+    youthCenterClient = new YouthCenterClient(environment);
+    service = new IngestionService(youthCenterClient, lock, writer, log, ...createRunServices(dataSource, log), new RegionRepository(), new Gov24Client(environment));
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => (
       Response.json(page(Number(new URL(String(input)).searchParams.get('pageNum'))))
     ));
@@ -154,7 +157,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
         return Response.json({ ...response, result: { ...response.result, youthPolicyList: response.result.youthPolicyList.map((policy) => ({ ...policy, sprtTrgtMinAge: '잘못된 나이' })) } });
       });
     } else if (stage === 'HASH') {
-      jest.spyOn(service, 'collectPolicies').mockResolvedValueOnce([{ plcyNo: 'invalid', plcyNm: '검증', extra: undefined }]);
+      jest.spyOn(youthCenterClient, 'collectPolicies').mockResolvedValueOnce([{ plcyNo: 'invalid', plcyNm: '검증', extra: undefined }]);
     } else {
       const sourceWriter = writer['sourcePolicyRepository'];
     const upsert = sourceWriter.upsertCollectedPolicies.bind(sourceWriter);
@@ -206,7 +209,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     const blocked = join(directory, 'blocked');
     await writeFile(blocked, '폴더 대신 파일');
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, blocked), ...createRunServices(dataSource, new IngestionLogService(environment, blocked)), new RegionRepository());
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, blocked), ...createRunServices(dataSource, new IngestionLogService(environment, blocked)), new RegionRepository(), new Gov24Client(environment));
     await expect(service.importPolicies()).resolves.toMatchObject({ status: 'COMPLETED' });
     expect(await dataSource.getRepository(IngestionRun).find()).toMatchObject([{ status: 'SUCCESS', commitOutcome: 'COMMITTED', failures: [], result: { counts: { NEW: 3 } } }]);
     const lines = warn.mock.calls.map(([line]) => String(line));
@@ -386,7 +389,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     const save = jest.spyOn(repository, 'saveCommittedResult').mockRejectedValueOnce(
       new QueryFailedError('검증 SQL', [], Object.assign(new Error('검증용 충돌'), { code })),
     );
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository, new RegionRepository());
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository, new RegionRepository(), new Gov24Client(environment));
     await expect(service.importPolicies()).resolves.toMatchObject({ status: 'COMPLETED' });
     expect(save).toHaveBeenCalledTimes(2);
     const final = (await records()).at(-1)!;
@@ -401,7 +404,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     const before = await state();
     const [runs, repository] = createRunServices(dataSource, log);
     jest.spyOn(repository, 'saveCommittedResult').mockRejectedValueOnce(new Error('검증용 증거 기록 실패'));
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository, new RegionRepository());
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository, new RegionRepository(), new Gov24Client(environment));
     await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
     expect(await state()).toEqual(before);
     const final = (await records()).at(-1)!;

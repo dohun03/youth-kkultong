@@ -3,6 +3,8 @@ import type { DataSource, QueryRunner } from 'typeorm';
 import type { CollectionResult, ReviewStatus, SupersededReason } from '@youth-kkultong/shared';
 import { loadEnvironment } from '../src/common/environment';
 import { createDataSource } from '../src/database/data-source';
+import { transformGov24CollectionPolicy } from '../src/modules/ingestion/gov24/gov24-policy.transform';
+import { createGov24PolicyContentHash } from '../src/modules/ingestion/gov24/gov24-policy.hash';
 import { createYouthCenterPolicyContentHash } from '../src/modules/ingestion/youth-center/youth-center-policy.hash';
 import { transformYouthCenterCollectionPolicy, transformYouthCenterPolicy } from '../src/modules/ingestion/youth-center/youth-center-policy.transform';
 import { Policy } from '../src/modules/policies/entities/policy.entity';
@@ -151,6 +153,31 @@ describe('검수 후보와 스냅샷 저장의 실제 PostgreSQL 검증', () => 
     expect(candidate).toEqual(before);
     expect(await connection.getRepository(PolicyReview).count()).toBe(0);
     expect(runner.isTransactionActive).toBe(true);
+  });
+
+  it('정부24 검수 후보는 세 스냅샷의 ID와 내용 해시가 일치할 때만 저장한다', async () => {
+    const row = { 서비스ID: '001Aa', 서비스명: '검수 대상' };
+    const raw = {
+      serviceList: { ...row, 조회수: 2 }, serviceDetail: { ...row, 지원내용: '상세 원문' },
+      supportConditions: { ...row, JA0326: 'Y' },
+    };
+    const converted = transformGov24CollectionPolicy(raw);
+    await sources.upsertCollectedPolicies(runner.manager, [{ ...converted, lastCollectionResult: 'NEW' }], collectedAt);
+    const [sourcePolicy] = await sources.findBySourceForUpdate(runner.manager, 'gov24');
+    const wrongId = { ...raw, supportConditions: { ...raw.supportConditions, 서비스ID: '001Ab' } };
+    const changed = { ...raw, serviceDetail: { ...raw.serviceDetail, 지원내용: '변경된 원문' } };
+    for (const rejected of [
+      { ...sourcePolicy, rawJson: wrongId, contentHash: createGov24PolicyContentHash(wrongId) },
+      { ...sourcePolicy, rawJson: changed },
+    ]) {
+      await expect(service.saveReviewChanges(runner.manager, [], [{ sourcePolicy: rejected, basePolicy: null }], closedAt))
+        .rejects.toThrow('검수 스냅샷');
+    }
+    expect(await reviews()).toHaveLength(0);
+    await service.saveReviewChanges(runner.manager, [], [{ sourcePolicy, basePolicy: null }], closedAt);
+    expect(await reviews()).toMatchObject([{
+      kind: 'NEW', status: 'PENDING', contentHash: converted.contentHash, rawSnapshot: raw,
+    }]);
   });
 
   it('변경 후보는 당시 공개 ID와 원문, 해시를 함께 저장한다', async () => {
