@@ -6,6 +6,7 @@ import { ENVIRONMENT } from '../../../../common/environment';
 import type { Environment } from '../../../../common/environment';
 import { classifyPolicyCollection } from '../../rules/collection/policy-collection';
 import { decidePolicyReview } from '../../rules/reviews/policy-review-decision';
+import { changedDuplicateInputs, refreshDuplicateRelationsV1 } from '../../repositories/duplicate-relations-v1.repository';
 import { SourcePolicyRepository } from '../../repositories/source-policy.repository';
 import { PolicyRepository } from '../../repositories/policy.repository';
 import type { PublicPolicySnapshot } from '../../repositories/policy.repository';
@@ -174,6 +175,9 @@ export class PolicyCollectionWriteService {
 
     // 새 원본으로 대체된 대기 후보를 종료 처리하고, 새로 검수가 필요한 원본의 후보 저장
     await this.reviewsWriteService.saveReviewChanges(manager, superseded, candidates, new Date());
+
+    // 내용 후보가 확정된 상태에서 누락 원본의 비교 자격과 중복 근거를 같은 트랜잭션에 반영
+    await refreshDuplicateRelationsV1(manager, changedDuplicateInputs(previous, current));
 
     return {
       counts: plan.counts,

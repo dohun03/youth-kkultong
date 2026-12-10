@@ -298,8 +298,10 @@ describe('전체 수집분의 원본과 검수 저장', () => {
       reviewCreatedCount: 401, reviewSupersededCount: 0 });
     expect(originals).toHaveBeenCalledTimes(2);
     expect(publicRead.mock.calls.map(([, keys]) => keys.length)).toEqual([200, 200, 1]);
-    const reads = query.mock.calls.filter(([sql]) => sql.startsWith('SELECT'));
-    expect(reads).toHaveLength(11);
+    const reads = query.mock.calls.map(([sql]) => sql.trimStart()).filter((sql) => /^(SELECT|WITH changed)/.test(sql));
+    // 기존 원본·검수 조회 11회, 현행 지역과 비교 원본 각 1회, 영향 원본 200/200/1건의 제목 조회 3회
+    expect(reads.filter((sql) => sql.startsWith('WITH changed'))).toHaveLength(3);
+    expect(reads).toHaveLength(16);
     expect((await state()).sources.every(({ firstCollectedAt, lastCollectedAt }) =>
       firstCollectedAt?.getTime() === firstAt.getTime() && lastCollectedAt?.getTime() === firstAt.getTime())).toBe(true);
   });

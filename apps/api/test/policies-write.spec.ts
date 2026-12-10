@@ -1,3 +1,4 @@
+import * as duplicateRelations from '../src/modules/policies/repositories/duplicate-relations-v1.repository';
 import { QueryFailedError } from 'typeorm';
 import type { EntityManager, QueryRunner } from 'typeorm';
 import { parseEnvironment } from '../src/common/environment';
@@ -35,6 +36,7 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
       duplicateGroupId: null, duplicateHidden: false,
       firstCollectedAt: observedAt, lastCollectedAt: observedAt, lastCollectionResult: 'NEW', missingCount: 0,
       createdAt: observedAt, updatedAt: observedAt };
+    jest.spyOn(duplicateRelations, 'refreshDuplicateRelationsV1').mockResolvedValue();
     jest.spyOn(service['sourcePolicyRepository'], 'findBySourceForUpdate').mockImplementation(async () => stored ? [original] : []);
     jest.spyOn(service['sourcePolicyRepository'], 'upsertCollectedPolicies').mockImplementation(async () => { stored = true; });
     jest.spyOn(service['sourcePolicyRepository'], 'updateMissingPolicies').mockResolvedValue();
@@ -53,14 +55,16 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
   it('같은 관리자로 저장한 뒤 한 번만 확정하고 연결을 유지한다', async () => {
     expect(await save()).toEqual({ counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
       reviewCreatedCount: 1, reviewSupersededCount: 0 });
+    expect(duplicateRelations.refreshDuplicateRelationsV1).toHaveBeenCalledWith(manager, expect.objectContaining({ ids: expect.any(Set) }));
     expect(runner.startTransaction).toHaveBeenCalledWith('READ COMMITTED');
     expect(runner.commitTransaction).toHaveBeenCalledTimes(1);
     expect(runner.release).not.toHaveBeenCalled();
     expect(service['sourcePolicyRepository'].upsertCollectedPolicies).toHaveBeenCalledWith(manager,
       [expect.objectContaining({ rawJson, lastCollectionResult: 'NEW' })], observedAt);
   });
-  it.each(['조회', '원본', '검수', '공개 기준 조회'])('%s 실패는 전체 취소하고 원래 오류를 전달한다', async (stage) => {
+  it.each(['조회', '원본', '검수', '공개 기준 조회', '중복'])('%s 실패는 전체 취소하고 원래 오류를 전달한다', async (stage) => {
     const error = new Error(stage);
+    if (stage === '중복') jest.mocked(duplicateRelations.refreshDuplicateRelationsV1).mockRejectedValueOnce(error);
     if (stage === '조회') jest.mocked(service['sourcePolicyRepository'].findBySourceForUpdate).mockRejectedValueOnce(error);
     if (stage === '원본') jest.mocked(service['sourcePolicyRepository'].upsertCollectedPolicies).mockRejectedValueOnce(error);
     if (stage === '검수') jest.mocked(service['reviewsWriteService'].saveReviewChanges).mockRejectedValueOnce(error);
