@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { JsonValue } from '@youth-kkultong/shared';
 import type { EntityManager } from 'typeorm';
+import { createGov24PolicyContentHash, isGov24Snapshot } from '../../../ingestion/gov24/gov24-policy.hash';
 import { createYouthCenterPolicyContentHash } from '../../../ingestion/youth-center/youth-center-policy.hash';
 import type { Policy } from '../../entities/policy.entity';
 import type { SourcePolicy } from '../../entities/source-policy.entity';
@@ -44,10 +45,10 @@ export class PolicyReviewsWriteService {
         kind: basePolicy === null ? 'NEW' : 'CHANGED',
         contentHash: sourcePolicy.contentHash,
         categories: sourcePolicy.categories,
-        rawSnapshot: this.copySnapshot(sourcePolicy.rawJson, sourcePolicy.contentHash),
+        rawSnapshot: this.copySnapshot(sourcePolicy),
         basePolicyId: basePolicy?.id ?? null,
         baseContentHash: basePolicy?.contentHash ?? null,
-        baseRawSnapshot: basePolicy === null ? null : this.copySnapshot(basePolicy.rawJson, basePolicy.contentHash),
+        baseRawSnapshot: basePolicy === null ? null : this.copySnapshot(basePolicy),
       };
     });
 
@@ -56,16 +57,22 @@ export class PolicyReviewsWriteService {
     await this.reviewRepository.insertPendingReviews(manager, preparedReviews);
   }
 
-  /** 원본 객체와 내용 해시의 일치를 확인한 뒤 독립적인 스냅샷으로 복사 */
-  private copySnapshot(raw: Record<string, unknown>, contentHash: string): Record<string, JsonValue> {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)
-      || typeof raw.plcyNo !== 'string' || typeof raw.plcyNm !== 'string') {
-      throw new Error('검수 스냅샷에 올바른 원본 정책 객체가 필요합니다.');
-    }
-    const hash = createYouthCenterPolicyContentHash({ ...raw, plcyNo: raw.plcyNo, plcyNm: raw.plcyNm });
+  /** 원본의 출처별 구조와 내용 지문을 확인한 뒤 스냅샷(검수 시점의 원본 복사본)을 생성 */
+  private copySnapshot(policy: Pick<Policy, 'source' | 'externalId' | 'rawJson' | 'contentHash'>): Record<string, JsonValue> {
+    const { source, externalId, rawJson: raw, contentHash } = policy;
+    const invalidSnapshot = '검수 스냅샷에 올바른 원본 정책 객체가 필요합니다.';
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(invalidSnapshot);
+    let hash: string;
+    // 정부24는 동일 ID로 묶인 세 원본 행을 사용하고 온통청년은 정책 번호와 제목을 담은 단일 원본 행을 사용
+    if (source === 'gov24' && isGov24Snapshot(raw, externalId)) {
+      hash = createGov24PolicyContentHash(raw);
+    } else if (source === 'youthcenter' && typeof raw.plcyNo === 'string' && typeof raw.plcyNm === 'string') {
+      hash = createYouthCenterPolicyContentHash({ ...raw, plcyNo: raw.plcyNo, plcyNm: raw.plcyNm });
+    } else throw new Error(invalidSnapshot);
+    // 수집 때 남긴 해시와 다시 계산한 값이 다르면 검수하려는 원본이 바뀌거나 손상된 것으로 처리
     if (hash !== contentHash) throw new Error('검수 스냅샷의 내용과 해시가 일치하지 않습니다.');
 
-    // 해시 계산으로 유효한 JSON 값임을 확인한 원문을 깊은 복사
+    // 중첩 객체까지 복사해 이후 입력이 바뀌어도 검수 시점의 원본을 고정
     return JSON.parse(JSON.stringify(raw)) as Record<string, JsonValue>;
   }
 }

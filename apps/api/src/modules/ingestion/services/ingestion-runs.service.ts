@@ -114,8 +114,9 @@ export class IngestionRunsService {
         reviewCreatedCount: run.result.reviewCreatedCount,
         reviewSupersededCount: run.result.reviewSupersededCount,
       },
-      failures: run.failures.map(({ stage, reason, pageNum, attempts, httpStatus, code }) =>
-        safeIngestionFailureSchema.parse({ stage, reason, pageNum, attempts, httpStatus, code })),
+      // 관리자 응답에는 허용된 실패 정보와 값이 있을 경우 정부24 엔드포인트 이름을 전달
+      failures: run.failures.map(({ stage, reason, endpoint, pageNum, attempts, httpStatus, code }) =>
+        safeIngestionFailureSchema.parse({ stage, reason, endpoint, pageNum, attempts, httpStatus, code })),
       acceptedAt: run.acceptedAt.toISOString(), startedAt: run.startedAt?.toISOString() ?? null,
       collectedAt: run.collectedAt?.toISOString() ?? null, finishedAt: run.finishedAt?.toISOString() ?? null,
       updatedAt: run.updatedAt.toISOString(),
@@ -282,9 +283,10 @@ export class IngestionRunsService {
     }
 
     // 발생 오류들을 안전한 로그 스키마 형태로 정규화
+    // 원본 예외를 고정 진단 값으로 바꾸고, 단계와 엔드포인트 이름을 포함한 실패 정보가 저장 형식에 맞는지 확인
     const failures: SafeIngestionFailure[] = errors.flatMap((error) => describeFailure(error, entry.stage))
-      .map(({ stage, reason, pageNum, attempts, httpStatus, code }) => {
-        const parsed = safeIngestionFailureSchema.safeParse({ stage, reason, pageNum, attempts, httpStatus, code });
+      .map(({ stage, reason, endpoint, pageNum, attempts, httpStatus, code }) => {
+        const parsed = safeIngestionFailureSchema.safeParse({ stage, reason, endpoint, pageNum, attempts, httpStatus, code });
         return parsed.success ? parsed.data : { stage: entry.stage, reason: 'UNEXPECTED_ERROR' };
       });
 

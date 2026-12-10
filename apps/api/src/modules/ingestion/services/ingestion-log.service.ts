@@ -1,6 +1,7 @@
 import { QueryFailedError } from 'typeorm';
-import type { IngestionCommitOutcome, IngestionRunStage, IngestionRunTrigger, IngestionSource, SafeIngestionFailure } from '@youth-kkultong/shared';
+import type { Gov24Endpoint, IngestionCommitOutcome, IngestionRunStage, IngestionRunTrigger, IngestionSource, SafeIngestionFailure } from '@youth-kkultong/shared';
 import { PolicyCollectionCommitError } from '../../policies/services/collection/policy-collection-write.service';
+import { Gov24Error } from '../gov24/gov24-page';
 import { IngestionError } from '../errors/ingestion-error';
 import { YouthCenterCollectionValidationError, YouthCenterPageValidationError } from '../youth-center/youth-center-page.validation';
 import { YouthCenterResponseValidationError } from '../youth-center/youth-center-response.schema';
@@ -34,6 +35,7 @@ export interface IngestionLogEntry {
   reviewCreatedCount: number | null;
   reviewSupersededCount: number | null;
   commitOutcome: IngestionCommitOutcome;
+  endpoint?: Gov24Endpoint;
   pageNum?: number;
   attempts?: number;
   saveAttempts: number;
@@ -45,6 +47,8 @@ export interface IngestionLogEntry {
 export function describeFailure(error: unknown, stage: IngestionRunStage): IngestionFailure[] {
   // 수집 작업과 연결 정리에서 함께 발생한 오류를 각각의 실패 정보로 펼침
   if (error instanceof AggregateError) return error.errors.flatMap((item: unknown) => describeFailure(item, stage));
+  // 정부24 오류의 진단 값에는 문제가 발생한 엔드포인트와 페이지도 포함될 수 있음
+  if (error instanceof Gov24Error) return [error.failure];
   if (error instanceof IngestionError) return [{
     stage: error.stage, reason: error.reason, policyId: error.policyId, fields: error.field ? [error.field] : undefined,
   }];
@@ -140,15 +144,21 @@ export class IngestionLogService {
       missingCount: entry.missingCount, reviewCreatedCount: entry.reviewCreatedCount,
       reviewSupersededCount: entry.reviewSupersededCount,
       commitOutcome: entry.commitOutcome,
-      pageNum: entry.pageNum, attempts: entry.attempts, saveAttempts: entry.saveAttempts, saved: entry.saved,
+      endpoint: entry.endpoint, pageNum: entry.pageNum, attempts: entry.attempts, saveAttempts: entry.saveAttempts, saved: entry.saved,
       failures: entry.failures?.map((failure) => ({
-        stage: failure.stage, reason: failure.reason, pageNum: failure.pageNum, attempts: failure.attempts,
+        stage: failure.stage, reason: failure.reason, endpoint: failure.endpoint, pageNum: failure.pageNum, attempts: failure.attempts,
         policyId: failure.policyId, fields: failure.fields, code: failure.code, httpStatus: failure.httpStatus,
       })),
     };
     // 정책 ID·필드명에 비밀값이 섞여 들어온 경우도 파일과 기본 로그에서 제거
     const password = new URL(this.environment.DATABASE_URL).password;
     const secrets = [this.environment.YOUTH_CENTER_API_KEY, this.environment.DATABASE_URL, password];
+    // 정부24는 설정에 넣은 키 문자열과 실제 인증 헤더에 쓰는 변환 후 값 모두 마스킹
+    const gov24Key = this.environment.GOV24_API_KEY?.trim();
+    if (gov24Key) {
+      secrets.push(gov24Key);
+      try { secrets.push(decodeURIComponent(gov24Key)); } catch { /* 확인한 원본 키를 제거 */ }
+    }
     try { secrets.push(decodeURIComponent(password)); } catch { /* 잘못 인코딩된 비밀번호는 원문으로 제거 */ }
     return JSON.stringify(record, (_key, value: unknown) => {
       if (typeof value !== 'string') return value;

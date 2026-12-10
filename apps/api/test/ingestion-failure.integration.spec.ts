@@ -15,6 +15,7 @@ import { createDataSource } from '../src/database/data-source';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
+import { Gov24Client } from '../src/modules/ingestion/gov24/gov24.client';
 import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
 import { YouthCenterClient } from '../src/modules/ingestion/youth-center/youth-center.client';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
@@ -93,7 +94,7 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
     repository = new PolicyRepository();
     const writer = createCollectionWriter({ ...environment, POLICY_IMPORT_BATCH_SIZE: 200 }, repository);
     save = jest.spyOn(writer, 'saveCollection');
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, directory), ...createRunServices(dataSource, new IngestionLogService(environment, directory)), new RegionRepository());
+    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, directory), ...createRunServices(dataSource, new IngestionLogService(environment, directory)), new RegionRepository(), new Gov24Client(environment));
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => response(input));
   });
 

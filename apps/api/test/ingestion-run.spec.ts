@@ -8,6 +8,7 @@ import { parseEnvironment } from '../src/common/environment';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 import { describeFailure, IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
+import { Gov24Client } from '../src/modules/ingestion/gov24/gov24.client';
 import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
 import { YouthCenterCollectionValidationError } from '../src/modules/ingestion/youth-center/youth-center-page.validation';
 import { YouthCenterClient } from '../src/modules/ingestion/youth-center/youth-center.client';
@@ -22,6 +23,7 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
   });
   let runner: QueryRunner;
   let service: IngestionService;
+  let youthCenterClient: YouthCenterClient;
   let writer: PolicyCollectionWriteService;
   let log: IngestionLogService;
   let records: IngestionLogEntry[];
@@ -78,7 +80,8 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
         stage: failures[0]?.stage ?? 'COMPLETE', failures });
     });
     jest.spyOn(RegionRepository.prototype, 'findActive').mockResolvedValue([]);
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository, new RegionRepository());
+    youthCenterClient = new YouthCenterClient(environment);
+    service = new IngestionService(youthCenterClient, lock, writer, log, runs, repository, new RegionRepository(), new Gov24Client(environment));
     fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
       resultCode: 200, resultMessage: '성공', result: {
         pagging: { totCount: 1, pageNum: 1, pageSize: 50 }, youthPolicyList: [{ plcyNo: 'p1', plcyNm: '검증 정책' }],
@@ -147,7 +150,7 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
   });
 
   it('전체 검증 오류를 기록하고 부분 결과를 저장하지 않는다', async () => {
-    jest.spyOn(service, 'collectPolicies').mockRejectedValueOnce(new YouthCenterCollectionValidationError('TOTAL_COUNT_MISMATCH', { expected: 2, actual: 1 }));
+    jest.spyOn(youthCenterClient, 'collectPolicies').mockRejectedValueOnce(new YouthCenterCollectionValidationError('TOTAL_COUNT_MISMATCH', { expected: 2, actual: 1 }));
     await expect(service.importPolicies()).rejects.toBeInstanceOf(YouthCenterCollectionValidationError);
     expect(records.at(-1)?.failures).toMatchObject([{ stage: 'COLLECTION_VALIDATION', reason: 'TOTAL_COUNT_MISMATCH' }]);
     expect(writer.saveCollection).not.toHaveBeenCalled();
@@ -155,7 +158,7 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
   });
 
   it('해시 오류도 정책 ID·필드만 기록하고 원본은 기록하지 않는다', async () => {
-    jest.spyOn(service, 'collectPolicies').mockResolvedValueOnce([{ plcyNo: 'p1', plcyNm: '검증', extra: undefined }]);
+    jest.spyOn(youthCenterClient, 'collectPolicies').mockResolvedValueOnce([{ plcyNo: 'p1', plcyNm: '검증', extra: undefined }]);
     await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
     expect(records.at(-1)?.failures).toMatchObject([{ stage: 'HASH', reason: 'INVALID_JSON_VALUE', policyId: 'p1' }]);
     expect(writer.saveCollection).not.toHaveBeenCalled();

@@ -13,8 +13,9 @@ export {
   batchRejectSchema, batchReviewSchema, batchReviewStatusSchema,
   missingPolicyQuerySchema, rejectReviewSchema, reviewActionSchema,
 } from './admin.schema.js';
+export { gov24Endpoints } from './admin-ingestion.js';
 export type {
-  IngestionCommitOutcome, IngestionRunListQuery, IngestionRunListResponse, IngestionRunRequest,
+  Gov24Endpoint, IngestionCommitOutcome, IngestionRunListQuery, IngestionRunListResponse, IngestionRunRequest,
   IngestionRunResponse, IngestionRunResult, IngestionRunStage, IngestionRunStatus, IngestionRunTrigger,
   IngestionRunView, IngestionSource,
   IngestionStatusQuery, IngestionStatusResponse, SafeIngestionFailure,

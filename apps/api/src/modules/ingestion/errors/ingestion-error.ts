@@ -16,7 +16,7 @@ export class IngestionError extends Error {
     readonly policyId?: string,
     readonly field?: string,
   ) {
-    super(`온통청년 ${stageNames[stage]}에 실패했습니다 (${reason}).`);
+    super(`수집 중 ${stageNames[stage]}에 실패했습니다 (${reason}).`);
     this.name = 'IngestionError';
   }
 }

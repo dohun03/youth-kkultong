@@ -31,6 +31,7 @@ services:
       TZ: Asia/Seoul
       # .env의 DB 설정으로 컨테이너 내부 접속 주소를 구성
       DATABASE_URL: "postgresql://${POSTGRES_USER:?로컬 .env에 POSTGRES_USER를 설정하세요}:${POSTGRES_PASSWORD:?로컬 .env에 POSTGRES_PASSWORD를 설정하세요}@db:5432/${POSTGRES_DB:?로컬 .env에 POSTGRES_DB를 설정하세요}"
+      GOV24_API_KEY: ${GOV24_API_KEY:-}
       YOUTH_CENTER_API_KEY: ${YOUTH_CENTER_API_KEY:-}
       YOUTH_CENTER_PAGE_SIZE: ${YOUTH_CENTER_PAGE_SIZE:-50}
       YOUTH_CENTER_REQUEST_DELAY_MS: ${YOUTH_CENTER_REQUEST_DELAY_MS:-3000}

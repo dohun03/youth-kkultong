@@ -27,6 +27,7 @@ const environmentSchema = z.object({
       return false;
     }
   }, '사용자·호스트·DB 이름을 포함한 PostgreSQL URL이 필요합니다.'),
+  GOV24_API_KEY: z.string().optional(),
   YOUTH_CENTER_API_KEY: z.string().trim().transform((value) => value || undefined).optional(),
   YOUTH_CENTER_PAGE_SIZE: positiveInteger.prefault('50'),
   YOUTH_CENTER_REQUEST_DELAY_MS: integerString

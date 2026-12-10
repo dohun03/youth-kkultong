@@ -14,6 +14,7 @@ import { createDataSource } from '../src/database/data-source';
 import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
+import { Gov24Client } from '../src/modules/ingestion/gov24/gov24.client';
 import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
 import { YouthCenterClient } from '../src/modules/ingestion/youth-center/youth-center.client';
 import type { YouthCenterRawPolicy } from '../src/modules/ingestion/youth-center/youth-center-response.schema';
@@ -68,7 +69,7 @@ describe('전체 수집·재수집 성공 경로의 실제 PostgreSQL 검증', (
       createCollectionWriter(environment, new PolicyRepository()),
       new IngestionLogService(environment, directory),
       ...createRunServices(dataSource, new IngestionLogService(environment, directory)),
-      new RegionRepository(),
+      new RegionRepository(), new Gov24Client(environment),
     );
   }
 

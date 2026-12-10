@@ -1,4 +1,5 @@
 import type { JsonValue } from '@youth-kkultong/shared';
+import { isValidCalendarDate } from '../normalization/policy-calendar';
 import { IngestionError } from '../errors/ingestion-error';
 import { commonTextV1, normalizeCategoriesV1, normalizePolicyTitleV1, normalizeYouthConditionStatesV1 } from '../normalization/policy-common-v1';
 import type { CommonRegion } from '../normalization/policy-common-v1';
@@ -87,14 +88,6 @@ function readAge(raw: YouthCenterRawPolicy, field: string): number | null {
 function readCodes(raw: YouthCenterRawPolicy, field: string): string[] | null {
   const value = readText(raw, field);
   return value === null ? null : value.split(',').map((code) => code.trim());
-}
-
-/** 윤년과 월별 일수를 비교해 실제 존재하는 날짜만 허용한다. */
-function isValidCalendarDate(year: number, month: number, day: number): boolean {
-  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return year >= 1 && year <= 9999 && month >= 1 && month <= 12
-    && day >= 1 && day <= daysInMonth[month - 1];
 }
 
 /** 날짜·시각을 검증, Date 객체나 UTC로 변환하지 않아 원본의 벽시계 시각을 유지한다. */
