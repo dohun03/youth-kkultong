@@ -14,15 +14,30 @@
 
 ## 1. 동작 흐름
 
-```text
-수집 자료 검증 → 저장 트랜잭션 시작 → 원본·누락·내용 검수 후보 저장
-  → 신규·증거 변경·재등장·새 누락 원본 선택 → 링크 대상·고유성의 영향 원본 추가
-  → 제목·기관·지원내용·정책 URL·정부24 참조 ID 비교
-  → UUID 순서로 쌍별 근거와 이력 저장 → 실행 증거 기록 → 커밋
-                                 실패 시 → 같은 트랜잭션 전체 롤백
+```mermaid
+flowchart TD
+  S["수집 · writePolicies"] --> C["changedDuplicateInputs · 다시 비교할 시작점"]
+  C --> R["refreshDuplicateRelationsV1 · 비교 상대와 링크 준비"]
+  M["최초 이관 · up"] -->|전체 원본| R
+  R --> P["findPairs · 가능한 쌍과 제목 점수"]
+  P --> E["pairEvidenceV1 · 쌍별 근거 코드"]
+  E --> W["saveEvidence · 기존 관계 갱신 또는 새 후보 생성"]
 ```
 
-최초 이관은 전체 원본에서 시작한다. 수집과 이관 모두 최근 관측 원본과 공개본 또는 대기 후보가 남은 누락 원본을 비교한다. 다른 출처의 수집과 저장을 직렬화하는 작업은 Step 5 범위다.
+| 순서 | 읽을 코드 | 입력 → 처리 결과 |
+|---|---|---|
+| 1 | [policy-collection-write.service.ts · `writePolicies`](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L109) | 수집 결과로 원본·누락·내용 검수 후보를 저장하고, 저장 전후 원본을 중복 탐지에 전달한다. |
+| 2 | [duplicate-relations-v1.repository.ts · `changedDuplicateInputs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L11) | 전후 원본을 비교해 신규·증거 변경·누락·복귀한 원본 ID와 영향받는 링크를 고른다. |
+| 이관 진입 | [1796943600000-seed-policy-duplicate-relations.ts · `up`](../../../apps/api/src/database/migrations/1796943600000-seed-policy-duplicate-relations.ts#L6) | 최초 이관은 변경 목록 없이 3번을 호출하므로 전체 원본에서 시작한다. |
+| 3 | [duplicate-relations-v1.repository.ts · `refreshDuplicateRelationsV1`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L95) | 원본을 1,000건씩 읽고 비교 가능한 상대와 링크를 준비한다. 미변경 원본도 다른 원본의 상대가 될 수 있다. |
+| 3 안에서 | [duplicate-evidence-v1.ts · `duplicateProfileV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L39) | 출처별 원문에서 제목·기관·자격·기간과 증거 지문을 만들고 policyLinkV1으로 정부24 링크의 ID를 읽는다. |
+| 4 | [duplicate-relations-v1.repository.ts · `findPairs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L187) | 시작 원본 200건씩 동일·유사 제목, 링크로 찾은 상대, 재평가할 기존 관계를 합쳐 UUID 순서의 쌍과 점수를 반환한다. |
+| 5 | [duplicate-evidence-v1.ts · `pairEvidenceV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L78) | 두 원본과 제목 점수에 출처별 기준을 적용해 해당 쌍의 근거 코드와 비교 결과를 만든다. |
+| 6 | [duplicate-relations-v1.repository.ts · `saveEvidence`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L39) | 최대 500쌍의 근거를 받아 달라진 관계의 판단·버전·이력을 갱신하고 새 후보는 검수 대기로 저장한다. |
+
+**국민취업지원제도 사례.** 온통청년 참고 링크의 구형 경로 끝에서 `policyLinkV1`이 서비스 ID `149200005007`을 추출했다. 비교 대상에 그 ID의 정부24 원본이 있어 두 원본을 한 쌍으로 조회했다. 제목 점수는 1.0이었다. `pairEvidenceV1`은 직접 ID 참조, 동일 제목, 유사 제목 세 근거를 반환했고 `saveEvidence`는 그 근거를 한 관계 행에 저장했다. 양쪽 원본과 관계 UUID는 5절에서 확인할 수 있다.
+
+수집에서는 원본·내용 검수 후보·중복 관계·실행 증거를 같은 트랜잭션에서 확정한다. 커밋 직전 실패하면 함께 롤백한다. 최초 이관에서는 이관 트랜잭션이 같은 탐지 함수를 호출한다.
 
 ## 2. 명세 대비 확인
 
@@ -86,10 +101,11 @@ GROUP BY code ORDER BY code;
 
 ## 5. 실제 입출력
 
-탐지 질의의 `Pair` 타입에서 `a`와 `b`는 UUID 순서대로 정렬한 양 끝 원본, `score`는 PostgreSQL 제목 유사도, `existing`은 기존 관계 여부다.
+탐지 질의의 `Pair` 타입에서 `leftId`와 `rightId`는 UUID 순서대로 정렬한 양 끝 원본, `score`는 PostgreSQL 제목 유사도, `existing`은 기존 관계 여부다.
 
 ```ts
-type Pair = { a: string; b: string; score: number; existing: boolean };
+type SourcePair = { leftId: string; rightId: string };
+type Pair = SourcePair & { score: number; existing: boolean };
 ```
 
 | 표본 · 온통청년 외부 ID / 정부24 서비스 ID | 관계 UUID | 제목 점수와 근거 |
@@ -115,3 +131,17 @@ type Pair = { a: string; b: string; score: number; existing: boolean };
 ## 8. 커밋
 
 `feat(mvp4-step4): 중복 후보 탐지와 기존 원본 이관`
+
+## 9. 12월 14일 코드 검수 후 재검증
+
+현행 지역 코드와 원본 페이지는 TypeORM 쿼리 빌더로 조회한다. 원본은 마지막 UUID 다음부터 1,000건씩 읽고, 같은 조회에서 공개본·대기 검수의 존재 여부로 비교 자격을 계산한다. `findPairs`는 PostgreSQL 제목 인덱스와 링크·기존 관계를 한 질의로 합친다. `saveEvidence`는 하나의 묶음에서 근거가 달라진 행의 이전 판단을 기록하고 새 쌍을 삽입한다. 두 SQL의 중간 결과마다 선택 조건과 다음 단계의 역할을 주석으로 표시했다.
+
+| 검사 | 실행과 결과 |
+|---|---|
+| 원본 전체에서 새로 탐지 | PostgreSQL 17의 `mvp4_step4_final`을 별도 DB `mvp4_step4_readability`로 복제했다. 복제본의 기존 관계를 임시 테이블에 보관하고 관계를 비운 뒤 수정된 최초 이관 함수를 실행했다. |
+| 수정 전후 결과 대조 | 양쪽 출처·외부 ID, 근거 전체(코드·점수·양쪽 지문·비교 결과), 판단·검수 여부, 버전·이력을 `EXCEPT ALL`로 양방향 비교했다. 재생성 1,411쌍, 이전 결과에서 사라진 행 0건, 새 결과에만 있는 행 0건이었다. |
+| 동일 입력 재수집 | 루트 CLI가 정부24 보관 응답 39회를 읽고 동일 10,898건, 내용 후보 생성·대체 각 0건으로 확정했다. 실행 ID는 `bac946b1-b513-49d4-860d-db9a65103a76`이다. 재수집 전후 관계 전체 행의 지문은 모두 `e5d1cea12a3857e7fe7213985b88fa29`였다. |
+| 집중 회귀 | 부분 엔티티만 등록한 이관, 묶음 조회, 누락·재등장과 근거 변경을 포함해 4개 파일 71건 통과. 401건 저장의 읽기 질의 16회 중 후보 조회는 200/200/1건의 3회였다. |
+| 전체 회귀와 빌드 | API 105개 파일 3,110건 전부 통과(345.6초). 공용 패키지·API·웹 타입 검사와 API 빌드 통과. |
+
+검증 로그는 `.local/mvp4-step4/readability/`에 있다.
