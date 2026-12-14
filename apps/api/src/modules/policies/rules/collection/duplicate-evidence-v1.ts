@@ -76,7 +76,7 @@ export function duplicateProfileV1(original: Original, activeRegions?: ReadonlyS
 type Profile = ReturnType<typeof duplicateProfileV1>;
 /** 실제 대상 ID가 있는 링크와 제목 점수를 독립적으로 평가해 해당 쌍의 근거를 합산 */
 export function pairEvidenceV1(left: Profile, right: Profile, titleScore: number, eligible: boolean,
-  targetIds: ReadonlySet<string>, ambiguousUrls: ReadonlySet<string>) {
+  availableGov24Ids: ReadonlySet<string>, ambiguousUrls: ReadonlySet<string>) {
   const compare = (a: string, b: string) => !a || !b ? 'UNKNOWN' : a === b ? 'MATCH' : 'DIFFERENT';
   const comparison = {
     agency: compare(left.agency, right.agency), benefit: compare(left.benefit, right.benefit),
@@ -90,7 +90,7 @@ export function pairEvidenceV1(left: Profile, right: Profile, titleScore: number
   if (eligible) {
     // ID 직접 참조와 정책 URL 공유는 독립 근거이므로 한 쌍에 함께 기록 가능
     if (crossSource && youth.links.some((link) => link.id === gov.externalId)) codes.push('CROSS_SOURCE_ID');
-    if (left.links.some((a) => targetIds.has(a.id) && !ambiguousUrls.has(a.url)
+    if (left.links.some((a) => availableGov24Ids.has(a.id) && !ambiguousUrls.has(a.url)
       && right.links.some((b) => a.url === b.url))) codes.push('POLICY_URL');
     const hasSupportingEvidence = comparison.agency === 'MATCH' || (comparison.benefit === 'MATCH' && [...left.benefit].length >= 20);
     if (left.normalizedTitle && left.normalizedTitle === right.normalizedTitle && (crossSource || hasSupportingEvidence || codes.length > 0)) {

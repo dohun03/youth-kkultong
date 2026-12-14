@@ -55,7 +55,7 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
   it('같은 관리자로 저장한 뒤 한 번만 확정하고 연결을 유지한다', async () => {
     expect(await save()).toEqual({ counts: { NEW: 1, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
       reviewCreatedCount: 1, reviewSupersededCount: 0 });
-    expect(duplicateRelations.refreshDuplicateRelationsV1).toHaveBeenCalledWith(manager, expect.objectContaining({ ids: expect.any(Set) }));
+    expect(duplicateRelations.refreshDuplicateRelationsV1).toHaveBeenCalledWith(manager, [{ previous: null, current: expect.objectContaining({ id: expect.any(String) }) }]);
     expect(runner.startTransaction).toHaveBeenCalledWith('READ COMMITTED');
     expect(runner.commitTransaction).toHaveBeenCalledTimes(1);
     expect(runner.release).not.toHaveBeenCalled();
@@ -143,5 +143,39 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
     await expect(save(async () => { throw new Error('비공개 오류'); })).resolves.toMatchObject({ counts: { NEW: 1 } });
     expect(stderr).toHaveBeenCalledWith('수집 진단 경고 SAVE_ATTEMPT_LOG_FAILED\n');
     expect(runner.commitTransaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('중복 재검사할 원본 선택', () => {
+  const at = new Date('2026-12-14T00:00:00Z');
+  const input = transformYouthCenterCollectionPolicy({ plcyNo: 'A', plcyNm: '청년 지원' }, new Map());
+  const previous: SourcePolicy = { ...input, id: '00000000-0000-4000-8000-000000000001',
+    duplicateGroupId: null, duplicateHidden: false, missingCount: 0,
+    firstCollectedAt: at, lastCollectedAt: at, lastCollectionResult: 'UNCHANGED', createdAt: at, updatedAt: at };
+
+  it('신규 원본에는 NULL 이전값과 현재 원본을 전달한다', () => {
+    expect(duplicateRelations.selectChangedDuplicateSources([], [previous]))
+      .toEqual([{ previous: null, current: previous }]);
+  });
+
+  it.each([[0, 1, true], [1, 0, true], [1, 2, false], [0, 0, false]])(
+    '누락 횟수 %i → %i에서 재검사 선택은 %s', (before, after, selected) => {
+      const old = { ...previous, missingCount: before };
+      const current = { ...previous, missingCount: after };
+      expect(duplicateRelations.selectChangedDuplicateSources([old], [current]))
+        .toEqual(selected ? [{ previous: old, current }] : []);
+    });
+
+  it('수정 시각만 바뀌면 생략하고 링크가 바뀌면 이전·현재 값을 전달한다', () => {
+    const timestampOnly = { ...previous, ...transformYouthCenterCollectionPolicy({
+      plcyNo: 'A', plcyNm: '청년 지원', lastMdfcnDt: '2026-12-14 10:00:00',
+    }, new Map()) };
+    expect(timestampOnly.contentHash).not.toBe(previous.contentHash);
+    expect(duplicateRelations.selectChangedDuplicateSources([previous], [timestampOnly])).toEqual([]);
+    const changed = { ...previous, ...transformYouthCenterCollectionPolicy({
+      plcyNo: 'A', plcyNm: '청년 지원', refUrlAddr1: 'https://www.gov.kr/portal/rcvfvrSvc/dtlEx/G01',
+    }, new Map()) };
+    expect(duplicateRelations.selectChangedDuplicateSources([previous], [changed]))
+      .toEqual([{ previous, current: changed }]);
   });
 });

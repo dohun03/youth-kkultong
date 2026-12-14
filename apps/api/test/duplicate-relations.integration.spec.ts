@@ -77,7 +77,7 @@ describe('수집 저장 트랜잭션의 중복 관계', () => {
     }
   });
 
-  it('미변경·미공개 누락 대기 원본이 새 정부24 ID를 참조하면 세 쌍을 만들고 URL 충돌을 재평가한다', async () => {
+  it('미변경·미공개 누락 대기 원본이 새 정부24 ID를 참조하면 세 쌍을 만든다', async () => {
     const a = youth('A','가', { refUrlAddr1: official });
     const b = youth('B','나', { aplyUrlAddr: official });
     await saveY(a,b);
@@ -96,6 +96,14 @@ describe('수집 저장 트랜잭션의 중복 관계', () => {
     await saveG(g);
     await saveY(a,b);
     expect(await pairs()).toEqual(first);
+  });
+
+  it('정부24 상세 URL의 식별 충돌이 생기고 해소되면 기존 쌍의 URL 근거를 갱신한다', async () => {
+    await saveY(youth('A','가', { refUrlAddr1: official }), youth('B','나', { aplyUrlAddr: official }));
+    const g = gov('G01','다', { 상세조회URL: official });
+    await saveG(g);
+    const first = await pairs();
+    expect(first).toHaveLength(3);
     const conflict = gov('G02','라', { 상세조회URL: official });
     await saveG(g,conflict);
     const withoutUrl = await pairs();

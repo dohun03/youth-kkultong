@@ -16,10 +16,11 @@
 
 ```mermaid
 flowchart TD
-  S["수집 · writePolicies"] --> C["changedDuplicateInputs · 다시 비교할 시작점"]
+  S["수집 · writePolicies"] --> C["selectChangedDuplicateSources · 다시 비교할 시작점"]
   C --> R["refreshDuplicateRelationsV1 · 비교 상대와 링크 준비"]
   M["최초 이관 · up"] -->|전체 원본| R
-  R --> P["findPairs · 가능한 쌍과 제목 점수"]
+  R --> A["selectDuplicateComparisonIds · 링크에 영향받는 원본까지 검사 대상 준비"]
+  A --> P["findPairs · 가능한 쌍과 제목 점수"]
   P --> E["pairEvidenceV1 · 쌍별 근거 코드"]
   E --> W["saveEvidence · 기존 관계 갱신 또는 새 후보 생성"]
 ```
@@ -27,13 +28,14 @@ flowchart TD
 | 순서 | 읽을 코드 | 입력 → 처리 결과 |
 |---|---|---|
 | 1 | [policy-collection-write.service.ts · `writePolicies`](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L109) | 수집 결과로 원본·누락·내용 검수 후보를 저장하고, 저장 전후 원본을 중복 탐지에 전달한다. |
-| 2 | [duplicate-relations-v1.repository.ts · `changedDuplicateInputs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L11) | 전후 원본을 비교해 신규·증거 변경·누락·복귀한 원본 ID와 영향받는 링크를 고른다. |
+| 2 | [duplicate-relations-v1.repository.ts · `selectChangedDuplicateSources`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L15) | 전후 원본을 비교해 신규·중복 근거 변경·누락·복귀한 원본의 `{ previous, current }` 배열을 반환한다. 신규의 previous는 NULL이다. |
 | 이관 진입 | [1796943600000-seed-policy-duplicate-relations.ts · `up`](../../../apps/api/src/database/migrations/1796943600000-seed-policy-duplicate-relations.ts#L6) | 최초 이관은 변경 목록 없이 3번을 호출하므로 전체 원본에서 시작한다. |
-| 3 | [duplicate-relations-v1.repository.ts · `refreshDuplicateRelationsV1`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L95) | 원본을 1,000건씩 읽고 비교 가능한 상대와 링크를 준비한다. 미변경 원본도 다른 원본의 상대가 될 수 있다. |
+| 3 | [duplicate-relations-v1.repository.ts · `refreshDuplicateRelationsV1`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L127) | 원본을 1,000건씩 읽고 비교 가능한 상대와 링크를 준비한다. 미변경 원본도 다른 원본의 상대가 될 수 있다. |
 | 3 안에서 | [duplicate-evidence-v1.ts · `duplicateProfileV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L39) | 출처별 원문에서 제목·기관·자격·기간과 증거 지문을 만들고 policyLinkV1으로 정부24 링크의 ID를 읽는다. |
-| 4 | [duplicate-relations-v1.repository.ts · `findPairs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L187) | 시작 원본 200건씩 동일·유사 제목, 링크로 찾은 상대, 재평가할 기존 관계를 합쳐 UUID 순서의 쌍과 점수를 반환한다. |
+| 3 안에서 | [duplicate-relations-v1.repository.ts · `selectDuplicateComparisonIds`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L37) | 변경 원본을 시작점으로 삼고 정부24 ID·이전 URL·현재 URL을 참조하는 원본을 추가한다. 링크 영향 검사는 이 단계에서 수행한다. |
+| 4 | [duplicate-relations-v1.repository.ts · `findPairs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L219) | 시작 원본 200건씩 동일·유사 제목, 링크로 찾은 상대, 재평가할 기존 관계를 합쳐 UUID 순서의 쌍과 점수를 반환한다. |
 | 5 | [duplicate-evidence-v1.ts · `pairEvidenceV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L78) | 두 원본과 제목 점수에 출처별 기준을 적용해 해당 쌍의 근거 코드와 비교 결과를 만든다. |
-| 6 | [duplicate-relations-v1.repository.ts · `saveEvidence`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L39) | 최대 500쌍의 근거를 받아 달라진 관계의 판단·버전·이력을 갱신하고 새 후보는 검수 대기로 저장한다. |
+| 6 | [duplicate-relations-v1.repository.ts · `saveEvidence`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L71) | 최대 500쌍의 근거를 받아 달라진 관계의 판단·버전·이력을 갱신하고 새 후보는 검수 대기로 저장한다. |
 
 **국민취업지원제도 사례.** 온통청년 참고 링크의 구형 경로 끝에서 `policyLinkV1`이 서비스 ID `149200005007`을 추출했다. 비교 대상에 그 ID의 정부24 원본이 있어 두 원본을 한 쌍으로 조회했다. 제목 점수는 1.0이었다. `pairEvidenceV1`은 직접 ID 참조, 동일 제목, 유사 제목 세 근거를 반환했고 `saveEvidence`는 그 근거를 한 관계 행에 저장했다. 양쪽 원본과 관계 UUID는 5절에서 확인할 수 있다.
 
@@ -145,3 +147,19 @@ type Pair = SourcePair & { score: number; existing: boolean };
 | 전체 회귀와 빌드 | API 105개 파일 3,110건 전부 통과(345.6초). 공용 패키지·API·웹 타입 검사와 API 빌드 통과. |
 
 검증 로그는 `.local/mvp4-step4/readability/`에 있다.
+
+## 10. 변경 원본 선택과 비교 대상 준비 분리
+
+`selectChangedDuplicateSources`는 해당 출처의 수집 전후 원본 전체에서 신규·중복 근거 변경·누락·복귀한 원본을 고르고 `{ previous, current }` 배열을 반환한다. `previous`는 신규 원본일 때 NULL이다. 같은 원본의 이전 값과 현재 값을 묶어 예전 링크도 다음 단계에서 확인할 수 있게 했다. 작업 전에 추가돼 있던 선택 조건 설명 주석의 의미를 이 흐름에 반영했다.
+
+`refreshDuplicateRelationsV1`이 비교용 원본을 읽은 뒤 `selectDuplicateComparisonIds`를 호출한다. 이 함수는 변경 원본의 UUID에서 시작해, 바뀐 정부24 서비스 ID와 이전·현재 상세 URL을 참조하는 원본까지 검사 대상에 추가한다. 이후 `findPairs → pairEvidenceV1 → saveEvidence` 순서로 쌍을 찾고 판정·저장한다.
+
+| 검증 | 실행 결과 |
+|---|---|
+| 빌드·타입 | `npm run build --workspace apps/api`, `npm run typecheck` 통과 |
+| 집중 회귀 | 저장 트랜잭션, 선택 조건, 중복 근거, 최초 이관과 401건 묶음 조회 등 5개 파일 107건 통과 |
+| 전량 비교 | 전용 복제 DB `mvp4_step4_selection`에서 기존 관계와 새로 생성한 관계의 출처·외부 ID·근거·판단·버전·이력을 양방향 `EXCEPT ALL`로 대조했다. 총 1,411쌍, 누락 0건, 추가 0건이었다. |
+| 루트 CLI 동일 재수집 | 정부24 보관 응답 39회, 동일 10,898건, 검수 후보 생성·대체 각 0건으로 확정했다. 실행 ID는 `23df5317-0b61-44a2-a79f-571d9f0607b8`이다. |
+| 관계 전체 행 지문 | 재수집 전후 모두 `49c03d83ffe7842e304457b7c9371482`로 일치했다. |
+
+현재 수정의 실행 증거는 `.local/mvp4-step4/source-selection/`의 `build.log`, `typecheck.log`, `focused.log`, `comparison.log`, `repeat.log`, `before-repeat.txt`, `after-repeat.txt`에 있다. 전체 API 3,110건 회귀는 9절의 이전 수정 결과이며, 이번에는 위 집중 회귀와 실제 전량 입력을 검증했다.
