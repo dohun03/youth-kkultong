@@ -5,7 +5,7 @@ import type { SourcePolicy } from '../../entities/source-policy.entity';
 type Original = Pick<SourcePolicy, 'source' | 'externalId' | 'title' | 'normalizedTitle' | 'rawJson'>;
 export const duplicateRuleVersion = 1;
 
-/** 정부24의 두 상세 주소만 허용하고 서비스 식별자와 정규 URL을 함께 추출 */
+/** 정부24 상세 링크를 검사해 서비스 ID와 비교용 URL을 반환 */
 export function policyLinkV1(raw: unknown) {
   const text = commonTextV1(raw);
   if (!text || !/^https?:\/\/(?:www|plus)\.gov\.kr(?::\d+)?\//i.test(text)
@@ -35,7 +35,7 @@ const youthQualifications = ['sprtTrgtAgeLmtYn', 'sprtTrgtMinAge', 'sprtTrgtMaxA
   'plcyMajorCd', 'mrgSttsCd', 'sbizCd', 'earnCndSeCd', 'earnMinAmt', 'earnMaxAmt', 'earnEtcCn',
   'addAplyQlfcCndCn', 'ptcpPrpTrgtCn', 'zipCd'];
 
-/** 원본 중 탐지와 재검수에 필요한 값만 추출. 수집 시각과 조회수가 바뀌어도 같은 지문을 유지 */
+/** 중복 비교에 쓸 원본 필드와 변경 감지용 해시를 생성 */
 export function duplicateProfileV1(original: Original, activeRegions?: ReadonlySet<string>) {
   const { rawJson: raw, source, externalId, normalizedTitle } = original;
   const youth = source === 'youthcenter';
@@ -74,7 +74,7 @@ export function duplicateProfileV1(original: Original, activeRegions?: ReadonlyS
 }
 
 type Profile = ReturnType<typeof duplicateProfileV1>;
-/** 실제 대상 ID가 있는 링크와 제목 점수를 독립적으로 평가해 해당 쌍의 근거를 합산 */
+/** 두 원본이 중복 후보인지 판정하고 판단 근거를 반환 */
 export function pairEvidenceV1(left: Profile, right: Profile, titleScore: number, eligible: boolean,
   availableGov24Ids: ReadonlySet<string>, ambiguousUrls: ReadonlySet<string>) {
   const compare = (a: string, b: string) => !a || !b ? 'UNKNOWN' : a === b ? 'MATCH' : 'DIFFERENT';

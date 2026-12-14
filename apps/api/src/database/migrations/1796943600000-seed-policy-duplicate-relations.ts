@@ -1,7 +1,7 @@
 import type { MigrationInterface, QueryRunner } from 'typeorm';
 import { refreshDuplicateRelationsV1 } from '../../modules/policies/repositories/duplicate-relations-v1.repository';
 
-/** 기존 원본과 남아 있는 공개·대기 상태에서 최초 중복 쌍을 생성 */
+/** 기존 정책 원본을 비교해 첫 중복 후보 관계를 생성 */
 export class SeedPolicyDuplicateRelations1796943600000 implements MigrationInterface {
   async up(runner: QueryRunner): Promise<void> {
     await refreshDuplicateRelationsV1(runner.manager);

@@ -8,16 +8,13 @@ type DuplicateSourceChange = { previous: SourcePolicy | null; current: SourcePol
 type SourcePair = { leftId: string; rightId: string };
 type Pair = SourcePair & { score: number; existing: boolean };
 
-/**
- * 해당 출처의 수집 전후 원본 전체에서 신규·중복 근거 변경·누락·복귀한 원본을 선택.
- * 다음 단계에서 이전 URL의 영향도 확인할 수 있도록 이전 값과 현재 값을 함께 반환.
- */
+/** 수집 전후를 비교해 중복 검사를 다시 할 원본을 선택 */
 export function selectChangedDuplicateSources(previous: SourcePolicy[], current: SourcePolicy[]): DuplicateSourceChange[] {
   // 같은 UUID의 이전 원본을 찾아 수집 전후 비교
   const before = new Map(previous.map((policy) => [policy.id, policy]));
   const changedSources: DuplicateSourceChange[] = [];
 
-  // 이번 응답에 빠진 원본도 포함해 누락·복귀 여부를 확인
+  // 해당 출처의 원본 전체를 순회하며 이번 수집에서 빠졌거나 다시 수집됐는지도 확인
   for (const row of current) {
     const old = before.get(row.id);
     if (old) {
@@ -27,13 +24,13 @@ export function selectChangedDuplicateSources(previous: SourcePolicy[], current:
         || duplicateProfileV1(row).hash === duplicateProfileV1(old).hash;
       if (!missingStateChanged && evidenceUnchanged) continue;
     }
-    // 신규이거나 중복 근거·누락 상태가 바뀐 원본을 다음 단계로 전달
+    // 중복 검사를 다시 할 원본의 이전 값과 현재 값을 함께 전달
     changedSources.push({ previous: old ?? null, current: row });
   }
   return changedSources;
 }
 
-/** 변경 원본과 그 정부24 링크에 영향받는 원본까지 비교 시작점에 포함 */
+/** 변경된 원본과 관련 링크를 참조하는 원본의 ID를 모아 중복 검사 대상을 준비 */
 function selectDuplicateComparisonIds(
   changedSources: readonly DuplicateSourceChange[] | undefined,
   profiles: ReadonlyMap<string, ReturnType<typeof duplicateProfileV1>>,
@@ -52,7 +49,7 @@ function selectDuplicateComparisonIds(
       if (link) changedGov24Urls.add(link.url);
     }
   }
-  // 예전 URL과 새 URL 양쪽을 확인해 기존 관계의 근거 소멸과 새 근거 발생을 반영
+  // 변경 전후의 URL을 참조하는 원본도 검사 대상에 추가
   for (const [id, profile] of profiles) {
     if (profile.links.some((link) => changedGov24Ids.has(link.id) || changedGov24Urls.has(link.url))) {
       affectedIds.add(id);
@@ -61,13 +58,13 @@ function selectDuplicateComparisonIds(
   return affectedIds;
 }
 
-/** 정부24가 자기 상세 주소로 제시한 값. 신청 주소와 구별해 같은 URL의 식별 충돌을 검사 */
+/** 정부24 원본의 공식 상세 URL에서 서비스 ID와 비교용 URL을 추출 */
 function officialLink(row: Original) {
   const list = row.rawJson.serviceList;
   return list && typeof list === 'object' && !Array.isArray(list) ? policyLinkV1(list.상세조회URL) : null;
 }
 
-/** 기존 판단을 보존하면서 현재 근거를 일괄 반영. 변경된 근거와 재검수 전이는 이전 버전과 함께 기록 */
+/** 중복 후보 관계를 생성하고 기존 관계의 근거와 검수 상태를 갱신 */
 async function saveEvidence(manager: EntityManager, table: string,
   batch: (SourcePair & { evidence: ReturnType<typeof pairEvidenceV1> })[]) {
   await manager.query(`
@@ -76,7 +73,7 @@ async function saveEvidence(manager: EntityManager, table: string,
       SELECT "leftId" AS left_id, "rightId" AS right_id, evidence, jsonb_array_length(evidence->'codes') > 0 AS candidate
       FROM jsonb_to_recordset($1::jsonb) AS x("leftId" uuid, "rightId" uuid, evidence jsonb)
     ), transitions AS (
-      -- 근거가 달라진 기존 쌍만 선택. 별개·해제 판단도 새 근거가 생기면 검수 대기로 전환
+      -- 기존 관계 중 근거가 바뀐 행을 선택하고, 새 근거가 생긴 별개·해제 관계는 대기로 전환
       SELECT i.*, r.id,
         CASE WHEN r.decision IN ('DISTINCT','UNLINKED') AND i.candidate AND (
           r.evidence->'leftHash' IS DISTINCT FROM i.evidence->'leftHash'
@@ -106,7 +103,7 @@ async function saveEvidence(manager: EntityManager, table: string,
   `, [JSON.stringify(batch)]);
 }
 
-/** 마지막으로 읽은 UUID 다음부터 원본 한 페이지와 비교 자격을 함께 조회 */
+/** 정책 원본을 1,000건씩 읽고 각 원본의 비교 가능 여부를 함께 반환 */
 async function readOriginalPage(manager: EntityManager, schemaName: string, lastId: string | null) {
   const schema = manager.dataSource.driver.escape(schemaName);
   // 이번 수집에서 빠져도 공개본이나 검수 대기가 남아 있으면 마지막 원문으로 비교
@@ -123,7 +120,7 @@ async function readOriginalPage(manager: EntityManager, schemaName: string, last
   return query.getRawMany<Original & { eligible: boolean }>();
 }
 
-/** 이관과 수집이 같은 트랜잭션에서 사용하는 1판 탐지. 이관은 전체, 수집은 영향 원본에서 비교를 시작 */
+/** 정책 원본을 비교해 중복 후보 관계를 갱신 */
 export async function refreshDuplicateRelationsV1(manager: EntityManager, changedSources?: readonly DuplicateSourceChange[]) {
   if (changedSources?.length === 0) return;
   if (!manager.queryRunner?.isTransactionActive) throw new Error('중복 탐지에는 열린 트랜잭션이 필요합니다.');
@@ -142,7 +139,7 @@ export async function refreshDuplicateRelationsV1(manager: EntityManager, change
   const govIds = new Map<string, string>();
   const byUrl = new Map<string, Set<string>>();
   const ambiguousUrls = new Set<string>();
-  // 원문은 한 묶음씩 읽고 비교에 필요한 값만 유지. 미공개 대기 원본도 마지막 관측값으로 비교
+  // 원본을 1,000건씩 읽고 제목, 기관, 링크 등 비교에 쓸 정보를 준비
   let last: string | null = null;
   for (;;) {
     const rows = await readOriginalPage(manager, schemaName, last);
@@ -166,7 +163,7 @@ export async function refreshDuplicateRelationsV1(manager: EntityManager, change
     last = rows[rows.length - 1].id;
   }
 
-  // 1단계에서 고른 변경 원본을 바탕으로 링크에 영향받는 원본까지 비교 시작점을 준비
+  // 변경 원본과 관련 링크를 참조하는 원본의 ID를 모아 검사 대상을 확정
   const affectedIds = selectDuplicateComparisonIds(changedSources, profiles);
 
   // 제목이 전혀 달라도 링크 근거가 있으면 후보 질의에 포함
@@ -215,7 +212,7 @@ export async function refreshDuplicateRelationsV1(manager: EntityManager, change
   }
 }
 
-/** 묶음별 B-tree 동일 제목, GIN 유사 제목, 링크 후보와 재평가할 기존 관계를 조회 */
+/** 중복 여부를 검사할 원본 쌍과 제목 유사도를 조회 */
 async function findPairs(manager: EntityManager, sources: string, relations: string, ids: string[],
   linkPairs: SourcePair[]): Promise<Pair[]> {
   return manager.query(`
