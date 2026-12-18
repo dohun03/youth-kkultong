@@ -77,16 +77,21 @@ describe('수집 저장 트랜잭션의 중복 관계', () => {
     }
   });
 
-  it('미변경·미공개 누락 대기 원본이 새 정부24 ID를 참조하면 세 쌍을 만든다', async () => {
+  it('같은 상세 URL을 공유한 두 원본은 정부24 수집 전에 후보가 되고 수집 후에도 관계를 유지한다', async () => {
     const a = youth('A','가', { refUrlAddr1: official });
     const b = youth('B','나', { aplyUrlAddr: official });
     await saveY(a,b);
+    const initial = await pairs();
+    expect(initial).toHaveLength(1);
+    expect(initial[0].evidence.codes).toEqual(['POLICY_URL']);
+    // A가 수집에서 빠져도 대기 중인 검수 후보가 있으므로 비교 대상에 남음
     await saveY(b);
-    expect(await pairs()).toHaveLength(0);
+    expect(await pairs()).toEqual(initial);
     const g = gov('G01','다', { 상세조회URL: official });
     await saveG(g);
     const first = await pairs();
     expect(first).toHaveLength(3);
+    expect(first).toContainEqual(initial[0]);
     for (const row of first) {
       expect(row.left_source_policy_id < row.right_source_policy_id).toBe(true);
       expect(row.evidence.codes).toEqual([row.a,row.b].includes('G01') ? ['CROSS_SOURCE_ID','POLICY_URL'] : ['POLICY_URL']);
@@ -98,21 +103,51 @@ describe('수집 저장 트랜잭션의 중복 관계', () => {
     expect(await pairs()).toEqual(first);
   });
 
-  it('정부24 상세 URL의 식별 충돌이 생기고 해소되면 기존 쌍의 URL 근거를 갱신한다', async () => {
-    await saveY(youth('A','가', { refUrlAddr1: official }), youth('B','나', { aplyUrlAddr: official }));
-    const g = gov('G01','다', { 상세조회URL: official });
-    await saveG(g);
+  it('정부24 원본에 상세 URL이 없어도 두 출처의 수집 순서와 무관하게 서비스 ID로 연결한다', async () => {
+    const a = youth('A', '가', { refUrlAddr1: official });
+    const b = youth('B', '나', { refUrlAddr1: official.replace('G01', 'G02') });
+    const g1 = gov('G01', '다');
+    const g2 = gov('G02', '라');
+    await saveG(g1);
+    await saveY(a, b);
+    const first = await pairs();
+    expect(first).toHaveLength(1);
+    expect([first[0].a, first[0].b].sort()).toEqual(['A', 'G01']);
+
+    await saveG(g1, g2);
+    const result = await pairs();
+    expect(result).toHaveLength(2);
+    expect(result).toContainEqual(first[0]);
+    expect(result.map(({ a, b }) => [a, b].sort())).toContainEqual(['B', 'G02']);
+    for (const row of result) expect(row.evidence.codes).toEqual(['CROSS_SOURCE_ID']);
+  });
+
+  it('A의 링크만 바뀌면 A가 포함된 관계만 갱신하고 B와 C의 관계는 유지한다', async () => {
+    const a = youth('A', '가', { refUrlAddr1: official, refUrlAddr2: official });
+    const b = youth('B', '나', { aplyUrlAddr: official });
+    const c = gov('G02', '다', { 상세조회URL: official });
+    await saveY(a, b);
+    const [ab] = await pairs();
+    await saveG(c);
     const first = await pairs();
     expect(first).toHaveLength(3);
-    const conflict = gov('G02','라', { 상세조회URL: official });
-    await saveG(g,conflict);
-    const withoutUrl = await pairs();
-    expect(withoutUrl.every((r) => !r.evidence.codes.includes('POLICY_URL'))).toBe(true);
-    expect(withoutUrl.find((r) => ![r.a,r.b].includes('G01'))).toMatchObject({
-      is_candidate: false, needs_review: false, revision: 2, decision: 'UNDECIDED',
-    });
-    await saveG(g,gov('G02','라'));
-    expect((await pairs()).map((r) => r.evidence.codes)).toEqual(first.map((r) => r.evidence.codes));
+    expect(first).toContainEqual(ab);
+    const bc = first.find((row) => ![row.a, row.b].includes('A'));
+    expect(bc?.evidence.codes).toEqual(['POLICY_URL']);
+
+    await saveY(youth('A', '가'), b);
+    const result = await pairs();
+    expect(result).toHaveLength(3);
+    expect(result).toContainEqual(bc);
+    for (const row of result.filter((r) => [r.a, r.b].includes('A'))) {
+      expect(row).toMatchObject({
+        is_candidate: false, needs_review: false, revision: 2, decision: 'UNDECIDED', evidence: { codes: [] },
+      });
+    }
+    await saveY(a, b);
+    const restored = await pairs();
+    expect(restored).toContainEqual(bc);
+    expect(restored.map((r) => r.evidence.codes)).toEqual(first.map((r) => r.evidence.codes));
   });
 
   it('시각·조회수는 판단을 유지하고, 자격 변경은 재검수 이력과 기존 그룹을 함께 보존한다', async () => {

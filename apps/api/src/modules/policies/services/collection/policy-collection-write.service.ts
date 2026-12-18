@@ -6,7 +6,7 @@ import { ENVIRONMENT } from '../../../../common/environment';
 import type { Environment } from '../../../../common/environment';
 import { classifyPolicyCollection } from '../../rules/collection/policy-collection';
 import { decidePolicyReview } from '../../rules/reviews/policy-review-decision';
-import { selectChangedDuplicateSources, refreshDuplicateRelationsV1 } from '../../repositories/duplicate-relations-v1.repository';
+import { selectChangedDuplicateSourceIds, refreshDuplicateRelationsV1 } from '../../repositories/duplicate-relations-v1.repository';
 import { SourcePolicyRepository } from '../../repositories/source-policy.repository';
 import { PolicyRepository } from '../../repositories/policy.repository';
 import type { PublicPolicySnapshot } from '../../repositories/policy.repository';
@@ -176,10 +176,9 @@ export class PolicyCollectionWriteService {
     // 새 원본으로 대체된 대기 후보를 종료 처리하고, 새로 검수가 필요한 원본의 후보 저장
     await this.reviewsWriteService.saveReviewChanges(manager, superseded, candidates, new Date());
 
-    // 중복 검사를 다시 할 원본을 선택
-    const changedSources = selectChangedDuplicateSources(previous, current);
-    // 선택한 원본과 관련 정책을 비교해 중복 후보 관계를 갱신
-    await refreshDuplicateRelationsV1(manager, changedSources);
+    // 수집 전후를 비교해 중복 검사를 다시 할 원본 ID만 전달
+    const changedIds = selectChangedDuplicateSourceIds(previous, current);
+    await refreshDuplicateRelationsV1(manager, changedIds);
 
     return {
       counts: plan.counts,

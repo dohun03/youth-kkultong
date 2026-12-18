@@ -1,18 +1,16 @@
 import type { EntityManager } from 'typeorm';
 import type { SourcePolicy } from '../entities/source-policy.entity';
-import { duplicateProfileV1, pairEvidenceV1, policyLinkV1 } from '../rules/collection/duplicate-evidence-v1';
+import { duplicateProfileV1, pairEvidenceV1 } from '../rules/collection/duplicate-evidence-v1';
 
 type Original = Pick<SourcePolicy, 'id' | 'source' | 'externalId' | 'title' | 'normalizedTitle' | 'rawJson'>;
-/** 다시 중복 검사할 원본의 수집 전후 값. 신규 원본의 이전 값은 NULL */
-type DuplicateSourceChange = { previous: SourcePolicy | null; current: SourcePolicy };
 type SourcePair = { leftId: string; rightId: string };
 type Pair = SourcePair & { score: number; existing: boolean };
 
-/** 수집 전후를 비교해 중복 검사를 다시 할 원본을 선택 */
-export function selectChangedDuplicateSources(previous: SourcePolicy[], current: SourcePolicy[]): DuplicateSourceChange[] {
+/** 수집 전후를 비교해 중복 검사를 다시 할 원본 ID를 반환 */
+export function selectChangedDuplicateSourceIds(previous: SourcePolicy[], current: SourcePolicy[]): string[] {
   // 같은 UUID의 이전 원본을 찾아 수집 전후 비교
   const before = new Map(previous.map((policy) => [policy.id, policy]));
-  const changedSources: DuplicateSourceChange[] = [];
+  const changedIds: string[] = [];
 
   // 해당 출처의 원본 전체를 순회하며 이번 수집에서 빠졌거나 다시 수집됐는지도 확인
   for (const row of current) {
@@ -24,44 +22,9 @@ export function selectChangedDuplicateSources(previous: SourcePolicy[], current:
         || duplicateProfileV1(row).hash === duplicateProfileV1(old).hash;
       if (!missingStateChanged && evidenceUnchanged) continue;
     }
-    // 중복 검사를 다시 할 원본의 이전 값과 현재 값을 함께 전달
-    changedSources.push({ previous: old ?? null, current: row });
+    changedIds.push(row.id);
   }
-  return changedSources;
-}
-
-/** 변경된 원본과 관련 링크를 참조하는 원본의 ID를 모아 중복 검사 대상을 준비 */
-function selectDuplicateComparisonIds(
-  changedSources: readonly DuplicateSourceChange[] | undefined,
-  profiles: ReadonlyMap<string, ReturnType<typeof duplicateProfileV1>>,
-): Set<string> {
-  // 최초 이관은 저장된 원본 전체에서 비교를 시작
-  if (changedSources === undefined) return new Set(profiles.keys());
-  const affectedIds = new Set(changedSources.map(({ current }) => current.id));
-  const changedGov24Ids = new Set<string>();
-  const changedGov24Urls = new Set<string>();
-  for (const { previous, current } of changedSources) {
-    if (current.source !== 'gov24') continue;
-    // 정부24 정책이 새로 들어오거나 바뀌면 그 ID를 참조하던 정책도 재검사
-    changedGov24Ids.add(current.externalId);
-    for (const original of previous ? [previous, current] : [current]) {
-      const link = officialLink(original);
-      if (link) changedGov24Urls.add(link.url);
-    }
-  }
-  // 변경 전후의 URL을 참조하는 원본도 검사 대상에 추가
-  for (const [id, profile] of profiles) {
-    if (profile.links.some((link) => changedGov24Ids.has(link.id) || changedGov24Urls.has(link.url))) {
-      affectedIds.add(id);
-    }
-  }
-  return affectedIds;
-}
-
-/** 정부24 원본의 공식 상세 URL에서 서비스 ID와 비교용 URL을 추출 */
-function officialLink(row: Original) {
-  const list = row.rawJson.serviceList;
-  return list && typeof list === 'object' && !Array.isArray(list) ? policyLinkV1(list.상세조회URL) : null;
+  return changedIds;
 }
 
 /** 중복 후보 관계를 생성하고 기존 관계의 근거와 검수 상태를 갱신 */
@@ -120,25 +83,36 @@ async function readOriginalPage(manager: EntityManager, schemaName: string, last
   return query.getRawMany<Original & { eligible: boolean }>();
 }
 
-/** 정책 원본을 비교해 중복 후보 관계를 갱신 */
-export async function refreshDuplicateRelationsV1(manager: EntityManager, changedSources?: readonly DuplicateSourceChange[]) {
-  if (changedSources?.length === 0) return;
+/** 변경 원본과 저장된 다른 원본을 비교해 중복 후보 관계를 갱신 */
+export async function refreshDuplicateRelationsV1(manager: EntityManager, changedIds?: readonly string[]) {
+  if (changedIds?.length === 0) return;
   if (!manager.queryRunner?.isTransactionActive) throw new Error('중복 탐지에는 열린 트랜잭션이 필요합니다.');
   const options = manager.dataSource.options;
   const schemaName = 'schema' in options && options.schema ? options.schema : 'public';
   const schema = manager.dataSource.driver.escape(schemaName);
   const sources = `${schema}.source_policies`;
   const relations = `${schema}.policy_duplicate_relations`;
-  // 과거 이관과 부분 엔티티 등록 테스트에서도 같은 스키마의 실제 테이블을 조회
+  // 관리자에게 보여 줄 지역 비교 결과에는 현행 지역 코드만 사용
   const regionRows = await manager.createQueryBuilder().from(`${schemaName}.regions`, 'region')
     .select('region.code', 'code').where('region.is_active = true').getRawMany<{ code: string }>();
   const activeRegions = new Set(regionRows.map(({ code }) => code));
   const profiles = new Map<string, ReturnType<typeof duplicateProfileV1>>();
-  // 다른 원본의 비교 상대가 될 수 있는 전체 집합
+  // 누락 원본도 기존 관계를 갱신하려면 비교 정보가 필요하므로 비교 자격은 별도로 기록
   const eligibleIds = new Set<string>();
+  // 온통청년 링크의 서비스 ID로 정부24 원본을 조회
   const govIds = new Map<string, string>();
+  // 정부24가 나중에 수집되면 서비스 ID로 기존 온통청년 원본을 조회
+  const youthByGovId = new Map<string, Set<string>>();
+  // 같은 정부24 상세 URL을 참조하는 원본을 조회
   const byUrl = new Map<string, Set<string>>();
-  const ambiguousUrls = new Set<string>();
+
+  // 같은 링크를 여러 필드에 적은 원본은 한 번만 등록
+  function addReference(index: Map<string, Set<string>>, key: string, id: string) {
+    const ids = index.get(key) ?? new Set<string>();
+    ids.add(id);
+    index.set(key, ids);
+  }
+
   // 원본을 1,000건씩 읽고 제목, 기관, 링크 등 비교에 쓸 정보를 준비
   let last: string | null = null;
   for (;;) {
@@ -148,63 +122,53 @@ export async function refreshDuplicateRelationsV1(manager: EntityManager, change
       profiles.set(row.id, profile);
       if (!row.eligible) continue;
       eligibleIds.add(row.id);
-      if (row.source === 'gov24') {
-        govIds.set(row.externalId, row.id);
-        const claimed = officialLink(row);
-        if (claimed && claimed.id !== row.externalId) ambiguousUrls.add(claimed.url);
-      }
-      for (const { url } of profile.links) {
-        const owners = byUrl.get(url) ?? new Set<string>();
-        owners.add(row.id);
-        byUrl.set(url, owners);
+      if (row.source === 'gov24') govIds.set(row.externalId, row.id);
+
+      for (const link of profile.links) {
+        addReference(byUrl, link.url, row.id);
+        if (row.source === 'youthcenter') addReference(youthByGovId, link.id, row.id);
       }
     }
     if (rows.length < 1000) break;
     last = rows[rows.length - 1].id;
   }
 
-  // 변경 원본과 관련 링크를 참조하는 원본의 ID를 모아 검사 대상을 확정
-  const affectedIds = selectDuplicateComparisonIds(changedSources, profiles);
-
-  // 제목이 전혀 달라도 링크 근거가 있으면 후보 질의에 포함
-  const linkPairsByOwner = new Map<string, Set<string>>();
-  const addLinkPair = (sourceId: string, otherId: string | undefined) => {
-    if (!otherId || sourceId === otherId) return;
-    // 양쪽 모두 재검사 대상이면 작은 UUID 쪽 묶음에서 한 번만 조회
-    const owner = affectedIds.has(otherId) && otherId < sourceId ? otherId : sourceId;
-    const others = linkPairsByOwner.get(owner) ?? new Set<string>();
-    others.add(owner === sourceId ? otherId : sourceId);
-    linkPairsByOwner.set(owner, others);
-  };
-  const availableGov24Ids = new Set(govIds.keys());
-  for (const sourceId of affectedIds) {
-    if (!eligibleIds.has(sourceId)) continue;
-    const profile = profiles.get(sourceId)!;
-    for (const link of profile.links) {
-      if (profile.source === 'youthcenter') addLinkPair(sourceId, govIds.get(link.id));
-      if (availableGov24Ids.has(link.id) && !ambiguousUrls.has(link.url)) {
-        for (const otherId of byUrl.get(link.url) ?? []) addLinkPair(sourceId, otherId);
-      }
-    }
-  }
+  // 최초 이관에서만 전체 원본을 검사하고, 수집 때는 전달받은 ID에서 시작
+  const ids = changedIds ?? [...profiles.keys()];
   // 현재 트랜잭션의 후보 검색 하한. 최종 출처별 임계값은 pairEvidenceV1에서 적용
   await manager.query('SET LOCAL pg_trgm.similarity_threshold = 0.50');
-  const ids = [...affectedIds].sort();
-  // 각 질의를 기존 전용 연결의 응답 제한 안으로 나누고 결과를 바로 반영
+  // 제목 검색이 DB 응답 제한을 넘지 않도록 원본을 200건씩 처리
   for (let i = 0; i < ids.length; i += 200) {
     const chunk = ids.slice(i, i + 200);
+
+    // 제목이 전혀 달라도 링크로 연결된 두 원본은 비교 대상에 포함
     const linkPairs: SourcePair[] = [];
-    for (const owner of chunk) {
-      for (const other of linkPairsByOwner.get(owner) ?? []) {
-        linkPairs.push(owner < other ? { leftId: owner, rightId: other } : { leftId: other, rightId: owner });
+    for (const id of chunk) {
+      if (!eligibleIds.has(id)) continue;
+      const profile = profiles.get(id)!;
+      // 어느 출처가 먼저 수집됐든 온통청년 링크와 정부24 서비스 ID를 연결
+      const others = new Set(profile.source === 'gov24' ? youthByGovId.get(profile.externalId) : []);
+      for (const link of profile.links) {
+        if (profile.source === 'youthcenter') {
+          const govId = govIds.get(link.id);
+          if (govId) others.add(govId);
+        }
+        // 같은 상세 URL을 공유하면 정부24 원본의 수집 여부와 관계없이 비교
+        for (const other of byUrl.get(link.url) ?? []) others.add(other);
+      }
+      others.delete(id);
+      for (const other of others) {
+        linkPairs.push(id < other ? { leftId: id, rightId: other } : { leftId: other, rightId: id });
       }
     }
+
+    // 제목과 링크로 찾은 쌍에 기존 관계까지 합쳐 근거가 사라진 경우도 확인
     const pairs = await findPairs(manager, sources, relations, chunk, linkPairs);
     for (let j = 0; j < pairs.length; j += 500) {
       const batch = [];
       for (const { leftId, rightId, score, existing } of pairs.slice(j, j + 500)) {
         const evidence = pairEvidenceV1(profiles.get(leftId)!, profiles.get(rightId)!, score,
-          eligibleIds.has(leftId) && eligibleIds.has(rightId), availableGov24Ids, ambiguousUrls);
+          eligibleIds.has(leftId) && eligibleIds.has(rightId));
         if (existing || evidence.codes.length) batch.push({ leftId, rightId, evidence });
       }
       if (batch.length) await saveEvidence(manager, relations, batch);

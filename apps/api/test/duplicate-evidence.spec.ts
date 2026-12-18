@@ -29,7 +29,7 @@ describe('정책별 URL의 식별자와 정규화', () => {
 describe('제목 점수와 기관·지원내용 보조 증거', () => {
   const codes = (source: string, score: number, agency: string, benefit: string) =>
     pairEvidenceV1(profile('youthcenter', 'Ａ 정책', '지원 기관', benefit), profile(source, 'B 정책', agency, benefit),
-      score, true, new Set(), new Set()).codes;
+      score, true).codes;
   it.each([
     ['gov24', 0.70, '', '', true], ['gov24', 0.699, '', '', false],
     ['gov24', 0.50, '지원기관', '', true], ['gov24', 0.499, '지원기관', '', false],
@@ -42,7 +42,7 @@ describe('제목 점수와 기관·지원내용 보조 증거', () => {
     expect(profile('youthcenter', 'Ａ 정책(２차)').normalizedTitle).toBe('a정책2차');
     for (const title of ['...', '정책']) {
       const row = profile('gov24', title);
-      expect(pairEvidenceV1(row, row, 1, true, new Set(), new Set()).codes).toEqual([]);
+      expect(pairEvidenceV1(row, row, 1, true).codes).toEqual([]);
     }
   });
 });
