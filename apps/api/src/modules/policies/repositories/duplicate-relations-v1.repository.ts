@@ -1,6 +1,6 @@
 import type { EntityManager } from 'typeorm';
 import type { SourcePolicy } from '../entities/source-policy.entity';
-import { duplicateProfileV1, pairEvidenceV1 } from '../rules/collection/duplicate-evidence-v1';
+import { duplicateProfileV1, hasCrossSourceIdV1, hasSamePolicyUrlV1, pairEvidenceV1 } from '../rules/collection/duplicate-evidence-v1';
 
 type Original = Pick<SourcePolicy, 'id' | 'source' | 'externalId' | 'title' | 'normalizedTitle' | 'rawJson'>;
 type SourcePair = { leftId: string; rightId: string };
@@ -96,38 +96,15 @@ export async function refreshDuplicateRelationsV1(manager: EntityManager, change
   const regionRows = await manager.createQueryBuilder().from(`${schemaName}.regions`, 'region')
     .select('region.code', 'code').where('region.is_active = true').getRawMany<{ code: string }>();
   const activeRegions = new Set(regionRows.map(({ code }) => code));
-  const profiles = new Map<string, ReturnType<typeof duplicateProfileV1>>();
-  // 누락 원본도 기존 관계를 갱신하려면 비교 정보가 필요하므로 비교 자격은 별도로 기록
-  const eligibleIds = new Set<string>();
-  // 온통청년 링크의 서비스 ID로 정부24 원본을 조회
-  const govIds = new Map<string, string>();
-  // 정부24가 나중에 수집되면 서비스 ID로 기존 온통청년 원본을 조회
-  const youthByGovId = new Map<string, Set<string>>();
-  // 같은 정부24 상세 URL을 참조하는 원본을 조회
-  const byUrl = new Map<string, Set<string>>();
-
-  // 같은 링크를 여러 필드에 적은 원본은 한 번만 등록
-  function addReference(index: Map<string, Set<string>>, key: string, id: string) {
-    const ids = index.get(key) ?? new Set<string>();
-    ids.add(id);
-    index.set(key, ids);
-  }
+  const profiles = new Map<string, ReturnType<typeof duplicateProfileV1> & { eligible: boolean }>();
 
   // 원본을 1,000건씩 읽고 제목, 기관, 링크 등 비교에 쓸 정보를 준비
   let last: string | null = null;
   for (;;) {
     const rows = await readOriginalPage(manager, schemaName, last);
     for (const row of rows) {
-      const profile = duplicateProfileV1(row, activeRegions);
-      profiles.set(row.id, profile);
-      if (!row.eligible) continue;
-      eligibleIds.add(row.id);
-      if (row.source === 'gov24') govIds.set(row.externalId, row.id);
-
-      for (const link of profile.links) {
-        addReference(byUrl, link.url, row.id);
-        if (row.source === 'youthcenter') addReference(youthByGovId, link.id, row.id);
-      }
+      // DB 원본 ID별로 비교 정보와 비교 가능 여부를 저장
+      profiles.set(row.id, { ...duplicateProfileV1(row, activeRegions), eligible: row.eligible });
     }
     if (rows.length < 1000) break;
     last = rows[rows.length - 1].id;
@@ -141,24 +118,20 @@ export async function refreshDuplicateRelationsV1(manager: EntityManager, change
   for (let i = 0; i < ids.length; i += 200) {
     const chunk = ids.slice(i, i + 200);
 
-    // 제목이 전혀 달라도 링크로 연결된 두 원본은 비교 대상에 포함
+    // 변경 원본 A와 저장된 전체 원본 B의 링크를 직접 비교
     const linkPairs: SourcePair[] = [];
     for (const id of chunk) {
-      if (!eligibleIds.has(id)) continue;
-      const profile = profiles.get(id)!;
-      // 어느 출처가 먼저 수집됐든 온통청년 링크와 정부24 서비스 ID를 연결
-      const others = new Set(profile.source === 'gov24' ? youthByGovId.get(profile.externalId) : []);
-      for (const link of profile.links) {
-        if (profile.source === 'youthcenter') {
-          const govId = govIds.get(link.id);
-          if (govId) others.add(govId);
+      const a = profiles.get(id)!;
+      if (!a.eligible) continue;
+
+      for (const [otherId, b] of profiles) {
+        if (id === otherId || !b.eligible) continue;
+
+        // 정부24 서비스 ID 참조 또는 같은 상세 URL이면 비교 쌍에 추가
+        if (hasCrossSourceIdV1(a, b) || hasSamePolicyUrlV1(a, b)) {
+          // UUID 순서를 고정해 A-B와 B-A를 같은 쌍으로 취급
+          linkPairs.push(id < otherId ? { leftId: id, rightId: otherId } : { leftId: otherId, rightId: id });
         }
-        // 같은 상세 URL을 공유하면 정부24 원본의 수집 여부와 관계없이 비교
-        for (const other of byUrl.get(link.url) ?? []) others.add(other);
-      }
-      others.delete(id);
-      for (const other of others) {
-        linkPairs.push(id < other ? { leftId: id, rightId: other } : { leftId: other, rightId: id });
       }
     }
 
@@ -167,8 +140,9 @@ export async function refreshDuplicateRelationsV1(manager: EntityManager, change
     for (let j = 0; j < pairs.length; j += 500) {
       const batch = [];
       for (const { leftId, rightId, score, existing } of pairs.slice(j, j + 500)) {
-        const evidence = pairEvidenceV1(profiles.get(leftId)!, profiles.get(rightId)!, score,
-          eligibleIds.has(leftId) && eligibleIds.has(rightId));
+        const left = profiles.get(leftId)!;
+        const right = profiles.get(rightId)!;
+        const evidence = pairEvidenceV1(left, right, score, left.eligible && right.eligible);
         if (existing || evidence.codes.length) batch.push({ leftId, rightId, evidence });
       }
       if (batch.length) await saveEvidence(manager, relations, batch);
