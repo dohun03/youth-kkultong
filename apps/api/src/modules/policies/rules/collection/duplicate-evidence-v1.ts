@@ -76,32 +76,38 @@ export function duplicateProfileV1(original: Original, activeRegions?: ReadonlyS
 type Profile = ReturnType<typeof duplicateProfileV1>;
 
 /** 온통청년의 링크가 상대 정부24 원본의 서비스 ID를 참조하는지 검사 */
-export function hasCrossSourceIdV1(left: Profile, right: Profile): boolean {
+export function referencesGov24IdV1(left: Profile, right: Profile): boolean {
   if (left.source === right.source) return false;
-  const youth = left.source === 'youthcenter' ? left : right;
-  const gov = left.source === 'gov24' ? left : right;
-  return youth.links.some((link) => link.id === gov.externalId);
+  const youthProfile = left.source === 'youthcenter' ? left : right;
+  const gov24Profile = left.source === 'gov24' ? left : right;
+  return youthProfile.links.some((link) => link.id === gov24Profile.externalId);
 }
 
 /** 두 원본이 같은 정부24 상세 URL을 참조하는지 검사 */
-export function hasSamePolicyUrlV1(left: Profile, right: Profile): boolean {
-  return left.links.some((a) => right.links.some((b) => a.url === b.url));
+export function sharesGov24UrlV1(left: Profile, right: Profile): boolean {
+  return left.links.some((leftLink) => right.links.some((rightLink) => leftLink.url === rightLink.url));
 }
 
 /** 두 원본이 중복 후보인지 판정하고 판단 근거를 반환 */
-export function pairEvidenceV1(left: Profile, right: Profile, titleScore: number, eligible: boolean) {
-  const compare = (a: string, b: string) => !a || !b ? 'UNKNOWN' : a === b ? 'MATCH' : 'DIFFERENT';
+export function evaluatePairV1(left: Profile, right: Profile, titleScore: number, eligible: boolean) {
+  const compare = (a: string, b: string) =>
+    !a || !b ? 'UNKNOWN' : a === b ? 'MATCH' : 'DIFFERENT';
+  // 각 항목 일치하는지 비교
   const comparison = {
-    agency: compare(left.agency, right.agency), benefit: compare(left.benefit, right.benefit),
-    age: compare(left.age, right.age), target: compare(left.target, right.target), region: compare(left.region, right.region),
-    period: compare(left.period, right.period), yearRound: compare(left.years, right.years),
+    agency: compare(left.agency, right.agency),
+    benefit: compare(left.benefit, right.benefit),
+    age: compare(left.age, right.age),
+    target: compare(left.target, right.target),
+    region: compare(left.region, right.region),
+    period: compare(left.period, right.period),
+    yearRound: compare(left.years, right.years),
   };
   const crossSource = left.source !== right.source;
-  const codes: string[] = [];
+  const codes: string[] = []; // 어떤 사유에 해당하는지 근거를 모음
   if (eligible) {
     // ID 직접 참조와 정책 URL 공유는 독립 근거이므로 한 쌍에 함께 기록 가능
-    if (hasCrossSourceIdV1(left, right)) codes.push('CROSS_SOURCE_ID');
-    if (hasSamePolicyUrlV1(left, right)) codes.push('POLICY_URL');
+    if (referencesGov24IdV1(left, right)) codes.push('CROSS_SOURCE_ID');
+    if (sharesGov24UrlV1(left, right)) codes.push('POLICY_URL');
     const hasSupportingEvidence = comparison.agency === 'MATCH' || (comparison.benefit === 'MATCH' && [...left.benefit].length >= 20);
     if (left.normalizedTitle && left.normalizedTitle === right.normalizedTitle && (crossSource || hasSupportingEvidence || codes.length > 0)) {
       codes.push('EXACT_TITLE');
@@ -112,5 +118,6 @@ export function pairEvidenceV1(left: Profile, right: Profile, titleScore: number
       : titleScore >= 0.80 && hasSupportingEvidence;
     if (left.normalizedTitle && right.normalizedTitle && similarTitle) codes.push('TITLE_SIMILAR');
   }
+
   return { ruleVersion: duplicateRuleVersion, codes, titleScore, leftHash: left.hash, rightHash: right.hash, comparison };
 }

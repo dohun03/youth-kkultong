@@ -1,4 +1,4 @@
-import { duplicateProfileV1, pairEvidenceV1, policyLinkV1 } from '../src/modules/policies/rules/collection/duplicate-evidence-v1';
+import { duplicateProfileV1, evaluatePairV1, policyLinkV1 } from '../src/modules/policies/rules/collection/duplicate-evidence-v1';
 import { normalizePolicyTitleV1 } from '../src/modules/ingestion/normalization/policy-common-v1';
 
 const oldUrl = 'https://www.gov.kr/portal/rcvfvrSvc/dtlEx/A01';
@@ -28,7 +28,7 @@ describe('정책별 URL의 식별자와 정규화', () => {
 
 describe('제목 점수와 기관·지원내용 보조 증거', () => {
   const codes = (source: string, score: number, agency: string, benefit: string) =>
-    pairEvidenceV1(profile('youthcenter', 'Ａ 정책', '지원 기관', benefit), profile(source, 'B 정책', agency, benefit),
+    evaluatePairV1(profile('youthcenter', 'Ａ 정책', '지원 기관', benefit), profile(source, 'B 정책', agency, benefit),
       score, true).codes;
   it.each([
     ['gov24', 0.70, '', '', true], ['gov24', 0.699, '', '', false],
@@ -42,7 +42,7 @@ describe('제목 점수와 기관·지원내용 보조 증거', () => {
     expect(profile('youthcenter', 'Ａ 정책(２차)').normalizedTitle).toBe('a정책2차');
     for (const title of ['...', '정책']) {
       const row = profile('gov24', title);
-      expect(pairEvidenceV1(row, row, 1, true).codes).toEqual([]);
+      expect(evaluatePairV1(row, row, 1, true).codes).toEqual([]);
     }
   });
 });

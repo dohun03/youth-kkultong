@@ -1,12 +1,14 @@
 # MVP 4 Step 4 검증 리포트
 
-2026-12-10 작성 · 2026-12-18 재검증 · PostgreSQL 17.11
+2026-12-10 작성 · 2026-12-20 재검증 · PostgreSQL 17.11
 
 ## 0. 한눈에 보기
 
 | 검증 | 결과 |
 |---|---|
-| 전체 회귀 | API 105개 파일 3,118/3,118건 통과. 작업공간 타입 검사·API 빌드 통과 |
+| ORM 저장 전환 회귀 | API 105개 파일 3,119/3,119건 통과 |
+| 최종 저장 형식 집중 회귀 | 관련 5개 파일 109/109건 통과. 작업공간 타입 검사·API 빌드 통과 |
+| 쌍 조회 분리 후 집중 회귀 | API 관련 5개 파일 109/109건 통과. 작업공간 타입 검사·API 빌드 통과 |
 | 기존 원본 이관 | 온통청년 원본 4,063건에서 중복 검수 대기 264쌍 생성 |
 | 정부24 보관본 첫 수집 | 신규 원본·내용 검수 후보 각 10,898건, 수집 후 중복 관계 총 1,411쌍 |
 | 공개와 그룹 | 공개 3,391건 전체 지문 일치, 확정 그룹 및 그룹 소속 원본 0건 |
@@ -21,26 +23,38 @@ flowchart TD
   R -->|빈 배열| X["검사 종료"]
   M["최초 이관 · up"] -->|전체 원본| R
   R -->|검사할 원본이 있으면| L["변경 원본 A와 전체 원본 B의 링크 비교"]
-  L --> P["findPairs · 제목, 링크, 기존 관계로 쌍 조회"]
-  P --> E["pairEvidenceV1 · 쌍별 근거 코드"]
-  E --> W["saveEvidence · 기존 관계 갱신 또는 새 후보 생성"]
+  L --> T["findTitlePairs · 동일·유사 제목의 쌍 조회"]
+  T --> O["findExistingPairs · 기존 관계의 쌍 조회"]
+  O --> P["refreshDuplicateRelationsV1 · 세 목록 합치고 중복 제거"]
+  P --> Q["getTitleScores · 비교 쌍의 제목 점수 계산"]
+  Q --> E["evaluatePairV1 · 쌍별 근거 코드"]
+  E --> W["savePairEvidence · TypeScript 상태 판정 후 ORM 저장"]
 ```
 
-| 순서 | 읽을 코드 | 입력 → 처리 결과 |
-|---|---|---|
-| 1 | [policy-collection-write.service.ts · `writePolicies`](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L109) | 수집 결과로 원본·누락·내용 검수 후보를 저장하고, 해당 출처의 저장 전후 원본을 2번에 넘긴다. |
-| 2 | [duplicate-relations-v1.repository.ts · `selectChangedDuplicateSourceIds`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L10) | 새로 들어온 원본, 중복 판단에 쓰는 값이나 누락 여부가 달라진 원본의 ID만 반환한다. |
-| 이관 진입 | [1796943600000-seed-policy-duplicate-relations.ts · `up`](../../../apps/api/src/database/migrations/1796943600000-seed-policy-duplicate-relations.ts#L6) | 최초 이관은 변경 목록 없이 3번을 호출하므로 전체 원본에서 시작한다. |
-| 3 | [duplicate-relations-v1.repository.ts · `refreshDuplicateRelationsV1`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L87) | 수집 때 빈 배열을 받으면 종료한다. 저장된 전체 원본을 1,000건씩 읽고, 변경 원본마다 모든 비교 가능한 원본의 링크를 직접 비교해 쌍을 만든다. |
-| 3 안에서 | [duplicate-evidence-v1.ts · `duplicateProfileV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L39) | 출처별 원문에서 제목·기관·자격·기간과 증거 지문을 만들고 policyLinkV1으로 정부24 링크의 ID를 읽는다. |
-| 3 안에서 | [duplicate-evidence-v1.ts · `hasCrossSourceIdV1`, `hasSamePolicyUrlV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L79) | A의 링크가 B의 정부24 서비스 ID를 참조하거나 그 반대인 경우, 또는 A와 B의 상세 URL이 같은 경우를 찾는다. |
-| 4 | [duplicate-relations-v1.repository.ts · `findPairs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L154) | 원본 200건씩 같은 제목이나 비슷한 제목을 찾는다. 링크로 찾은 쌍과 기존 관계도 합쳐 제목 점수와 함께 반환한다. |
-| 5 | [duplicate-evidence-v1.ts · `pairEvidenceV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L92) | 두 원본과 제목 점수에 출처별 기준을 적용해 해당 쌍의 근거 코드와 비교 결과를 만든다. |
-| 6 | [duplicate-relations-v1.repository.ts · `saveEvidence`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L31) | 최대 500쌍의 근거를 받아 달라진 관계의 판단·버전·이력을 갱신하고 새 후보는 검수 대기로 저장한다. |
+| 순서 | 읽을 코드 | 입력 → 처리 결과 | 검수 범위 |
+|---|---|---|---|
+| 1 | [policy-collection-write.service.ts · `writePolicies`](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L109) | 수집 결과로 원본·누락·내용 검수 후보를 저장하고, 해당 출처의 저장 전후 원본을 2번에 넘긴다. | 흐름 확인 |
+| 2 | [duplicate-relations-v1.repository.ts · `selectChangedDuplicateSourceIds`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L18) | 새로 들어온 원본, 중복 판단에 쓰는 값이나 누락 여부가 달라진 원본의 ID만 반환한다. | 상세 리뷰 |
+| 이관 진입 | [1796943600000-seed-policy-duplicate-relations.ts · `up`](../../../apps/api/src/database/migrations/1796943600000-seed-policy-duplicate-relations.ts#L6) | 최초 이관은 변경 목록 없이 3번을 호출하므로 전체 원본에서 시작한다. | 흐름 확인 |
+| 3 | [duplicate-relations-v1.repository.ts · `refreshDuplicateRelationsV1`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L135) | 수집 때 빈 배열을 받으면 종료한다. 저장된 전체 원본을 1,000건씩 읽고, 변경 원본마다 모든 비교 가능한 원본의 링크를 직접 비교해 쌍을 만든다. | 상세 리뷰 |
+| 3 안에서 | [duplicate-evidence-v1.ts · `duplicateProfileV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L39) | 출처별 원문에서 제목·기관·자격·기간과 증거 지문을 만들고 policyLinkV1으로 정부24 링크의 ID를 읽는다. | 흐름 확인 |
+| 3 안에서 | [duplicate-evidence-v1.ts · `referencesGov24IdV1`, `sharesGov24UrlV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L79) | A의 링크가 B의 정부24 서비스 ID를 참조하거나 그 반대인 경우, 또는 A와 B의 상세 URL이 같은 경우를 찾는다. | 상세 리뷰 |
+| 4 | [duplicate-relations-v1.repository.ts · `findTitlePairs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L238) | 검사 원본 200건씩 DB 전체에서 동일·유사 제목의 비교 쌍을 찾는다. | 상세 리뷰 |
+| 5 | [duplicate-relations-v1.repository.ts · `findExistingPairs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L255) | 검사 원본이 포함된 기존 관계의 쌍을 조회한다. | 흐름 확인 |
+| 6 | [duplicate-relations-v1.repository.ts · `refreshDuplicateRelationsV1`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L135) | 링크 쌍, 제목 쌍, 기존 관계를 Map으로 합쳐 현재 묶음에서 동일 UUID 쌍을 한 번만 처리할 수 있게 한다. 기존 관계 여부도 기록한다. | 상세 리뷰 |
+| 7 | [duplicate-relations-v1.repository.ts · `getTitleScores`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L265) | 합쳐진 모든 쌍의 실제 제목 유사도를 한 번에 계산한다. | 흐름 확인 |
+| 8 | [duplicate-evidence-v1.ts · `evaluatePairV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L92) | 두 원본과 제목 점수에 출처별 기준을 적용해 해당 쌍의 근거 코드와 비교 결과를 만든다. | 상세 리뷰 |
+| 9 | [duplicate-relations-v1.repository.ts · `savePairEvidence`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L41) | 최대 500쌍의 기존 관계를 조회한다. TypeScript에서 판단·근거·검수 상태와 이력을 계산하고 ORM으로 신규 후보를 일괄 삽입하거나 바뀐 관계를 갱신한다. | 흐름 확인 |
 
-**국민취업지원제도 사례.** 온통청년 참고 링크의 구형 경로 끝에서 `policyLinkV1`이 서비스 ID `149200005007`을 추출했다. 비교 대상에 그 ID의 정부24 원본이 있어 두 원본을 한 쌍으로 조회했다. 제목 점수는 1.0이었다. `pairEvidenceV1`은 직접 ID 참조, 동일 제목, 유사 제목 세 근거를 반환했고 `saveEvidence`는 그 근거를 한 관계 행에 저장했다. 양쪽 원본과 관계 UUID는 5절에서 확인할 수 있다.
+**국민취업지원제도 사례.** 온통청년 참고 링크의 구형 경로 끝에서 `policyLinkV1`이 서비스 ID `149200005007`을 추출했다. 비교 대상에 그 ID의 정부24 원본이 있어 두 원본을 한 쌍으로 조회했다. 제목 점수는 1.0이었다. `evaluatePairV1`은 직접 ID 참조, 동일 제목, 유사 제목 세 근거를 반환했고 `savePairEvidence`는 그 근거를 한 관계 행에 저장했다. 양쪽 원본과 관계 UUID는 5절에서 확인할 수 있다.
 
 수집에서는 원본·내용 검수 후보·중복 관계·실행 증거를 같은 트랜잭션에서 확정한다. 커밋 직전 실패하면 함께 롤백한다. 최초 이관에서는 이관 트랜잭션이 같은 탐지 함수를 호출한다.
+
+### 핵심 학습 기술
+
+- `pg_trgm`의 제목 검색과 실제 유사도 계산의 차이를 4번과 7번 함수에서 확인한다. URL로 연결되는 쌍에도 제목 점수가 저장된다.
+- Map의 키로 두 UUID를 조합해 같은 쌍을 한 번만 처리하는 원리를 6번에서 확인한다.
+- 9번의 TypeORM Repository에서 기존 관계 조회와 행 잠금, 근거 비교, 신규 묶음 삽입, 기존 관계 갱신의 역할을 확인한다.
 
 ## 2. 명세 대비 확인
 
@@ -67,13 +81,35 @@ npm test
 git diff --check
 ```
 
-`duplicate-evidence.spec.ts`는 순수 규칙을, `duplicate-relations.integration.spec.ts`는 실제 저장·검수 전이와 조사 표본을 검사한다. 401건의 저장에서는 기존 11회 조회, 현행 지역과 비교 원본 각 1회, 탐지 시작 원본 200/200/1건의 제목 조회 3회를 확인했다.
+`duplicate-evidence.spec.ts`는 순수 규칙을, `duplicate-relations.integration.spec.ts`는 실제 저장·검수 전이와 조사 표본을 검사한다. 초기 401건 저장에서는 기존 11회 조회, 현행 지역과 비교 원본 각 1회, 탐지 시작 원본 200/200/1건의 제목 및 쌍 조회 3회를 확인했다.
 
 초기 구현에서는 제목 질의 하나가 전용 연결의 30초 제한을 넘었다. 실행 기록은 `FAILED/UNKNOWN`이었고 독립 연결에서 읽은 정부24 원본은 0건, 기존 관계는 260쌍이었다. 탐지 시작 원본을 200건씩 조회하고 관계를 최대 500쌍씩 저장하도록 수정했다. 최종 복원본의 첫 수집과 동일 재수집은 각각 보관본 HTTP 39회와 루트 CLI를 거쳤다.
 
 12월 18일 중복 탐지와 수집 저장 관련 5개 파일 108건을 확인한 뒤 전체 회귀를 실행했다. 105개 파일 3,118건이 모두 통과했다(373.928초). 두 실행의 로그는 `.local/mvp4-step4/pair-check/`에 있다.
 
 직접 링크 비교로 단순화한 뒤 같은 5개 파일의 108건과 작업공간 타입 검사, API 빌드가 통과했다. 전체 후보를 재생성한 결과는 아래와 같다.
+
+### 함수와 변수 이름 정리 후 AI 코드 리뷰
+
+변경부와 호출부를 SPEC 5.1~5.2에 대조했다. 링크 비교, 제목 검색 및 쌍 병합, 최종 근거 판정과 저장의 역할을 각각 이름과 주석으로 표현했다. 검수 규칙과 검색 조건, 관계 갱신 조건을 대조해 동일한 의미인지 확인했고 SQL 반환 컬럼명을 TypeScript 타입 및 호출부와 맞췄다. 테스트 코드의 함수명 변경 및 검증 결과 확인은 AI 검증 위임 대상으로 둔다.
+
+관련 5개 파일 108건, 작업공간 타입 검사와 API 빌드가 통과했다. 로그는 `.local/mvp4-step4/clear-comparison-names/`에 있다. 후속 이름 축약에서도 호출부와 SQL이 동일한 의미인지 대조했으며 API 타입 검사와 같은 108건이 통과했다(`short-comparison-names/`).
+
+### 비교 쌍 조회 분리 후 AI 코드 리뷰
+
+제목 쌍 검색과 기존 관계 조회의 책임을 분리했다. 상위 함수에서 UUID 순서가 고정된 세 목록을 Map으로 합쳐 기존 관계 표시를 보존하고, 제목 점수 계산은 합쳐진 쌍에만 적용한다. SPEC 5.1~5.2의 후보 기준, 기존 관계 재검사, 트랜잭션과 근거 저장 조건을 대조했다.
+
+관련 5개 파일 109건, 작업공간 타입 검사 및 API 빌드가 통과했다. 추가한 통합 테스트에서 같은 URL을 공유하고 제목 점수가 0.16666667인 두 원본의 실제 유사도가 저장됐다. 제목과 링크가 모두 일치한 쌍에는 두 근거가 함께 저장됐고 제목으로만 찾은 쌍도 포함됐다.
+
+401건의 저장에서는 기존 원본·검수 조회 11회와 현행 지역·비교 원본 각 1회, 검사 원본 200/200/1건의 제목·기존 관계·제목 점수 조회 각 3회로 총 22회의 읽기 질의를 확인했다. 쌍별 개별 DB 조회 없이 묶음으로 실행했다. 검증 로그는 `.local/mvp4-step4/separate-pair-finding/`에 있다.
+
+### 관계 저장을 ORM으로 변경한 후 AI 코드 리뷰
+
+`savePairEvidence`의 기존 관계 조회는 `PolicyDuplicateRelation` 저장소의 `find`로 처리하며, 갱신할 동안 기존 행을 잠근다. JSON 근거가 같은지 비교하고 후보 여부, 재검수, 이력과 버전을 TypeScript에서 계산한다. 신규 관계는 `insert` 한 번으로 묶어 저장하고, 기존 관계 중 근거가 바뀐 행은 `update`로 갱신한다. 트랜잭션 시각은 DB에서 조회한다.
+
+이전 SQL과 새 구현을 같은 트랜잭션의 동일한 입력으로 대조했다. 이력의 변경 후 상태에 중복 근거가 포함되던 차이를 발견해 수정했고, 네 가지 관리자 판단 상태에서 전체 행이 일치하는지 다시 검증했다. 기존 이력 보존과 마지막 변경 시각의 일치도 통합 테스트에 포함했다.
+
+전체 API 회귀 105개 파일 3,119건이 통과했다(391.443초). 전체 회귀 진행 중 이력 형식의 차이를 수정했으며, 수정된 코드의 집중 회귀 5개 파일 109건과 타입 검사·API 빌드도 통과했다. 신규 관계는 묶음 삽입을 하고 변경 행은 각자의 근거·이력을 개별 갱신한다. 정상 API 및 이관 CLI는 기존 중복 관계 엔티티를 등록한 데이터소스를 사용한다. 사용자 검수 후 주석과 형식을 정리한 코드에서도 관련 109건 및 작업공간 타입 검사를 다시 통과했다(`final-review-commit/`).
 
 ## 4. DB 상태 변화
 
@@ -111,13 +147,22 @@ GROUP BY code ORDER BY code;
 
 격리 복제 DB `mvp4_step4_direct_links`의 전체 원본 14,961건에서 변경 ID 없이 중복 탐지 함수를 실행했다. 기존 1,411쌍을 임시 테이블에 보관한 뒤 다시 생성한 쌍의 근거, 검수 상태, 버전과 이력을 양방향 비교했으며 결과 차이는 0건이었다. 후보 재생성은 42.81초였고 검증용 변경은 롤백했다. 로그는 `.local/mvp4-step4/direct-link-compare/`에 있다.
 
+함수·변수 이름을 정리한 뒤 같은 복제 DB에서 재생성을 다시 수행했다. 전체 원본 14,961건에서 1,411쌍이 생성됐으며 기존 근거·검수 상태·버전·이력과의 차이는 0건이었다. 재생성 소요 시간은 42.27초였고 검증용 변경은 롤백했다.
+
+쌍 검색과 병합을 분리한 뒤 같은 복제 DB에서 전체 14,961건을 재검사했다. 관계와 근거·검수 상태·이력은 기존 1,411쌍과 모두 일치했다. 후보 재생성 시간은 42.65초(이전 동일 DB 검증 42.27초)였다. 원본 한 건의 링크를 변경한 시험에서도 해당 원본의 관계 9쌍만 갱신됐으며 다른 1,402쌍은 그대로였다. 검증용 변경은 롤백했다.
+
+ORM 저장으로 변경한 뒤 같은 복제 DB에서 14,961개 원본의 후보를 재생성했다. 기존 1,411쌍과 근거·상태·이력 및 버전이 일치했다. 재생성 시간은 57.73초로, 전체 회귀와 함께 실행한 수치다. 이전의 단독 재생성 측정과 실행 조건이 다르다. 원본 한 건을 바꿔 기존 관계 9쌍만 갱신되는 것도 확인했다.
+
+기존 관계에 `UNDECIDED`, `SAME`, `DISTINCT`, `UNLINKED` 네 상태를 배치한 격리 시험에서는 동일한 트랜잭션 시각에 이전 SQL 저장과 ORM 저장 결과 1,411행을 비교했다. 변경된 9쌍까지 전체 행이 일치했다. 모든 검증용 변경을 롤백했다. 이어서 원본을 바꾸지 않고 전체 비교를 다시 실행한 결과 기존 1,411행의 전체 지문 `d3cd255c69894c50fa144866d32c2676`이 그대로 유지됐다. 로그는 `.local/mvp4-step4/orm-relation-storage/`에 있다.
+
 ## 5. 실제 입출력
 
-탐지 질의의 `Pair` 타입에서 `leftId`와 `rightId`는 UUID 순서대로 정렬한 양 끝 원본, `score`는 PostgreSQL 제목 유사도, `existing`은 기존 관계 여부다.
+합친 쌍인 `ComparisonPair`의 `leftId`와 `rightId`는 UUID 순서대로 정렬한 양 끝 원본이며 `hasExistingRelation`은 기존 관계 여부다. 제목 점수를 계산하면 `ScoredPair`가 된다.
 
 ```ts
 type SourcePair = { leftId: string; rightId: string };
-type Pair = SourcePair & { score: number; existing: boolean };
+type ComparisonPair = SourcePair & { hasExistingRelation: boolean };
+type ScoredPair = ComparisonPair & { titleScore: number };
 ```
 
 | 표본 · 온통청년 외부 ID / 정부24 서비스 ID | 관계 UUID | 제목 점수와 근거 |
@@ -140,13 +185,15 @@ type Pair = SourcePair & { score: number; existing: boolean };
 
 초기 이관 증거는 `.local/mvp4-step4/`에, 12월 18일 이관·보관본 재생·관계 대조·단일 원본 변경 결과는 같은 경로의 `pair-check/`에 있다.
 
+**병합 전 확인** 1절의 3·4·6·8·9번에서 링크 비교, 제목 검색, 쌍 병합, 최종 판정 및 저장 상태 전이를 확인한다. 단순 조회와 점수 계산, 테스트의 세부 구현 검증은 AI에게 위임할 수 있다. AI 리뷰와 관련 테스트, 전체 관계 대조 결과는 3~4절에 있다. 최종 병합 전 PR의 변경 범위와 검증 결과를 대조한다.
+
 ## 8. 커밋
 
 `feat(mvp4-step4): 중복 후보 탐지와 기존 원본 이관`
 
 ## 9. 12월 14일 코드 검수 후 재검증
 
-현행 지역 코드와 원본 페이지는 TypeORM 쿼리 빌더로 조회한다. 원본은 마지막 UUID 다음부터 1,000건씩 읽고, 같은 조회에서 공개본·대기 검수의 존재 여부로 비교 자격을 계산한다. `findPairs`는 PostgreSQL 제목 인덱스와 링크·기존 관계를 한 질의로 합친다. `saveEvidence`는 하나의 묶음에서 근거가 달라진 행의 이전 판단을 기록하고 새 쌍을 삽입한다. 두 SQL의 중간 결과마다 선택 조건과 다음 단계의 역할을 주석으로 표시했다.
+현행 지역 코드와 원본 페이지는 TypeORM 쿼리 빌더로 조회한다. 원본은 마지막 UUID 다음부터 1,000건씩 읽고, 같은 조회에서 공개본·대기 검수의 존재 여부로 비교 자격을 계산한다. 당시에는 PostgreSQL 제목 인덱스와 링크·기존 관계를 한 질의에서 합치고, 관계 갱신과 삽입도 SQL 묶음에서 수행했다. 두 SQL의 중간 결과마다 선택 조건과 다음 단계의 역할을 주석으로 표시했다.
 
 | 검사 | 실행과 결과 |
 |---|---|

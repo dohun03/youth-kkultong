@@ -49,7 +49,7 @@ describe('수집 저장 트랜잭션의 중복 관계', () => {
   const saveG = (...rows: ReturnType<typeof gov>[]) => writer.saveCollection(runner, 'gov24', rows, new Date());
   type RelationRow = {
     a: string; b: string; left_source_policy_id: string; right_source_policy_id: string;
-    evidence: { codes: string[]; comparison: Record<string, string> };
+    evidence: { codes: string[]; titleScore: number; comparison: Record<string, string> };
   };
   const pairs = () => db.query<RelationRow[]>(`SELECT r.*,l.external_id AS a,s.external_id AS b FROM policy_duplicate_relations r
     JOIN source_policies l ON l.id=r.left_source_policy_id JOIN source_policies s ON s.id=r.right_source_policy_id ORDER BY r.id`);
@@ -122,6 +122,30 @@ describe('수집 저장 트랜잭션의 중복 관계', () => {
     for (const row of result) expect(row.evidence.codes).toEqual(['CROSS_SOURCE_ID']);
   });
 
+  it('제목과 링크 쌍을 합치고 링크로만 찾은 쌍에도 실제 제목 점수를 기록한다', async () => {
+    await saveY(
+      youth('A', '청년취업지원', { refUrlAddr1: official }),
+      youth('B', '청년창업대출', { aplyUrlAddr: official }),
+    );
+    await saveG(gov('G01', '청년취업지원', { 상세조회URL: official }), gov('G02', '청년취업지원'));
+    const result = await pairs();
+    const findPair = (a: string, b: string) => result.find((row) => [row.a, row.b].includes(a) && [row.a, row.b].includes(b));
+    const ab = findPair('A', 'B')!;
+    expect(ab.evidence.codes).toEqual(['POLICY_URL']);
+    const [{ score }] = await db.query(`
+      SELECT public.similarity(a.normalized_title,b.normalized_title) AS score
+      FROM source_policies a CROSS JOIN source_policies b WHERE a.external_id='A' AND b.external_id='B'
+    `);
+    expect(score).toBeGreaterThan(0);
+    expect(score).toBeLessThan(0.50);
+    expect(ab.evidence.titleScore).toBe(score);
+    expect(findPair('A', 'G01')).toMatchObject({
+      decision: 'UNDECIDED', revision: 1, evidence: { codes: ['CROSS_SOURCE_ID', 'POLICY_URL', 'EXACT_TITLE', 'TITLE_SIMILAR'], titleScore: 1 },
+    });
+    expect(findPair('A', 'G02')?.evidence.codes).toEqual(['EXACT_TITLE', 'TITLE_SIMILAR']);
+    expect(result).toHaveLength(4);
+  });
+
   it('A의 링크만 바뀌면 A가 포함된 관계만 갱신하고 B와 C의 관계는 유지한다', async () => {
     const a = youth('A', '가', { refUrlAddr1: official, refUrlAddr2: official });
     const b = youth('B', '나', { aplyUrlAddr: official });
@@ -142,12 +166,31 @@ describe('수집 저장 트랜잭션의 중복 관계', () => {
     for (const row of result.filter((r) => [r.a, r.b].includes('A'))) {
       expect(row).toMatchObject({
         is_candidate: false, needs_review: false, revision: 2, decision: 'UNDECIDED', evidence: { codes: [] },
+        history: [{
+          action: 'EVIDENCE_CHANGED',
+          before: { isCandidate: true, needsReview: true, evidence: { codes: ['POLICY_URL'] } },
+          after: { isCandidate: false, needsReview: false },
+          evidence: { codes: [] },
+        }],
       });
     }
     await saveY(a, b);
     const restored = await pairs();
     expect(restored).toContainEqual(bc);
     expect(restored.map((r) => r.evidence.codes)).toEqual(first.map((r) => r.evidence.codes));
+    for (const row of restored.filter((r) => [r.a, r.b].includes('A'))) {
+      expect(row).toMatchObject({
+        revision: 3, history: [
+          { before: { isCandidate: true }, after: { isCandidate: false } },
+          { before: { isCandidate: false }, after: { isCandidate: true } },
+        ],
+      });
+    }
+    // 마지막 판단 이력의 시각과 행의 변경 시각은 같은 트랜잭션 시각
+    expect(await db.query(`
+      SELECT bool_and((history->-1->>'at')::timestamptz=updated_at) AS valid
+      FROM policy_duplicate_relations WHERE revision=3
+    `)).toEqual([{ valid: true }]);
   });
 
   it('시각·조회수는 판단을 유지하고, 자격 변경은 재검수 이력과 기존 그룹을 함께 보존한다', async () => {
