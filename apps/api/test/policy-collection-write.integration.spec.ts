@@ -298,8 +298,14 @@ describe('전체 수집분의 원본과 검수 저장', () => {
       reviewCreatedCount: 401, reviewSupersededCount: 0 });
     expect(originals).toHaveBeenCalledTimes(2);
     expect(publicRead.mock.calls.map(([, keys]) => keys.length)).toEqual([200, 200, 1]);
-    const reads = query.mock.calls.filter(([sql]) => sql.startsWith('SELECT'));
-    expect(reads).toHaveLength(11);
+    const reads = query.mock.calls.map(([sql]) => sql.trimStart()).filter((sql) => /^(SELECT|WITH changed)/.test(sql));
+    // 기존 원본·검수 조회 11회, 현행 지역과 비교 원본 각 1회
+    // 검사 대상 200/200/1건의 제목·기존 관계·제목 점수 조회가 각 묶음마다 한 번씩 실행
+    const titleReads = query.mock.calls.filter(([sql]) => sql.trimStart().startsWith('WITH changed'));
+    expect(titleReads.map(([, params]) => Array.isArray(params) ? params[0]?.length : undefined)).toEqual([200, 200, 1]);
+    expect(reads.filter((sql) => sql.startsWith('SELECT') && sql.includes('policy_duplicate_relations'))).toHaveLength(3);
+    expect(reads.filter((sql) => sql.includes('public.similarity('))).toHaveLength(3);
+    expect(reads).toHaveLength(22);
     expect((await state()).sources.every(({ firstCollectedAt, lastCollectedAt }) =>
       firstCollectedAt?.getTime() === firstAt.getTime() && lastCollectedAt?.getTime() === firstAt.getTime())).toBe(true);
   });

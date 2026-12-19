@@ -32,7 +32,7 @@ describe('정책 테이블과 엔티티의 실제 DB 검증', () => {
     expect(await dataSource.showMigrations()).toBe(true);
     expect((await dataSource.runMigrations()).map((migration) => migration.name))
       .toEqual(['CreatePolicies1792162800000', 'CreateRegions1792162801000', 'CreatePolicyReviewTables1793199600000',
-        'CreateIngestionRuns1795114800000', 'AddCommonPolicyStorage1796770800000', 'RequireNormalizedPolicyTitle1796857200000']);
+        'CreateIngestionRuns1795114800000', 'AddCommonPolicyStorage1796770800000', 'RequireNormalizedPolicyTitle1796857200000', 'SeedPolicyDuplicateRelations1796943600000']);
     repository = dataSource.getRepository(Policy);
   });
 
@@ -172,10 +172,11 @@ describe('정책 테이블과 엔티티의 실제 DB 검증', () => {
       [schema],
     );
     expect(await nullableTitle()).toEqual([{ is_nullable: 'NO' }]);
+    await dataSource.undoLastMigration(); // 빈 관계 이관을 먼저 되돌린 뒤 탐지 제목 제약을 검사
     await dataSource.undoLastMigration();
     expect(await nullableTitle()).toEqual([{ is_nullable: 'YES' }]);
     await expect(dataSource.undoLastMigration()).rejects.toThrow('백업');
-    expect((await dataSource.runMigrations()).map(({ name }) => name)).toEqual(['RequireNormalizedPolicyTitle1796857200000']);
+    expect((await dataSource.runMigrations()).map(({ name }) => name)).toEqual(['RequireNormalizedPolicyTitle1796857200000', 'SeedPolicyDuplicateRelations1796943600000']);
     expect(await nullableTitle()).toEqual([{ is_nullable: 'NO' }]);
     expect(await repository.count()).toBe(before);
     expect(await dataSource.showMigrations()).toBe(false);
