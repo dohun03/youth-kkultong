@@ -34,11 +34,11 @@ async function waitUntil(check: () => Promise<boolean>): Promise<void> {
     if (await check()) return;
     await delay(10);
   }
-  throw new Error('제한 시간 안에 트랜잭션의 확정 대기 또는 실제 원본 잠금 대기를 확인하지 못했습니다.');
+  throw new Error('제한 시간 안에 트랜잭션의 확정 대기 또는 실제 전역 잠금 대기를 확인하지 못했습니다.');
 }
 
 /** 서로 다른 PostgreSQL 연결의 검수 및 수집 경쟁과 종료 이력 보존을 검증 */
-describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
+describe('동시 검수와 수집 저장의 전역 잠금과 원본 우선 잠금', () => {
   const schema = `mvp2_step27_${randomUUID().replaceAll('-', '')}`;
   let admin: DataSource;
   let observer: DataSource;
@@ -136,7 +136,7 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
       .reject(action.review.id, { ...request(action.review), reason: '검수 거절 사유' }, `reviewer-${index}`);
   }
 
-  /** 첫 요청의 COMMIT 직전에 두 번째 요청이 원본 행에서 실제로 막히는 경쟁을 재현 */
+  /** 첫 요청의 COMMIT 직전에 두 번째 요청이 전역 잠금에서 실제로 막히는 경쟁을 재현 */
   async function compete(first: Action, second: Action) {
     const runners: QueryRunner[] = [];
     const statements: string[][] = [[], []];
@@ -173,17 +173,15 @@ describe('동시 검수와 수집 저장의 원본 우선 잠금', () => {
 
       // 짧게 기다린 뒤 성공했다고 추측하지 않고 DB의 대기 연결과 차단 연결을 직접 확인
       await waitUntil(async () => {
-        const [activity] = await observer.query(`SELECT wait_event_type,
-          EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.relation=$3::regclass) AS source_lock,
-          $1::int = ANY(pg_blocking_pids(pid)) AS blocked_by_first
-          FROM pg_stat_activity a WHERE pid = $2`, [...pids, `${schema}.source_policies`]);
-        // 컬럼 추가로 잘릴 수 있는 pg_stat_activity.query 대신 실제 관계 잠금과 차단 PID를 확인
-        return activity?.blocked_by_first === true && activity.wait_event_type === 'Lock'
-          && activity.source_lock === true;
+        const [activity] = await observer.query(`SELECT
+          EXISTS (SELECT 1 FROM pg_locks WHERE pid=$2 AND relation=$3::regclass) AS source_lock,
+          $1::int = ANY(pg_blocking_pids($2)) AS blocked_by_first
+          FROM pg_locks WHERE pid=$2 AND locktype='advisory' AND NOT granted AND objsubid=1
+            AND classid=(202610180003::bigint >> 32)::oid AND objid=(202610180003::bigint & 4294967295)::oid`,
+        [...pids, `${schema}.source_policies`]);
+        return activity?.blocked_by_first === true && activity.source_lock === false;
       });
-      const waitingLocks = statements[1].filter((sql) => sql.includes('FOR UPDATE'));
-      expect(waitingLocks).toHaveLength(1);
-      expect(waitingLocks[0]).toContain('"source_policies"');
+      expect(statements[1].some((sql) => sql.includes('FOR UPDATE'))).toBe(false);
       // 확정 전에는 일반 조회가 잠금에 막히지 않고 이전 공개본과 이력을 계속 제공
       expect(await state()).toEqual(before);
 

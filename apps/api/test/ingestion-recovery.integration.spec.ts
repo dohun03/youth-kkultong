@@ -221,6 +221,36 @@ describe('재시작 후 수집 상태 확인과 실행 기록 정리', () => {
     });
   });
 
+  it('정부24의 확정 증거는 중단으로 복구하고 진행 중인 온통청년의 소유 세션은 유지한다', async () => {
+    const gov = lock.createConnection(undefined, 'gov24');
+    const errors: unknown[] = [];
+    await gov.connect();
+    try {
+      expect(await gov.tryLock()).toBe(true);
+      const owner = await lock.getOwner(gov.runner, 'gov24');
+      const run = await repository.createAccepted(gov.runner.manager, { trigger: 'CLI', owner, requestId: null, requestedBy: null });
+      await repository.markRunning(gov.runner.manager, run.id, owner);
+      await repository.markCommitUnknown(gov.runner.manager, run.id, owner);
+      await gov.runner.startTransaction();
+      await repository.saveCommittedResult(gov.runner.manager, run.id, owner, result, new Date());
+      await gov.runner.commitTransaction();
+      await gov.close(errors);
+      await lock.runWithLock(async (runner) => {
+        const youth = await prepare(runner, 'RUNNING');
+        const recovered = await service.findStatus({ source: 'gov24' });
+        expect(recovered).toMatchObject({ isRunning: false, lastSuccessfulRun: null, lastRun: {
+          id: run.id, status: 'INTERRUPTED', commitOutcome: 'COMMITTED', result,
+        } });
+        expect((await service.findStatus({ source: 'gov24' })).lastRun).toEqual(recovered.lastRun);
+        expect(await service.recover('youthcenter')).toMatchObject({ isRunning: true, currentRun: { id: youth.id } });
+      });
+    } finally {
+      await gov.endTransaction(errors);
+      await gov.close(errors);
+    }
+    expect(errors).toEqual([]);
+  });
+
   it('잠금 없는 연결의 중단 정리를 거부한다', async () => {
     const runner = db.createQueryRunner();
     try { await expect(service.recoverWhileLocked(runner)).rejects.toMatchObject({ stage: 'LOCK', reason: 'ACQUIRE_FAILED' }); }

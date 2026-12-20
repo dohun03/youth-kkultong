@@ -40,11 +40,9 @@ export function selectChangedDuplicateSourceIds(previous: SourcePolicy[], curren
 /** 중복 후보 관계를 생성하고 기존 관계의 근거와 검수 상태를 갱신 */
 async function savePairEvidence(manager: EntityManager, batch: (SourcePair & { evidence: ReturnType<typeof evaluatePairV1> })[]) {
   const repository = manager.getRepository<StoredRelation>(PolicyDuplicateRelation);
-  // 저장할 쌍의 기존 관계를 일괄 조회하고, 이력을 갱신할 동안 행을 잠금
+  // 앞에서 잠근 기존 관계와 이번 수집의 앞 묶음에서 추가한 관계를 함께 조회
   const existing = await repository.find({
     where: batch.map(({ leftId, rightId }) => ({ leftSourcePolicyId: leftId, rightSourcePolicyId: rightId })),
-    order: { leftSourcePolicyId: 'ASC', rightSourcePolicyId: 'ASC' },
-    lock: { mode: 'pessimistic_write' },
   });
   // 조회한 기존의 관계들을 순회하며 키 밸류 형식의 맵으로 만듦
   const existingByPair = new Map(existing.map((row) => [
@@ -164,6 +162,8 @@ export async function refreshDuplicateRelationsV1(manager: EntityManager, change
 
   // 수집 때는 전달받은 ID에서 시작, 최초 이관에서만 전체 원본을 검사
   const idsToCheck = changedIds ?? [...profilesById.keys()];
+  // 묶음 경계와 관계없이 전체 검사 대상의 기존 관계를 기본 키 순서로 한 번만 잠금
+  const existingPairs = await lockExistingPairs(manager, schemaName, idsToCheck);
   // DB에서 제목 유사도 0.50 이상인 상대를 검색하도록 설정
   await manager.query('SET LOCAL pg_trgm.similarity_threshold = 0.50');
 
@@ -194,7 +194,7 @@ export async function refreshDuplicateRelationsV1(manager: EntityManager, change
     const titlePairs = await findTitlePairs(manager, sources, idBatch);
 
     // 3. 기존 관계도 다시 검사해 근거가 사라진 경우를 확인
-    const existingPairs = await findExistingPairs(manager, schemaName, idBatch);
+    const batchIds = new Set(idBatch);
 
     // 4. 세 목록을 합치고 중복 쌍을 제거
     const comparisonPairs = new Map<string, ComparisonPair>();
@@ -207,6 +207,7 @@ export async function refreshDuplicateRelationsV1(manager: EntityManager, change
     }
     // 기존 관계가 다른 목록에도 있으면 기존 관계라는 표시를 남김
     for (const pair of existingPairs) {
+      if (!batchIds.has(pair.leftId) && !batchIds.has(pair.rightId)) continue;
       comparisonPairs.set(
         `${pair.leftId}:${pair.rightId}`,
         { ...pair, hasExistingRelation: true }
@@ -251,13 +252,14 @@ async function findTitlePairs(manager: EntityManager, sources: string, ids: stri
   `, [ids]);
 }
 
-/** 기존의 중복 관계 중, 검사 대상 원본이 포함된 쌍을 전부 조회 */
-async function findExistingPairs(manager: EntityManager, schemaName: string, ids: string[]): Promise<SourcePair[]> {
+/** 검사 대상 원본이 한쪽에 포함된 기존 관계를 잠그고 양쪽 원본 ID를 조회 */
+async function lockExistingPairs(manager: EntityManager, schemaName: string, ids: readonly string[]): Promise<SourcePair[]> {
   return manager.createQueryBuilder()
     .from(`${schemaName}.policy_duplicate_relations`, 'relation')
     .select('relation.left_source_policy_id', 'leftId')
     .addSelect('relation.right_source_policy_id', 'rightId')
     .where('relation.left_source_policy_id = ANY(:ids) OR relation.right_source_policy_id = ANY(:ids)', { ids })
+    .orderBy('relation.id', 'ASC').setLock('pessimistic_write')
     .getRawMany<SourcePair>();
 }
 

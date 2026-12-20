@@ -84,7 +84,10 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
   });
 
   it('실제 40001 충돌 후 공개 기준을 다시 읽고 API는 한 번만 호출한다', async () => {
-    await seedMigratedPolicies(dataSource, [{ plcyNo: 'same', plcyNm: '검증 정책', inqCnt: '10' }]);
+    await seedMigratedPolicies(dataSource, [
+      { plcyNo: 'same', plcyNm: '검증 정책', inqCnt: '10' },
+      { plcyNo: 'missing', plcyNm: '누락 정책', inqCnt: '10' },
+    ]);
     const environment = { ...loadEnvironment(), YOUTH_CENTER_API_KEY: 'retry-test', YOUTH_CENTER_REQUEST_DELAY_MS: 0 };
     const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ resultCode: 200, resultMessage: '성공', result: {
       pagging: { totCount: 2, pageNum: 1, pageSize: environment.YOUTH_CENTER_PAGE_SIZE },
@@ -103,9 +106,9 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     let conflict: unknown;
     const conflictAtCommit = async (manager: EntityManager) => {
       if (conflict) return;
-      await repository.upsertPolicies(dataSource.manager, [candidate('same', '경쟁 공개 C')]);
-      // 반복 읽기 스냅샷에서 다른 연결이 갱신한 행을 잠가 실제 40001 재현
-      try { await manager.sql`SELECT id FROM policies WHERE external_id = 'same' FOR UPDATE`; }
+      // 수집 대상의 공개본은 이미 잠겨 있어 별도 연결에서 누락 정책의 공개본을 바꿔 실제 직렬화 충돌을 발생
+      await repository.upsertPolicies(dataSource.manager, [candidate('missing', '외부 변경')]);
+      try { await manager.sql`SELECT id FROM policies WHERE external_id = 'missing' FOR UPDATE`; }
       catch (error) { conflict = error; throw error; }
     };
     await expect(lock.runWithLock(async (lockedRunner) => {
@@ -114,7 +117,10 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
       const starts = jest.spyOn(lockedRunner, 'startTransaction').mockImplementation(() => start('REPEATABLE READ'));
       const raw = await collector.collectPolicies();
       const values = raw.map((value) => (transformYouthCenterCollectionPolicy(value, new Map())));
-      const result = await service.saveCollection(lockedRunner, 'youthcenter', values, new Date(), undefined, conflictAtCommit);
+      const result = await service.saveCollection(lockedRunner, 'youthcenter', values, new Date(), async (attempt) => {
+        // 첫 저장의 롤백으로 공개본 잠금이 풀린 뒤 경쟁 연결이 새 기준본을 확정
+        if (attempt === 2) await repository.upsertPolicies(dataSource.manager, [candidate('same', '경쟁 공개 C')]);
+      }, conflictAtCommit);
       expect(starts).toHaveBeenCalledTimes(2);
       return result;
     })).resolves.toMatchObject({ value: { counts: { NEW: 1, CHANGED: 0, UNCHANGED: 1 }, reviewCreatedCount: 2 } });
@@ -195,8 +201,9 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     let conflict: unknown;
     const conflictAtCommit = async (manager: EntityManager) => {
       if (conflict) return;
-      await repository.upsertPolicies(dataSource.manager, [candidate('same', '공개 C')]);
-      try { await manager.sql`SELECT id FROM policies WHERE external_id = 'same' FOR UPDATE`; }
+      // 수집 대상의 공개본은 이미 잠겨 있어 별도 연결에서 누락 정책의 공개본을 바꿔 실제 직렬화 충돌을 발생
+      await repository.upsertPolicies(dataSource.manager, [candidate('missing', '외부 변경')]);
+      try { await manager.sql`SELECT id FROM policies WHERE external_id = 'missing' FOR UPDATE`; }
       catch (error) { conflict = error; throw error; }
     };
     const start = runner.startTransaction.bind(runner);
@@ -225,6 +232,7 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
       const competitor = dataSource.createQueryRunner();
       try {
         await competitor.connect();
+        await repository.upsertPolicies(competitor.manager, [candidate('same', '공개 C')]);
         await createCollectionWriter(loadEnvironment()).saveCollection(competitor, 'youthcenter', [incoming], competitorAt);
         if (status === 'REJECTED') {
           await dataSource.getRepository(PolicyReview).update({ status: 'PENDING' }, {

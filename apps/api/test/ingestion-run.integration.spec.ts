@@ -3,6 +3,7 @@ import { RegionRepository } from '../src/modules/meta/repositories/region.reposi
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
 import { createRunServices } from './helpers/policy-collection';
 import { SourcePolicy } from '../src/modules/policies/entities/source-policy.entity';
+import { PolicyDuplicateRelation } from '../src/modules/policies/entities/policy-duplicate-relation.entity';
 import { PolicyReview } from '../src/modules/policies/entities/policy-review.entity';
 import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
@@ -87,7 +88,7 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
-      schema, entities: [Region, Policy, SourcePolicy, PolicyReview, IngestionRun],
+      schema, entities: [Region, Policy, SourcePolicy, PolicyReview, IngestionRun, PolicyDuplicateRelation],
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();
@@ -400,13 +401,88 @@ describe('수집 결과 파일과 실제 DB 자원 정리', () => {
     expect(final.saveAttempts).toBe(2);
   });
 
+  it('외부 응답 전 소유 DB 세션이 끊기면 다른 세션에서 저장을 이어가지 않는다', async () => {
+    const runner = dataSource.createQueryRunner();
+    jest.spyOn(dataSource, 'createQueryRunner').mockReturnValueOnce(runner);
+    const save = jest.spyOn(writer, 'saveCollection');
+    fetchMock.mockImplementationOnce(async () => {
+      await disconnect(runner);
+      return Response.json(page(1));
+    });
+    await expect(service.importPolicies()).rejects.toThrow();
+    expect(save).not.toHaveBeenCalled();
+    expect(await state()).toEqual({ sources: [], reviews: [], policies: [] });
+    expect(await dataSource.getRepository(IngestionRun).find()).toMatchObject([
+      { status: 'FAILED', commitOutcome: 'NOT_COMMITTED', result: null },
+    ]);
+    expect(runner.isReleased).toBe(true);
+  });
+
+  it('수집 중 출처 잠금을 잃으면 새 저장을 시작하지 않는다', async () => {
+    const runner = dataSource.createQueryRunner();
+    jest.spyOn(dataSource, 'createQueryRunner').mockReturnValueOnce(runner);
+    const save = jest.spyOn(writer, 'saveCollection');
+    fetchMock.mockImplementationOnce(async () => {
+      await runner.query('SELECT pg_advisory_unlock(202610180001)');
+      return Response.json(page(1));
+    });
+    await expect(service.importPolicies()).rejects.toThrow();
+    expect(save).not.toHaveBeenCalled();
+    expect((await records()).at(-1)).toMatchObject({ status: 'FAILED', commitOutcome: 'NOT_COMMITTED',
+      failures: expect.arrayContaining([{ stage: 'LOCK', reason: 'ACQUIRE_FAILED' }]) });
+    expect(runner.isReleased).toBe(true);
+  });
+
+  it('전역 잠금 대기 60초가 지나면 한 번만 시도하고 DATABASE/BUSY로 종료한다', async () => {
+    const blocker = dataSource.createQueryRunner();
+    await blocker.startTransaction();
+    try {
+      await blocker.query('SELECT pg_advisory_xact_lock(202610180003)');
+      const start = performance.now();
+      await expect(service.importPolicies()).rejects.toThrow();
+      const duration = performance.now() - start;
+      expect(duration).toBeGreaterThanOrEqual(59_900);
+      expect(duration).toBeLessThan(65_000);
+      const last = (await records()).at(-1)!;
+      expect(last).toMatchObject({ status: 'FAILED', commitOutcome: 'NOT_COMMITTED', counts: null,
+        saveAttempts: 1, failures: [{ stage: 'DATABASE', reason: 'BUSY' }] });
+      expect(await dataSource.getRepository(IngestionRun).findOneByOrFail({ id: last.runId })).toMatchObject({
+        status: 'FAILED', commitOutcome: 'NOT_COMMITTED', result: null, failures: last.failures,
+      });
+      expect(await state()).toEqual({ sources: [], reviews: [], policies: [] });
+    } finally {
+      await blocker.rollbackTransaction();
+      await blocker.release();
+    }
+  }, 75_000);
+
   it('실행 증거 쓰기 실패는 정책 전체 저장을 취소하고 같은 실행을 FAILED로 종료한다', async () => {
+    await seedMigratedPolicies(dataSource, [{ plcyNo: 'outside', plcyNm: '누락 정책' }]);
     const before = await state();
+    const response = page(1);
+    for (const row of response.result.youthPolicyList) {
+      Object.assign(row, { refUrlAddr1: 'https://www.gov.kr/portal/rcvfvrSvc/dtlEx/G01' });
+    }
+    fetchMock.mockResolvedValueOnce(Response.json(response));
     const [runs, repository] = createRunServices(dataSource, log);
-    jest.spyOn(repository, 'saveCommittedResult').mockRejectedValueOnce(new Error('검증용 증거 기록 실패'));
+    const save = repository.saveCommittedResult.bind(repository);
+    let uncommitted;
+    jest.spyOn(repository, 'saveCommittedResult').mockImplementationOnce(async (...args) => {
+      await save(...args);
+      const [manager] = args;
+      uncommitted = (await manager.query(`SELECT
+        (SELECT count(*)::int FROM source_policies) AS sources,
+        (SELECT missing_count FROM source_policies WHERE external_id='outside') AS missing,
+        (SELECT count(*)::int FROM policy_reviews) AS reviews,
+        (SELECT count(*)::int FROM policy_duplicate_relations) AS pairs,
+        (SELECT commit_outcome FROM ingestion_runs WHERE id=$1) AS outcome`, [args[1]]))[0];
+      throw new Error('검증용 증거 기록 실패');
+    });
     service = new IngestionService(new YouthCenterClient(environment), lock, writer, log, runs, repository, new RegionRepository(), new Gov24Client(environment));
     await expect(service.importPolicies()).rejects.toBeInstanceOf(Error);
+    expect(uncommitted).toEqual({ sources: 4, missing: 1, reviews: 3, pairs: 1, outcome: 'COMMITTED' });
     expect(await state()).toEqual(before);
+    expect(await dataSource.getRepository(PolicyDuplicateRelation).count()).toBe(0);
     const final = (await records()).at(-1)!;
     expect(await dataSource.getRepository(IngestionRun).findOneBy({ id: final.runId })).toMatchObject({
       status: 'FAILED', commitOutcome: 'NOT_COMMITTED', result: null,

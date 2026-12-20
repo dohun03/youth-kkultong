@@ -7,6 +7,7 @@ import type { Environment } from '../../../../common/environment';
 import { classifyPolicyCollection } from '../../rules/collection/policy-collection';
 import { decidePolicyReview } from '../../rules/reviews/policy-review-decision';
 import { selectChangedDuplicateSourceIds, refreshDuplicateRelationsV1 } from '../../repositories/duplicate-relations-v1.repository';
+import { acquirePolicyWriteLock, lockCollectionReviewRows } from '../../repositories/policy-write-lock';
 import { SourcePolicyRepository } from '../../repositories/source-policy.repository';
 import { PolicyRepository } from '../../repositories/policy.repository';
 import type { PublicPolicySnapshot } from '../../repositories/policy.repository';
@@ -73,6 +74,8 @@ export class PolicyCollectionWriteService {
 
       try {
         await runner.startTransaction('READ COMMITTED');
+        // 먼저 저장한 출처의 커밋을 다음 조회에서 읽도록 전역 잠금을 별도 명령으로 획득
+        await acquirePolicyWriteLock(runner, 'COLLECTION');
         const result = await this.writePolicies(runner.manager, source, incoming, collectedAt);
         // 정책 저장에 성공한 뒤 같은 트랜잭션으로 실행 결과를 기록해 두 기록을 함께 확정
         await beforeCommit?.(runner.manager, result);
@@ -87,15 +90,18 @@ export class PolicyCollectionWriteService {
         return result;
       } catch (error) {
         // 저장이나 커밋 중 실패하면 아직 열려 있는 트랜잭션을 취소한 뒤 재시도 가능 여부 판단
+        let rollbackConfirmed = false;
         if (runner.isTransactionActive) {
-          try { await runner.rollbackTransaction(); }
-          catch (rollbackError) {
+          try {
+            await runner.rollbackTransaction();
+            rollbackConfirmed = !runner.isTransactionActive;
+          } catch (rollbackError) {
             throw new AggregateError([error, rollbackError], '수집 저장과 트랜잭션 취소에 모두 실패했습니다.');
           }
         }
 
         // DB가 취소를 확인한 충돌만 같은 잠금 연결에서 한 번 재시도
-        if (attempt === 2 || !isRetryableCollectionConflict(error) || runner.isTransactionActive || runner.isReleased) throw error;
+        if (attempt === 2 || !isRetryableCollectionConflict(error) || !rollbackConfirmed || runner.isReleased) throw error;
         try { await runner.manager.sql`SELECT 1`; }
         catch (connectionError) {
           throw new AggregateError([error, connectionError], 'DB 연결 확인에 실패해 수집 저장 재시도를 중단했습니다.');
@@ -137,6 +143,7 @@ export class PolicyCollectionWriteService {
       return original;
     });
 
+    await lockCollectionReviewRows(manager, source, collectedSources);
     // 검수 후보 생성 여부를 판단할 공개 정책을 설정된 건수씩 조회한 뒤 기존 대기 후보와 거절 이력 조회
     const publicPolicies: PublicPolicySnapshot[] = [];
     const batchSize = this.environment.POLICY_IMPORT_BATCH_SIZE;

@@ -1,4 +1,5 @@
 import type { IngestionSource } from '@youth-kkultong/shared';
+import { POLICY_WRITE_LOCK_SQL } from '../../policies/repositories/policy-write-lock';
 import { IngestionError } from '../errors/ingestion-error';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -62,7 +63,9 @@ export class IngestionConnection {
     const query = runner.query.bind(runner);
     runner.query = async (...args: Parameters<QueryRunner['query']>) => {
       this.check();
-      const result = await this.wait(query(...args), this.queryWait);
+      // 전역 잠금은 DB가 60초 만에 내린 대기 초과 결과까지 받을 수 있도록 통신 여유 5초를 추가
+      const waitMs = args[0] === POLICY_WRITE_LOCK_SQL ? 65_000 : this.queryWait;
+      const result = await this.wait(query(...args), waitMs);
       this.check();
       return result;
     };
@@ -126,7 +129,7 @@ export class IngestionConnection {
       if (typeof rows[0]?.acquired !== 'boolean') throw new Error();
       this.acquired = rows[0].acquired;
       if (!this.acquired && announceDuplicate) {
-        try { this.logger.log('온통청년 정책 수집이 이미 실행 중이므로 추가 실행을 건너뜁니다.'); }
+        try { this.logger.log(`${this.source === 'gov24' ? '정부24' : '온통청년'} 정책 수집이 이미 실행 중이므로 추가 실행을 건너뜁니다.`); }
         catch { /* 중복 결과는 호출자와 최종 수집 기록에도 전달 */ }
       }
       this.stage = 'DATABASE';

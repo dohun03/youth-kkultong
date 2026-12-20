@@ -71,7 +71,7 @@ describe('수집 실행의 결과 기록과 공통 정리', () => {
       jest.spyOn(repository, method).mockResolvedValue();
     }
     const runs = new IngestionRunsService(repository, log, lock);
-    jest.spyOn(runs, 'recoverWhileLocked').mockResolvedValue({ source: 'youthcenter', pid: 1, backendStart: '2026-11-23' });
+    jest.spyOn(runs, 'recoverWhileLocked').mockResolvedValue({ source: 'youthcenter', pid: 1, backendStart: '2026-11-23 00:00:00+00' });
     // 종료 서비스의 DB 경계는 별도 단위 및 통합 테스트에서 검증. 이 테스트는 전달 내용과 정리 순서 확인
     jest.spyOn(runs, 'finish').mockImplementation(async (entry, _owner, connection, errors) => {
       await connection.close(errors);

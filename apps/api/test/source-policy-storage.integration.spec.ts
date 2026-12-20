@@ -97,9 +97,10 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
     await seed([collected('z'), { ...collected('other'), source: 'gov24' }, collected('a'), collected('m')]);
     const query = jest.spyOn(runner, 'query');
     const rows = await repository.findBySourceForUpdate(runner.manager, 'youthcenter');
-    expect(rows.map(({ externalId }) => externalId)).toEqual(['a', 'm', 'z']);
+    expect(rows.map(({ externalId }) => externalId).sort()).toEqual(['a', 'm', 'z']);
+    expect(rows.map(({ id }) => id)).toEqual(rows.map(({ id }) => id).sort());
     expect(query).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0][0]).toMatch(/ORDER BY .*source.* ASC, .*external_id.* ASC FOR UPDATE/);
+    expect(query.mock.calls[0][0]).toMatch(/ORDER BY "original"."id" ASC FOR UPDATE/);
     expect(query.mock.calls[0][1]).toEqual(['youthcenter']);
   });
 
@@ -209,7 +210,7 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
     await repository.updateMissingPolicies(runner.manager, missing);
     expect(query.mock.calls.filter(([sql]) => sql.includes('UPDATE '))
       .map(([, values]) => payload(values, 0).length)).toEqual([200, 200, 1]);
-    const after = await originals();
+    const after = await runner.manager.getRepository(SourcePolicy).find({ order: { id: 'ASC' } });
     for (let i = 0; i < after.length; i += 1) {
       expect(after[i]).toEqual({ ...before[i], missingCount: missing[i].missingCount,
         lastCollectionResult: 'MISSING', updatedAt: expect.any(Date) });
@@ -235,7 +236,7 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
   it('뒤 묶음의 제약 오류가 나면 앞 묶음의 삽입·변경·누락 모두 호출자 롤백으로 복원된다', async () => {
     await seed([collected('a-existing'), collected('b-missing')]);
     const before = await repository.findBySourceForUpdate(runner.manager, 'youthcenter');
-    await repository.updateMissingPolicies(runner.manager, [{ id: before[1].id, missingCount: 3 }]);
+    await repository.updateMissingPolicies(runner.manager, [{ id: before.find((row) => row.externalId === 'b-missing')!.id, missingCount: 3 }]);
     const incoming = [collected('a-existing', '취소될 제목'),
       ...Array.from({ length: 200 }, (_, i) => collected(`new-${String(i).padStart(3, '0')}`))];
     incoming[200].viewCount = -1;
@@ -244,7 +245,7 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
       .rejects.toMatchObject({ driverError: { code: '23514' } });
     expect(query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO'))).toHaveLength(2);
     await runner.rollbackTransaction();
-    expect(await connection.getRepository(SourcePolicy).find({ order: { source: 'ASC', externalId: 'ASC' } })).toEqual(before);
+    expect(await connection.getRepository(SourcePolicy).find({ order: { id: 'ASC' } })).toEqual(before);
   });
 
   it('누락 갱신의 뒤 묶음 오류도 전체 취소할 수 있다', async () => {
@@ -253,17 +254,17 @@ describe('수집 원본 저장소의 실제 PostgreSQL 검증', () => {
     const missing = before.map(({ id }, i) => ({ id, missingCount: i === 200 ? -1 : 3 }));
     await expect(repository.updateMissingPolicies(runner.manager, missing)).rejects.toMatchObject({ driverError: { code: '23514' } });
     await runner.rollbackTransaction();
-    expect(await connection.getRepository(SourcePolicy).find({ order: { source: 'ASC', externalId: 'ASC' } })).toEqual(before);
+    expect(await connection.getRepository(SourcePolicy).find({ order: { id: 'ASC' } })).toEqual(before);
   });
 
   it('호출자가 취소하면 성공한 삽입·갱신도 모두 이전 상태로 돌아간다', async () => {
     await seed([collected('existing'), collected('missing')]);
     const before = await repository.findBySourceForUpdate(runner.manager, 'youthcenter');
     await repository.upsertCollectedPolicies(runner.manager, [collected('existing', '새 제목'), collected('new')], nextTime);
-    await repository.updateMissingPolicies(runner.manager, [{ id: before[1].id, missingCount: 1 }]);
+    await repository.updateMissingPolicies(runner.manager, [{ id: before.find((row) => row.externalId === 'missing')!.id, missingCount: 1 }]);
     expect(await originals()).toHaveLength(3);
     await runner.rollbackTransaction();
-    expect(await connection.getRepository(SourcePolicy).find({ order: { source: 'ASC', externalId: 'ASC' } })).toEqual(before);
+    expect(await connection.getRepository(SourcePolicy).find({ order: { id: 'ASC' } })).toEqual(before);
     expect(await connection.getRepository(Policy).count()).toBe(0);
     expect(await connection.getRepository(PolicyReview).count()).toBe(0);
   });

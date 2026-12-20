@@ -1,3 +1,4 @@
+import * as policyLocks from '../src/modules/policies/repositories/policy-write-lock';
 import * as duplicateRelations from '../src/modules/policies/repositories/duplicate-relations-v1.repository';
 import { QueryFailedError } from 'typeorm';
 import type { EntityManager, QueryRunner } from 'typeorm';
@@ -27,6 +28,7 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
     flags = { active: false, released: false };
     manager = { sql: jest.fn().mockResolvedValue([{ connected: true }]) } as unknown as EntityManager;
     runner = { manager, get isTransactionActive() { return flags.active; }, get isReleased() { return flags.released; },
+      query: jest.fn(async () => [{ lock_timeout: '0' }]),
       startTransaction: jest.fn(async () => { flags.active = true; }),
       commitTransaction: jest.fn(async () => { flags.active = false; }),
       rollbackTransaction: jest.fn(async () => { stored = false; flags.active = false; }), release: jest.fn(),
@@ -36,6 +38,7 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
       duplicateGroupId: null, duplicateHidden: false,
       firstCollectedAt: observedAt, lastCollectedAt: observedAt, lastCollectionResult: 'NEW', missingCount: 0,
       createdAt: observedAt, updatedAt: observedAt };
+    jest.spyOn(policyLocks, 'lockCollectionReviewRows').mockResolvedValue();
     jest.spyOn(duplicateRelations, 'refreshDuplicateRelationsV1').mockResolvedValue();
     jest.spyOn(service['sourcePolicyRepository'], 'findBySourceForUpdate').mockImplementation(async () => stored ? [original] : []);
     jest.spyOn(service['sourcePolicyRepository'], 'upsertCollectedPolicies').mockImplementation(async () => { stored = true; });
@@ -102,6 +105,13 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
   it.each(['23505', '22001', '08006', '57014', '40000', 'ECONNRESET'])('%s는 재시도하지 않는다', async (code) => {
     const error = databaseError(code); jest.mocked(service['reviewsWriteService'].saveReviewChanges).mockRejectedValueOnce(error);
     await expect(save()).rejects.toBe(error); expect(runner.startTransaction).toHaveBeenCalledTimes(1);
+  });
+  it('트랜잭션 시작에 실패해 롤백을 확인할 수 없으면 충돌 코드도 재시도하지 않는다', async () => {
+    const error = databaseError('40001');
+    jest.mocked(runner.startTransaction).mockRejectedValueOnce(error);
+    await expect(save()).rejects.toBe(error);
+    expect(runner.startTransaction).toHaveBeenCalledTimes(1);
+    expect(runner.rollbackTransaction).not.toHaveBeenCalled();
   });
   it('일반 오류의 충돌 코드는 재시도 대상으로 취급하지 않는다', async () => {
     const error = Object.assign(new Error('일반 오류'), { code: '40001' });

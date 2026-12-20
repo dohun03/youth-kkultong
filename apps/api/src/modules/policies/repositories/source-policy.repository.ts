@@ -59,8 +59,7 @@ export class SourcePolicyRepository {
     // 같은 출처의 원본을 순서대로 잠가 수집 저장과 관리자 검수의 처리 순서를 맞춤
     return manager.getRepository(SourcePolicy).createQueryBuilder('original')
       .where('original.source = :source', { source })
-      .orderBy('original.source', 'ASC')
-      .addOrderBy('original.externalId', 'ASC')
+      .orderBy('original.id', 'ASC')
       .setLock('pessimistic_write')
       .getMany();
   }

@@ -236,6 +236,11 @@ export class IngestionService {
 
     // 접수 때 잠금을 얻은 DB 연결을 넘겨 정책과 실행 결과를 같은 트랜잭션으로 저장
     progress.stage = 'DATABASE';
+    // 외부 호출 동안 소유 세션이나 출처 잠금을 잃었다면 정책 저장 전에 중단
+    const current = await this.lockService.getOwner(runner, owner.source);
+    if (current.pid !== owner.pid || current.backendStart !== owner.backendStart) {
+      throw new IngestionError('LOCK', 'STATE_UNVERIFIED');
+    }
     // 트랜잭션 내 여러 작업이 같은 수집 기준 시각을 쓰도록 DB 현재 시각을 먼저 조회
     const [{ collectedAt }] = await runner.query('SELECT clock_timestamp() AS "collectedAt"');
     // 실제 커밋 결과가 돌아오기 전까지는 반영 여부를 UNKNOWN으로 표시

@@ -104,6 +104,29 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('두 출처의 전용 세션은 별도 잠금을 보유하고 해당 출처의 소유자만 반환한다', async () => {
+    const youth = firstService.createConnection(undefined, 'youthcenter');
+    const gov = secondService.createConnection(undefined, 'gov24');
+    const errors: unknown[] = [];
+    try {
+      await youth.connect();
+      await gov.connect();
+      expect(await youth.tryLock()).toBe(true);
+      expect(await gov.tryLock()).toBe(true);
+      const first = await firstService.getOwner(youth.runner, 'youthcenter');
+      const second = await secondService.getOwner(gov.runner, 'gov24');
+      expect(first.pid).not.toBe(second.pid);
+      expect(await secondService.findOwner(gov.runner, false, 'youthcenter')).toEqual(first);
+      expect(await firstService.findOwner(youth.runner, false, 'gov24')).toEqual(second);
+      expect(await firstService.findOwner(youth.runner, true, 'gov24')).toBeNull();
+      expect(await secondService.findOwner(gov.runner, true, 'youthcenter')).toBeNull();
+    } finally {
+      await youth.close(errors);
+      await gov.close(errors);
+    }
+    expect(errors).toEqual([]);
+  });
+
   it('같은 서비스의 중첩 실행도 별도 연결에서 잠금을 시도해 건너뛴다', async () => {
     await expect(firstService.runWithLock(async () => {
       const nested = jest.fn(async () => '중복 작업');

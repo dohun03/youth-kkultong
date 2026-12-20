@@ -121,6 +121,39 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
     };
   }
 
+  it('전역 잠금 5초 초과는 개별 503과 일괄 해당 항목만 미반영으로 반환한다', async () => {
+    const [single, first, next] = await seed();
+    const blocker = connection.createQueryRunner();
+    await blocker.startTransaction();
+    try {
+      await blocker.query('SELECT pg_advisory_xact_lock(202610180003)');
+      const start = performance.now();
+      // 두 요청의 전역 잠금 대기와 일괄 두 번째 후보의 독립 처리를 함께 확인
+      const batch = post('batch-reject', bodyFor('batch-reject', [first, next])).then((response) => response);
+      const individual = await request(app.getHttpServer()).post(`/api/v1/admin/reviews/${single.id}/approve`)
+        .set('Cookie', cookie).set('Origin', origin)
+        .send({ contentHash: single.contentHash, baseContentHash: single.baseContentHash });
+      expect(individual.status).toBe(503);
+      expect(individual.body).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: expect.stringContaining('반영되지') });
+      expect(performance.now() - start).toBeGreaterThanOrEqual(4900);
+      // 첫 항목의 대기 제한은 5초, 다음 항목에는 별도의 5초가 주어짐
+      await delay(250);
+      await blocker.commitTransaction();
+      const response = await batch;
+      expect(response.status).toBe(200);
+      expect(response.body.items).toMatchObject([
+        { id: first.id, outcome: 'FAILED', code: 'SERVICE_UNAVAILABLE', message: expect.stringContaining('반영되지') },
+        { id: next.id, outcome: 'SUCCESS' },
+      ]);
+      const after = await state();
+      expect(after.reviews.map(({ status }) => status)).toEqual(['PENDING', 'PENDING', 'REJECTED']);
+      expect(after.policies).toHaveLength(0);
+    } finally {
+      if (blocker.isTransactionActive) await blocker.rollbackTransaction();
+      await blocker.release();
+    }
+  }, 15_000);
+
   for (const route of routes) {
     describe(route, () => {
       it.each(['없음', '변조', '중복', '만료'] as const)('인증 %s는 잘못된 입력 검사와 DB 접근 전에 거부한다', async (mode) => {

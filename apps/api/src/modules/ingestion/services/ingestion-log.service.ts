@@ -1,5 +1,6 @@
 import { QueryFailedError } from 'typeorm';
 import type { Gov24Endpoint, IngestionCommitOutcome, IngestionRunStage, IngestionRunTrigger, IngestionSource, SafeIngestionFailure } from '@youth-kkultong/shared';
+import { PolicyWriteBusyError } from '../../policies/repositories/policy-write-lock';
 import { PolicyCollectionCommitError } from '../../policies/services/collection/policy-collection-write.service';
 import { Gov24Error } from '../gov24/gov24-page';
 import { IngestionError } from '../errors/ingestion-error';
@@ -52,6 +53,7 @@ export function describeFailure(error: unknown, stage: IngestionRunStage): Inges
   if (error instanceof IngestionError) return [{
     stage: error.stage, reason: error.reason, policyId: error.policyId, fields: error.field ? [error.field] : undefined,
   }];
+  if (error instanceof PolicyWriteBusyError) return [{ stage: 'DATABASE', reason: 'BUSY' }];
   if (error instanceof PolicyCollectionCommitError) return [{ stage: 'DATABASE', reason: 'COMMIT_OUTCOME_UNKNOWN' }];
   if (error instanceof YouthCenterPageError) return [{
     stage: 'API', reason: `${error.reason}_${error.failure}`, pageNum: error.pageNum, attempts: error.attempts, httpStatus: error.httpStatus,

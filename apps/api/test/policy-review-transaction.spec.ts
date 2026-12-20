@@ -18,7 +18,7 @@ function fixture() {
     isTransactionActive: false,
     manager: {} as EntityManager,
     connect: jest.fn(async () => client),
-    query: jest.fn(async (_sql: string) => [] as unknown),
+    query: jest.fn(async (_sql: string) => [{ lock_timeout: '0' }] as unknown),
     startTransaction: jest.fn(async () => { runner.isTransactionActive = true; }),
     commitTransaction: jest.fn(async () => { runner.isTransactionActive = false; }),
     rollbackTransaction: jest.fn(async () => { runner.isTransactionActive = false; }),
@@ -51,7 +51,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
   it.each(['success', 'failure'])('SQL 무응답 10초 후 늦은 %s도 후속 SQL과 COMMIT을 실행하지 못한다', async (lateResult) => {
     const f = fixture(); const late = deferred<unknown>();
     const actualQuery = f.runner.query;
-    actualQuery.mockImplementation(async (sql) => sql === 'UPDATE test' ? late.promise : []);
+    actualQuery.mockImplementation(async (sql) => sql === 'UPDATE test' ? late.promise : [{ lock_timeout: '0' }]);
     const result = runReviewTransaction(f.source, async ({ markWriteStarted }) => {
       markWriteStarted();
       await f.runner.query('UPDATE test');
@@ -71,7 +71,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
 
   it('읽기 중 무응답은 쓰기 전 실패로 반환한다', async () => {
     const f = fixture();
-    f.runner.query.mockImplementation(async (sql) => sql === 'SELECT pending' ? new Promise(() => {}) : []);
+    f.runner.query.mockImplementation(async (sql) => sql === 'SELECT pending' ? new Promise(() => {}) : [{ lock_timeout: '0' }]);
     const result = runReviewTransaction(f.source, async () => f.runner.query('SELECT pending'), { batch: true }).catch((e) => e);
     await jest.advanceTimersByTimeAsync(10000);
     expect(await result).toMatchObject({ stage: 'READ', commitOutcome: 'NOT_COMMITTED', reason: 'OPERATION_TIMEOUT' });
@@ -117,6 +117,33 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
     expect(f.createQueryRunner).toHaveBeenCalledTimes(1);
     expect(f.client.connection.stream.destroy).toHaveBeenCalledTimes(1);
     expect(JSON.stringify((Logger.prototype.error as jest.Mock).mock.calls)).not.toContain('private');
+  });
+
+  it('개별 검수의 행 조회에는 일괄 검수의 2초 잠금과 10초 응답 제한을 적용하지 않는다', async () => {
+    const f = fixture();
+    const late = deferred<string>();
+    const query = f.runner.query;
+    query.mockImplementation(async (sql) => sql === 'SELECT pending' ? late.promise : [{ lock_timeout: '0' }]);
+    const result = runReviewTransaction(f.source, () => f.runner.query('SELECT pending'));
+    await jest.advanceTimersByTimeAsync(10001);
+    expect(query).toHaveBeenCalledWith("SET LOCAL lock_timeout = '5s'");
+    expect(query).not.toHaveBeenCalledWith("SET LOCAL lock_timeout = '2s'");
+    late.resolve('OK');
+    await expect(result).resolves.toBe('OK');
+    expect(f.runner.commitTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('개별 검수도 취소가 확인되지 않은 충돌은 재시도 없이 연결을 폐기한다', async () => {
+    const f = fixture();
+    f.runner.rollbackTransaction.mockRejectedValue(new Error('검증용 취소 실패'));
+    const conflict = new QueryFailedError('UPDATE', [], Object.assign(new Error('충돌'), { code: '40001' }));
+    await expect(runReviewTransaction(f.source, async ({ markWriteStarted }) => {
+      markWriteStarted();
+      throw conflict;
+    })).rejects.toBe(conflict);
+    expect(f.createQueryRunner).toHaveBeenCalledTimes(1);
+    expect(f.runner.release).not.toHaveBeenCalled();
+    expect(f.runner.releasePostgresConnection).toHaveBeenCalledTimes(1);
   });
 
   it('COMMIT에서 DB가 반환한 직렬화 실패는 롤백 확인 후 한 번만 재시도한다', async () => {

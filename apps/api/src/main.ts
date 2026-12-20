@@ -76,9 +76,11 @@ export async function createApplication(httpValues: Record<string, unknown> = lo
   try {
     // 환경변수에서 가져온 CORS 주소와 함께 공통 설정 적용
     configureApplication(app, app.get<Environment>(ENVIRONMENT).API_CORS_ORIGINS);
-    // app.listen전에 수집 상태를 확인하고 남은 실행 기록 정리
-    try { await app.get(IngestionRunsService).recover(); }
-    catch { Logger.warn('수집 실행 상태를 확인하지 못했습니다. 후속 상태 조회에서 다시 확인합니다.', 'Bootstrap'); }
+    // 서버가 요청을 받기 전에 출처별로 중단된 실행을 정리하고 다른 프로세스의 수집은 유지
+    for (const source of ['youthcenter', 'gov24'] as const) {
+      try { await app.get(IngestionRunsService).recover(source); }
+      catch { Logger.warn(`${source} 수집 실행 상태를 확인하지 못했습니다. 후속 상태 조회에서 다시 확인합니다.`, 'Bootstrap'); }
+    }
     return app;
   } catch (error) {
     await app.close();

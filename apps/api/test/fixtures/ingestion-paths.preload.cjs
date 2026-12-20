@@ -31,6 +31,13 @@ IngestionLogService.prototype.write = async function (entry, ...args) {
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(String(input));
+  const replay = process.env.STEP5_REPLAY_ORIGIN;
+  if (replay && ['www.youthcenter.go.kr', 'api.odcloud.kr'].includes(url.hostname)) {
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(replay) || process.env.STEP31_REAL === '1') {
+      throw new Error('두 출처의 로컬 검증 서버가 필요합니다.');
+    }
+    return originalFetch(new URL(url.pathname + url.search, replay), init);
+  }
   if (url.hostname !== 'www.youthcenter.go.kr') return originalFetch(input, init);
   process.send?.({ event: 'EXTERNAL_REQUEST' });
   await pause('API');

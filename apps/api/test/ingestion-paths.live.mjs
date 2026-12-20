@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { request as httpRequest } from 'node:http';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -94,8 +94,10 @@ async function kill(child) {
 }
 
 /** 실제 HTTP 부팅, 기존 관리자 로그인과 Next.js 프록시를 통해 인증 준비 */
-async function startApi(mode = '') {
-  api = start(join(fixtures, 'ingestion-paths-api.cjs'), { STEP31_MODE: mode }, 'api');
+async function startApi(mode = '', replayOrigin = '') {
+  api = start(join(fixtures, 'ingestion-paths-api.cjs'), {
+    STEP31_MODE: mode, STEP5_REPLAY_ORIGIN: replayOrigin, GOV24_API_KEY: 'step5-synthetic-key',
+  }, 'api');
   processes.push(api);
   const ready = await api.wait('READY');
   assert.equal(ready.cron, '0 0 4 * * *');
@@ -156,7 +158,7 @@ async function completed(runId, owner, timeout = 15000) {
   assert.equal(Object.hasOwn(final, 'publicViewUpdatedCount'), false);
   assert.equal(final.source, result.body.run.source);
   assert.equal(final.trigger, result.body.run.trigger);
-  const current = await status();
+  const current = (await http(`status?source=${result.body.run.source}`)).body;
   assert.equal(current.lastSuccessfulRun.id, runId);
   assert.equal(current.lastSuccessfulRun.collectedAt, result.body.run.collectedAt);
   return { run: result.body.run, logs };
@@ -183,7 +185,7 @@ async function snapshot() {
       (SELECT count(*)::int FROM policies) AS public`))[0],
     runs: await db.query('SELECT id, trigger, request_id, status, commit_outcome, result, failures FROM ingestion_runs ORDER BY accepted_at LIMIT 5'),
     sources: await db.query('SELECT external_id, title FROM source_policies ORDER BY external_id LIMIT 5'),
-    reviews: await db.query("SELECT id, status, raw_snapshot->>'plcyNm' AS title FROM policy_reviews ORDER BY id LIMIT 5"),
+    reviews: await db.query("SELECT id, status, COALESCE(raw_snapshot->>'plcyNm',raw_snapshot->'serviceList'->>'서비스명') AS title FROM policy_reviews ORDER BY id LIMIT 5"),
     locks: await lockRows(),
   };
 }
@@ -283,7 +285,8 @@ for (const order of orders) test(`T3-28~33,50: ${order.join(' → ')} 선점과 
     } else {
       api.child.send('CRON');
       if (index === 0) owner = api;
-      else duplicates.push((await api.wait('LOG', ({ entry }) => entry.status === 'ALREADY_RUNNING')).entry);
+      // 웹의 중복 로그가 먼저 도착해도 예약 자체가 잠금을 시도할 때까지 선점 실행을 유지
+      else duplicates.push((await api.wait('LOG', ({ entry }) => entry.trigger === 'CRON' && entry.status === 'ALREADY_RUNNING')).entry);
     }
     if (index === 0) {
       await owner.wait('PAUSED');
@@ -365,6 +368,153 @@ for (const trigger of ['WEB', 'CLI', 'CRON']) for (const boundary of ['ACCEPTED'
     evidence.scenarios[context.name] = { before, boot, after, next };
   });
 }
+
+/** 양쪽 요청을 실제로 받은 시각을 기록하고 부모가 허용한 뒤에만 응답하는 로컬 서버 */
+async function startReplayServer() {
+  let resume;
+  const gate = new Promise((resolve) => { resume = resolve; });
+  let failGov = false;
+  const calls = [];
+  const server = createHttpServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const youth = url.pathname.endsWith('/getPlcy');
+    const call = { path: url.pathname, started: new Date().toISOString() };
+    calls.push(call);
+    await gate;
+    let body;
+    if (youth) {
+      const youthPolicyList = [{ plcyNo: 'Y01', plcyNm: '청년 정책', refUrlAddr1: 'https://www.gov.kr/portal/rcvfvrSvc/dtlEx/G01' }];
+      // 두 번째 실행에서는 최초에만 있던 원본이 한 번 누락
+      if (!failGov) youthPolicyList.push({ plcyNo: 'Y02', plcyNm: '독서실 이용료' });
+      body = { resultCode: 200, resultMessage: '성공', result: { youthPolicyList,
+        pagging: { totCount: youthPolicyList.length, pageNum: 1, pageSize: Number(url.searchParams.get('pageSize')) } } };
+    } else {
+      const page = Number(url.searchParams.get('page'));
+      const data = page === 1 ? [{ 서비스ID: 'G01', 서비스명: '정부24 사업' }] : [];
+      body = { page, perPage: 1000, totalCount: 1, matchCount: 1, currentCount: data.length, data };
+      if (failGov) res.statusCode = 403;
+    }
+    call.finished = new Date().toISOString();
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`, calls, resume,
+    failNextGovRequest() { failGov = true; },
+    close() {
+      resume();
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+test('T4-14,16: 두 출처의 병렬 호출과 직렬 저장, 출처별 성공 이력', { skip: real, timeout: 70000 }, async (context) => {
+  const replay = await startReplayServer();
+  context.after(() => replay.close());
+  const { calls } = replay;
+  await startApi('BEFORE_COMMIT', replay.origin);
+  const before = await snapshot();
+  const requestId = randomUUID();
+  const accepted = await Promise.all(['youthcenter', 'gov24'].map((source) => http('runs', { requestId, source })));
+  assert.deepEqual(accepted.map(({ status }) => status), [202, 202]);
+  const [youthId, govId] = accepted.map(({ body }) => body.run.id);
+  assert.notEqual(youthId, govId);
+  await until(() => calls.length, (n) => n === 2);
+  const sessions = await db.query(`SELECT r.source,r.id,r.owner_pid,a.xact_start,
+      (l.classid::bigint << 32) + l.objid::bigint AS key
+    FROM ingestion_runs r JOIN pg_stat_activity a ON a.pid=r.owner_pid AND a.backend_start=r.owner_backend_start
+    JOIN pg_locks l ON l.pid=a.pid WHERE l.locktype='advisory' AND l.granted ORDER BY r.source`);
+  assert.deepEqual(sessions.map(({ source, xact_start, key }) => [source, xact_start, key]),
+    [['gov24', null, '202610180002'], ['youthcenter', null, '202610180001']]);
+  const same = await http('runs', { source: 'gov24', requestId });
+  assert.equal(same.status, 200);
+  assert.equal(same.body.run.id, govId);
+  const duplicate = await http('runs', { source: 'gov24', requestId: randomUUID() });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.body.currentRunId, govId);
+  replay.resume();
+  await api.wait('PAUSED');
+  // 온통청년은 COMMIT 직전 정지, 정부24는 9회 호출을 마친 뒤 같은 전역 잠금을 대기
+  const waiting = await until(() => db.query(`SELECT r.source,r.owner_pid,l.granted,pg_blocking_pids(l.pid) AS blockers,
+    EXISTS (SELECT 1 FROM pg_locks x WHERE x.pid=l.pid AND x.relation='source_policies'::regclass) AS touched
+    FROM pg_locks l JOIN ingestion_runs r ON l.pid=r.owner_pid
+    WHERE l.locktype='advisory' AND l.classid=(202610180003::bigint >> 32)::oid
+      AND l.objid=(202610180003::bigint & 4294967295)::oid AND l.objsubid=1 ORDER BY l.granted DESC`),
+  (rows) => rows.length === 2, 40000);
+  assert.deepEqual(waiting, [
+    { source: 'youthcenter', owner_pid: sessions[1].owner_pid, granted: true, blockers: [], touched: true },
+    { source: 'gov24', owner_pid: sessions[0].owner_pid, granted: false, blockers: [sessions[1].owner_pid], touched: false },
+  ]);
+  assert.equal((await snapshot()).counts.sources, 0);
+  api.child.send('RESUME');
+  const youth = await completed(youthId, api);
+  const gov = await completed(govId, api);
+  assert.equal(calls.length, 10);
+  assert.equal(gov.logs.filter((e) => e.event === 'PAGE_ATTEMPT').length, 9);
+  const pairs = await db.query(`SELECT id,decision,needs_review,revision,evidence->'codes' AS codes FROM policy_duplicate_relations`);
+  assert.equal(pairs.length, 1);
+  assert.equal(pairs[0].decision, 'UNDECIDED');
+  assert.equal(pairs[0].needs_review, true);
+  assert.equal(pairs[0].revision, 1);
+  const first = await snapshot();
+  assert.deepEqual(first.counts, { runs: 2, sources: 3, reviews: 3, public: 0 });
+
+  // 정부24의 실패와 온통청년의 정상 누락이 출처별 실행 상태와 마지막 성공 시각에 각각 반영
+  replay.failNextGovRequest();
+  const secondId = randomUUID();
+  const next = await Promise.all(['youthcenter', 'gov24'].map((source) => http('runs', { requestId: secondId, source })));
+  assert.deepEqual(next.map(({ status }) => status), [202, 202]);
+  const saved = await completed(next[0].body.run.id, api);
+  await api.wait('LOG', ({ entry }) => entry.runId === next[1].body.run.id && entry.event === 'RUN_FINISHED');
+  const failed = (await http(`status?source=gov24&requestId=${secondId}`)).body;
+  assert.equal(failed.requestedRun.status, 'FAILED');
+  assert.equal(failed.requestedRun.result, null);
+  assert.equal(failed.lastSuccessfulRun.id, govId);
+  assert.equal(failed.lastSuccessfulRun.collectedAt, gov.run.collectedAt);
+  assert.equal(saved.run.result.counts.MISSING, 1);
+  const repeated = await http('runs', { source: 'youthcenter', requestId: secondId });
+  assert.equal(repeated.status, 200);
+  assert.equal(repeated.body.run.id, saved.run.id);
+  const counts = await db.query('SELECT external_id,missing_count FROM source_policies ORDER BY external_id');
+  assert.deepEqual(counts.map((row) => row.missing_count), [0, 0, 1]);
+  assert.deepEqual(await db.query('SELECT id,revision FROM policy_duplicate_relations'), [{ id: pairs[0].id, revision: 1 }]);
+  assert.deepEqual(await db.query(`SELECT pid FROM pg_locks WHERE database=(SELECT oid FROM pg_database
+    WHERE datname=current_database()) AND locktype='advisory'`), []);
+  evidence.scenarios[context.name] = { before, requestId, sessions, calls, waiting, youth, gov, first, pairs, saved, failed, counts };
+});
+
+test('T4-16: 정부24 커밋 직후 API가 중지되면 부팅 때 확정 증거를 보존한다', { skip: real, timeout: 50000 }, async (context) => {
+  const replay = await startReplayServer();
+  context.after(() => replay.close());
+  replay.resume();
+  await startApi('AFTER_COMMIT', replay.origin);
+  const input = { source: 'gov24', requestId: randomUUID() };
+  const accepted = await http('runs', input);
+  assert.equal(accepted.status, 202);
+  await api.wait('PAUSED', () => true, 40000);
+  const id = accepted.body.run.id;
+  const before = await snapshot();
+  assert.equal(before.runs[0].status, 'RUNNING');
+  assert.equal(before.runs[0].commit_outcome, 'COMMITTED');
+  await kill(api);
+  await startApi('', replay.origin);
+  // 상태 API의 복구 기회를 주기 전에 부팅 직후의 DB 행을 직접 확인
+  const boot = await snapshot();
+  assert.deepEqual(boot.runs[0], { ...before.runs[0], status: 'INTERRUPTED',
+    failures: [{ stage: 'RUN_STATE', reason: 'PROCESS_INTERRUPTED' }] });
+  const recovered = (await http(`status?source=gov24&requestId=${input.requestId}`)).body;
+  assert.equal(recovered.requestedRun.id, id);
+  assert.equal(recovered.lastSuccessfulRun, null);
+  assert.deepEqual(recovered.requestedRun.result, before.runs[0].result);
+  const same = await http('runs', input);
+  assert.equal(same.status, 200);
+  assert.equal(same.body.run.id, id);
+  assert.equal(replay.calls.length, 9);
+  assert.deepEqual((await snapshot()).counts, before.counts);
+  evidence.scenarios[context.name] = { before, boot, recovered };
+});
 
 test('T3-40: API 강제 재시작 동안 독립 CLI 소유 세션과 진행 상태 유지', { skip: real, timeout: 30000 }, async (context) => {
   await startApi();

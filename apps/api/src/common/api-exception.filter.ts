@@ -22,6 +22,7 @@ const connectionErrorMessages = new Set([
 const adminErrors: Record<string, { status: number; message: string }> = {
   ADMIN_UNAUTHORIZED: { status: 401, message: '관리자 인증이 필요합니다.' },
   ADMIN_ORIGIN_FORBIDDEN: { status: 403, message: '허용되지 않은 관리자 요청 출처입니다.' },
+  SERVICE_UNAVAILABLE: { status: 503, message: '잠금 대기 시간을 초과해 검수가 반영되지 않았습니다.' },
   REVIEW_NOT_FOUND: { status: 404, message: '검수 후보를 찾을 수 없습니다.' },
   INGESTION_RUN_NOT_FOUND: { status: 404, message: '수집 실행 기록을 찾을 수 없습니다.' },
   INGESTION_ALREADY_RUNNING: { status: 409, message: '수집이 이미 진행 중입니다. 원래 요청의 접수 여부를 다시 확인해 주세요.' },

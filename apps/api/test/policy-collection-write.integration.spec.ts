@@ -299,13 +299,19 @@ describe('전체 수집분의 원본과 검수 저장', () => {
     expect(originals).toHaveBeenCalledTimes(2);
     expect(publicRead.mock.calls.map(([, keys]) => keys.length)).toEqual([200, 200, 1]);
     const reads = query.mock.calls.map(([sql]) => sql.trimStart()).filter((sql) => /^(SELECT|WITH changed)/.test(sql));
-    // 기존 원본·검수 조회 11회, 현행 지역과 비교 원본 각 1회
-    // 검사 대상 200/200/1건의 제목·기존 관계·제목 점수 조회가 각 묶음마다 한 번씩 실행
+    // 전역 잠금과 대기 설정 복원 2회, 원본과 후보 및 공개본 조회 11회, 후보와 공개본 잠금 2회
+    // 현행 지역, 비교 원본, 기존 관계 각 1회, 제목 검색과 점수는 200/200/1건씩 각각 3회
     const titleReads = query.mock.calls.filter(([sql]) => sql.trimStart().startsWith('WITH changed'));
     expect(titleReads.map(([, params]) => Array.isArray(params) ? params[0]?.length : undefined)).toEqual([200, 200, 1]);
-    expect(reads.filter((sql) => sql.startsWith('SELECT') && sql.includes('policy_duplicate_relations'))).toHaveLength(3);
+    expect(reads.filter((sql) => sql.startsWith('SELECT') && sql.includes('policy_duplicate_relations'))).toHaveLength(1);
     expect(reads.filter((sql) => sql.includes('public.similarity('))).toHaveLength(3);
-    expect(reads).toHaveLength(22);
+    expect(reads).toHaveLength(24);
+    const locks = reads.filter((sql) => sql.includes('FOR UPDATE'));
+    expect(locks).toHaveLength(5);
+    for (const [index, table] of ['source_policies', 'source_policies', 'policy_reviews', 'policies', 'policy_duplicate_relations'].entries()) {
+      expect(locks[index]).toContain(`"${table}"`);
+      expect(locks[index]).toMatch(/ORDER BY (?:"?\w+"?\."?id"?|"(?:review|policy)_id") ASC FOR UPDATE/);
+    }
     expect((await state()).sources.every(({ firstCollectedAt, lastCollectedAt }) =>
       firstCollectedAt?.getTime() === firstAt.getTime() && lastCollectedAt?.getTime() === firstAt.getTime())).toBe(true);
   });
