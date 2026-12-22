@@ -123,24 +123,18 @@ function readApplicationPeriod(list: Gov24Row, detail: Gov24Row, hasConflictingV
   };
 }
 
-/** 우선순위에 따라 공통 필드와 상세 표시 자료를 만들고 옵션 오류를 원문 경로로 반환 */
-export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
-  const { serviceList: list, serviceDetail: detail, supportConditions: conditions } = raw;
-  const warnByCode = new Map<WarningCode, Set<string>>();
-  /** 같은 종류의 경고에 serviceDetail.지원대상처럼 엔드포인트 이름과 필드명을 묶어 중복 없이 기록 */
-  const warn = (code: WarningCode, ...fields: string[]) => {
-    const paths = warnByCode.get(code) ?? new Set<string>();
-    for (const field of fields) paths.add(field);
-    warnByCode.set(code, paths);
-  };
-
-  // 1단계. 선택 필드에 값이 있는데 자료형이 다르면 경고 수집. 검수에는 문제가 있는 원본 값도 필요해 그대로 보존
+/** 선택 필드가 문자열이 아닌 경우 원문을 유지하고 경고만 기록 */
+function checkTextFields(raw: Gov24RawPolicy, warn: ReportWarning) {
   for (const endpoint of gov24Endpoints) {
     for (const field of gov24TextFields[endpoint]) {
       const value = raw[endpoint][field];
       if (value != null && typeof value !== 'string') warn('INVALID_VALUE', `${endpoint}.${field}`);
     }
   }
+}
+
+/** 지원조건 코드의 표시값을 보존하고 허용되지 않은 값이나 미등록 코드를 표시 */
+function readConditionFlags(conditions: Gov24Row, warn: ReportWarning) {
   // JA 플래그는 코드 이름과 출처 값을 함께 보존. 나이 숫자 두 필드는 아래 나이 판정에서 별도 검사
   const conditionFlags = Object.entries(gov24ConditionLabels).map(([code, label]) => {
     const value = conditions[code];
@@ -152,21 +146,45 @@ export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
       warn('INVALID_VALUE', `supportConditions.${code}`);
     }
   }
+  return conditionFlags;
+}
 
-  // 2단계. 목록과 상세의 값이 다르면 경고를 모으고, 화면 표시에는 정해진 필드별 우선순위 적용
+/** 목록과 상세가 다른 필드를 모두 기록하고 나이와 신청기간 판정에 쓸 충돌 여부를 반환 */
+function checkFieldConflicts(list: Gov24Row, detail: Gov24Row, warn: ReportWarning) {
   /** 목록과 상세 응답에 유효한 문자열이 모두 있을 때만 비교. 한쪽이 비어 있으면 다른 쪽을 대체값으로 사용 가능 */
-  const conflict = (field: string, normalize = comparable): boolean => {
-    const a = commonTextV1(list[field]);
-    const b = commonTextV1(detail[field]);
-    const different = a !== null && b !== null && normalize(a) !== normalize(b);
+  const check = (field: string): boolean => {
+    const listText = commonTextV1(list[field]);
+    const detailText = commonTextV1(detail[field]);
+    if (listText === null || detailText === null) return false;
+    // 신청기한은 날짜 사이의 공백이 달라도 같은 기한으로 처리
+    const different = field === '신청기한'
+      ? listText.replace(/\s+/gu, '') !== detailText.replace(/\s+/gu, '')
+      : comparable(listText) !== comparable(detailText);
     if (different) warn('CONFLICTING_VALUE', `serviceList.${field}`, `serviceDetail.${field}`);
     return different;
   };
+
+  check('서비스명');
+  check('지원내용');
+  check('소관기관명');
+  // 앞 필드가 달라도 뒤 필드의 경고까지 수집하도록 각각 검사
+  const targetConflict = check('지원대상');
+  const selectionConflict = check('선정기준');
+  const rawPeriodConflict = check('신청기한');
+  const codePeriodConflict = check('신청기한유형');
+  return {
+    eligibility: targetConflict || selectionConflict,
+    applicationPeriod: rawPeriodConflict || codePeriodConflict,
+  };
+}
+
+/** 목록과 상세의 필드별 우선순위를 적용하고 누락된 필수 표시값을 확인 */
+function readPolicyText(raw: Gov24RawPolicy, warn: ReportWarning) {
+  const { serviceList: list, serviceDetail: detail, supportConditions: conditions } = raw;
   // 목록 제목의 존재는 페이지 검사에서 보장. 상세·지원조건 제목은 목록과 비교할 때 사용
   const title = commonTextV1(list['서비스명'])!;
   const detailTitle = commonTextV1(detail['서비스명']);
   const conditionsTitle = commonTextV1(conditions['서비스명']);
-  conflict('서비스명');
   if (!detailTitle) warn('MISSING_VALUE', 'serviceDetail.서비스명');
   if (conditionsTitle && comparable(title) !== comparable(conditionsTitle)) {
     warn('CONFLICTING_VALUE', 'serviceList.서비스명', 'supportConditions.서비스명');
@@ -178,10 +196,6 @@ export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
   const targetText = commonTextV1(detail['지원대상']) ?? commonTextV1(list['지원대상']);
   const selectionCriteria = commonTextV1(detail['선정기준']) ?? commonTextV1(list['선정기준']);
   const benefitText = commonTextV1(detail['지원내용']) ?? commonTextV1(list['지원내용']);
-  const targetConflict = conflict('지원대상');
-  const selectionConflict = conflict('선정기준');
-  conflict('지원내용');
-  conflict('소관기관명');
   // 소개·지원 대상·지원 내용은 목록과 상세 응답에서 모두 값을 찾지 못했을 때 누락 경고
   if (!description) warn('MISSING_VALUE', 'serviceList.서비스목적요약', 'serviceDetail.서비스목적');
   if (!targetText) warn('MISSING_VALUE', 'serviceList.지원대상', 'serviceDetail.지원대상');
@@ -191,15 +205,30 @@ export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
   const category = commonTextV1(list['서비스분야']);
   const { categories, unknownCategories } = normalizeCategoriesV1('gov24', category);
   if (unknownCategories.length) warn('UNMAPPED_CATEGORY', 'serviceList.서비스분야');
+  return {
+    title, category, categories, description, targetText, selectionCriteria, benefitText,
+    purpose: purpose && description && comparable(purpose) === comparable(description) ? null : purpose,
+  };
+}
 
-  // 3단계. 신청 주소는 상세에서, 정부24 원문으로 돌아가는 주소는 목록에서 각각 검사
+/** 신청 주소와 원문 주소를 검증하고 같은 주소는 표시 목록에 한 번만 포함 */
+function readLinks(list: Gov24Row, detail: Gov24Row, warn: ReportWarning) {
   const apply = httpUrl(detail['온라인신청사이트URL']);
   const reference = httpUrl(list['상세조회URL']);
   if (commonTextV1(detail['온라인신청사이트URL']) && !apply) warn('INVALID_LINK', 'serviceDetail.온라인신청사이트URL');
   if (commonTextV1(list['상세조회URL']) && !reference) warn('INVALID_LINK', 'serviceList.상세조회URL');
   if (!apply && !reference) warn('NO_LINK', 'serviceList.상세조회URL', 'serviceDetail.온라인신청사이트URL');
+  const applyUrl = apply ? commonTextV1(detail['온라인신청사이트URL']) : null;
+  const referenceUrl1 = reference ? commonTextV1(list['상세조회URL']) : null;
+  const links = [
+    ...(applyUrl ? [{ role: 'APPLICATION' as const, url: applyUrl }] : []),
+    ...(referenceUrl1 && reference?.href !== apply?.href ? [{ role: 'SOURCE_DETAIL' as const, url: referenceUrl1 }] : []),
+  ];
+  return { applyUrl, referenceUrl1, referenceUrl2: null, links };
+}
 
-  // 4단계. 목록의 등록·수정값은 날짜와 시각, 상세는 수정 날짜만 제공. 수정일 충돌은 날짜 부분끼리 비교
+/** 목록의 등록·수정 시각을 검사하고 상세 수정일과 날짜 부분만 비교 */
+function readSourceDates(list: Gov24Row, detail: Gov24Row, warn: ReportWarning) {
   const registered = commonTextV1(list['등록일시']);
   const modified = commonTextV1(list['수정일시']);
   const detailModified = commonTextV1(detail['수정일시']);
@@ -215,13 +244,17 @@ export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
   if (sourceModifiedAt && detailModifiedDate && sourceModifiedAt.slice(0, 10) !== detailModifiedDate) {
     warn('CONFLICTING_VALUE', 'serviceList.수정일시', 'serviceDetail.수정일시');
   }
+  return { sourceRegisteredAt, sourceModifiedAt, detailModifiedDate };
+}
 
-  // 5단계. 내용과 유형의 충돌을 각각 기록하고 신청기간·상태를 함께 계산
-  const rawPeriodConflict = conflict('신청기한', (value) => value.replace(/\s+/gu, ''));
-  const codePeriodConflict = conflict('신청기한유형');
-  const applicationPeriod = readApplicationPeriod(list, detail, rawPeriodConflict || codePeriodConflict, warn);
-
-  // 6단계. 나이 숫자를 읽어 범위를 검사하고 지원 대상·선정 기준의 문장과 맞는지 별도 판단
+/** 지원조건의 숫자 범위와 자격 문구를 대조해 나이 판정과 경고를 결정 */
+function readAgeConditions(
+  conditions: Gov24Row,
+  text: { targetText: string | null; selectionCriteria: string | null },
+  hasConflictingText: boolean,
+  warn: ReportWarning,
+) {
+  const { targetText, selectionCriteria } = text;
   const ageMin = unsignedInteger(conditions.JA0110, 120);
   const ageMax = unsignedInteger(conditions.JA0111, 120);
   if (ageMin === null && conditions.JA0110 != null) warn('INVALID_VALUE', ageFields[0]);
@@ -230,7 +263,7 @@ export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
   const ageTexts = [targetText, selectionCriteria].filter((value): value is string => value !== null).map(comparable);
   const ageFromEvidence = decideAge(ageMin, ageMax, ageTexts);
   // 우선순위로 고른 본문이 숫자와 맞아도 목록과 상세의 자격 문구가 다르면 확인 필요로 표시
-  const age = targetConflict || selectionConflict ? 'UNKNOWN' : ageFromEvidence;
+  const age = hasConflictingText ? 'UNKNOWN' : ageFromEvidence;
   // 자동 판정이 보류되어도 본문에서 읽은 나이 범위가 숫자 필드와 다르면 별도로 충돌 경고
   if (ageFromEvidence === 'UNKNOWN') {
     const ranges = ageTexts.join(' ').matchAll(explicitAgeRange);
@@ -239,28 +272,46 @@ export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
   }
   // 취업·학력·지역은 정부24 응답에서 자동 판정할 근거가 없어 확인 필요로 전달
   const conditionStates: ConditionStates = { age, job: 'UNKNOWN', school: 'UNKNOWN', region: 'UNKNOWN' };
+  return { ageMin, ageMax, conditionStates };
+}
+
+/** 구분자 ||로 이어진 사용자 구분과 지원 유형에서 공백 항목을 제외 */
+function tokens(value: unknown) {
+  return (commonTextV1(value) ?? '').split('||').map((token) => token.trim()).filter(Boolean);
+}
+
+/** 우선순위에 따라 공통 필드와 상세 표시 자료를 만들고 옵션 오류를 원문 경로로 반환 */
+export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
+  const { serviceList: list, serviceDetail: detail, supportConditions: conditions } = raw;
+  const warnByCode = new Map<WarningCode, Set<string>>();
+  /** 같은 종류의 경고에 serviceDetail.지원대상처럼 엔드포인트 이름과 필드명을 묶어 중복 없이 기록 */
+  const warn = (code: WarningCode, ...fields: string[]) => {
+    const paths = warnByCode.get(code) ?? new Set<string>();
+    for (const field of fields) paths.add(field);
+    warnByCode.set(code, paths);
+  };
+
+  checkTextFields(raw, warn);
+  const conditionFlags = readConditionFlags(conditions, warn);
+  const conflicts = checkFieldConflicts(list, detail, warn);
+  const text = readPolicyText(raw, warn);
+  const { title, category, categories, description, targetText, benefitText, selectionCriteria, purpose } = text;
+  const links = readLinks(list, detail, warn);
+  const sourceDates = readSourceDates(list, detail, warn);
+  const applicationPeriod = readApplicationPeriod(list, detail, conflicts.applicationPeriod, warn);
+  const { ageMin, ageMax, conditionStates } = readAgeConditions(conditions, text, conflicts.eligibility, warn);
   const viewCount = unsignedInteger(list['조회수'], 2_147_483_647);
   if (viewCount === null && list['조회수'] != null) warn('INVALID_VALUE', 'serviceList.조회수');
 
-  /** 구분자 ||로 연결된 사용자 구분과 지원 유형을 쪼개고 공백 항목 제거 */
-  const tokens = (value: unknown) => (commonTextV1(value) ?? '').split('||').map((token) => token.trim()).filter(Boolean);
-  // 같은 주소가 신청과 출처 상세에 모두 오면 표시 목록에는 신청 링크만 한 번 추가
-  const links = [
-    ...(apply ? [{ role: 'APPLICATION' as const, url: commonTextV1(detail['온라인신청사이트URL'])! }] : []),
-    ...(reference && reference.href !== apply?.href ? [{ role: 'SOURCE_DETAIL' as const, url: commonTextV1(list['상세조회URL'])! }] : []),
-  ];
-
-  // 7단계. 화면 표시용 파생값과 검수용 세 원본, 변경 판정용 해시를 함께 반환
   return {
     source: 'gov24' as const, externalId: list['서비스ID'] as string, title, normalizedTitle: normalizePolicyTitleV1(title),
     category, subcategory: null, categories, description, targetText, benefitText, selectionCriteria,
-    purpose: purpose && description && comparable(purpose) === comparable(description) ? null : purpose,
+    purpose,
     // 지원 유형의 목록 순서를 유지하고 상세에만 있는 항목은 뒤에 추가하며 중복 제거
     audience: tokens(list['사용자구분']), supportTypes: [...new Set([...tokens(list['지원유형']), ...tokens(detail['지원유형'])])],
     applicationMethodCategory: commonTextV1(list['신청방법']),
     applicationMethod: commonTextV1(detail['신청방법']) ?? commonTextV1(list['신청방법']),
-    applyUrl: apply ? commonTextV1(detail['온라인신청사이트URL']) : null,
-    referenceUrl1: reference ? commonTextV1(list['상세조회URL']) : null, referenceUrl2: null, links,
+    ...links,
     agency: commonTextV1(list['소관기관명']) ?? commonTextV1(detail['소관기관명']),
     agencyType: commonTextV1(list['소관기관유형']), agencyCode: commonTextV1(list['소관기관코드']),
     department: commonTextV1(list['부서명']), contact: commonTextV1(detail['문의처']) ?? commonTextV1(list['전화문의']),
@@ -268,7 +319,7 @@ export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
     documents: commonTextV1(detail['구비서류']), officialDocuments: commonTextV1(detail['공무원확인구비서류']),
     identityDocuments: commonTextV1(detail['본인확인필요구비서류']),
     legislation: commonTextV1(detail['법령']), ordinances: commonTextV1(detail['자치법규']), administrativeRules: commonTextV1(detail['행정규칙']),
-    sourceRegisteredAt, sourceModifiedAt, detailModifiedDate,
+    ...sourceDates,
     ...applicationPeriod,
     ageMin, ageMax, jobCodes: null, schoolCodes: null, regionCodes: null, extraQualification: null, participationRestriction: null,
     conditionStates, conditionFlags,

@@ -1,3 +1,4 @@
+import { PolicyCollectorService } from '../src/modules/ingestion/services/policy-collector.service';
 import { Region } from '../src/modules/meta/entities/region.entity';
 import { RegionRepository } from '../src/modules/meta/repositories/region.repository';
 import { IngestionError } from '../src/modules/ingestion/errors/ingestion-error';
@@ -37,7 +38,7 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
   let repository: PolicyRepository;
   let service: IngestionService;
   let fetchMock: jest.SpiedFunction<typeof fetch>;
-  let save: jest.SpiedFunction<PolicyCollectionWriteService['saveCollection']>;
+  let save: jest.SpiedFunction<PolicyCollectionWriteService['runCollectionTransaction']>;
 
   /** 조회용 연결에서 기존 행과 시각을 읽어 실패 전후를 비교한다. */
   async function rows() {
@@ -93,8 +94,11 @@ describe('수집 중간 실패와 전체 롤백의 실제 PostgreSQL 검증', ()
     lock = new IngestionLockService(dataSource);
     repository = new PolicyRepository();
     const writer = createCollectionWriter({ ...environment, POLICY_IMPORT_BATCH_SIZE: 200 }, repository);
-    save = jest.spyOn(writer, 'saveCollection');
-    service = new IngestionService(new YouthCenterClient(environment), lock, writer, new IngestionLogService(environment, directory), ...createRunServices(dataSource, new IngestionLogService(environment, directory)), new RegionRepository(), new Gov24Client(environment));
+    save = jest.spyOn(writer, 'runCollectionTransaction');
+    service = new IngestionService(
+      new PolicyCollectorService(new YouthCenterClient(environment), new Gov24Client(environment), new RegionRepository()),
+      lock, writer, new IngestionLogService(environment, directory), ...createRunServices(dataSource, new IngestionLogService(environment, directory)),
+    );
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => response(input));
   });
 

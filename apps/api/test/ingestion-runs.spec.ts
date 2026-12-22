@@ -5,7 +5,8 @@ import { IngestionRunRepository } from '../src/modules/ingestion/repositories/in
 import { IngestionRunsService } from '../src/modules/ingestion/services/ingestion-runs.service';
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
-import { IngestionConnection, IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
+import { IngestionConnection } from '../src/modules/ingestion/services/ingestion-connection';
+import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 
 /** 응답이 늦거나 없는 종료 작업의 클라이언트 시간 제한 검증 */
 describe('종료 기록 대기 상한', () => {

@@ -10,8 +10,12 @@ import { IngestionRunRepository } from '../repositories/ingestion-run.repository
 import type { IngestionRunOwner } from '../repositories/ingestion-run.repository';
 import { describeFailure, IngestionLogService, logResult } from './ingestion-log.service';
 import type { IngestionLogEntry } from './ingestion-log.service';
-import { IngestionConnection, IngestionLockService, throwCollectedErrors } from './ingestion-lock.service';
+import { IngestionLockService } from './ingestion-lock.service';
+import { IngestionConnection, throwCollectedErrors } from './ingestion-connection';
 import type { IngestionRun } from '../entities/ingestion-run.entity';
+
+const FINISH_QUERY_TIMEOUT_SECONDS = 5;
+const FINISH_TRANSACTION_TIMEOUT_SECONDS = 20;
 
 /** 실제 잠금 보유 여부와 DB에 남은 실행 기록을 구분해 담은 정리 상태 */
 export interface IngestionRecoveryState {
@@ -132,7 +136,7 @@ export class IngestionRunsService {
         if (acquired) await this.recoverWhileLocked(runner, source);
 
         // 잠금 미 획득: 현재 잠금을 쥔 세션과 연결된 활성 실행 기록을 조회
-        const owner = acquired ? null : await this.lockService.findOwner(runner, false, source);
+        const owner = acquired ? null : await this.lockService.findOwner(runner, source);
         const currentRun = owner ? await this.runRepository.findActiveByOwner(runner.manager, owner) : null;
 
         return {
@@ -168,15 +172,15 @@ export class IngestionRunsService {
     await runner.startTransaction();
 
     // 정리 대상 실행 행을 잠근 뒤 미완료 상태를 정리
-    for (const { run, owner } of await this.runRepository.lockForRecovery(runner.manager, source)) {
+    for (const { run, owner: previousOwner } of await this.runRepository.lockForRecovery(runner.manager, source)) {
       // 끝맺지 못한 채 멈춘 실행은 프로세스 중단으로 기록
       if (run.status === 'ACCEPTED' || run.status === 'RUNNING') {
-        await this.runRepository.markInterrupted(runner.manager, run.id, owner, [
+        await this.runRepository.markInterrupted(runner.manager, run.id, previousOwner, [
           { stage: 'RUN_STATE', reason: 'PROCESS_INTERRUPTED' },
         ]);
       // 실행 상태는 끝났지만 DB 커밋 반영 여부가 불확실했던 건은 실제 결과 기준으로 확정
       } else if (run.commitOutcome === 'UNKNOWN') {
-        await this.runRepository.resolveUnknown(runner.manager, run.id, owner);
+        await this.runRepository.resolveUnknown(runner.manager, run.id, previousOwner);
       }
     }
 
@@ -189,12 +193,12 @@ export class IngestionRunsService {
     work: (runner: QueryRunner, acquired: boolean) => Promise<T>,
     lockSource?: IngestionSource,
   ): Promise<T> {
-    const connection = this.lockService.createConnection(undefined, lockSource);
+    const connection = this.lockService.createConnection({ source: lockSource });
     const errors: unknown[] = [];
     try {
       await connection.connect();
       // 출처가 지정된 상태 점검에서만 수집 잠금 확인
-      const acquired = lockSource !== undefined && await connection.tryLock(false);
+      const acquired = lockSource !== undefined && await connection.tryLock({ announceDuplicate: false });
       const result = await work(connection.runner, acquired);
       // 연결 상태나 타임아웃 이상 여부를 점검
       connection.check();
@@ -218,15 +222,15 @@ export class IngestionRunsService {
     original: Pick<IngestionConnection, 'close'>,
     errors: unknown[],
   ): Promise<void> {
-    // 종료 기록을 안전하게 남기기 위해 5초 연결 타임아웃으로 새 DB 연결 생성
-    const connection = this.lockService.createConnection(5000);
+    // 종료 기록을 안전하게 남기기 위해 별도 연결에 짧은 쿼리 시간 제한 적용
+    const connection = this.lockService.createConnection({ queryTimeoutMs: FINISH_QUERY_TIMEOUT_SECONDS * 1000 });
     const finishErrors: unknown[] = [];
     const finalEntry: IngestionLogEntry = { ...entry, event: 'RUN_FINISHED' };
 
     try {
       await connection.connect();
-      // 종료 트랜잭션 전체가 20초 안에 끝나도록 제한하며 실행
-      await connection.wait(this.finishTransaction(connection, original, owner, finalEntry, errors), 20000);
+      // 개별 쿼리와 별개로 종료 트랜잭션 전체의 대기 시간도 제한
+      await connection.wait(this.finishTransaction(connection, original, owner, finalEntry, errors), FINISH_TRANSACTION_TIMEOUT_SECONDS * 1000);
     } catch (error) {
       const timedOut = error instanceof IngestionError && error.reason === 'OPERATION_TIMEOUT';
       finishErrors.push(new IngestionError('RUN_STATE', timedOut ? 'OPERATION_TIMEOUT' : 'RECORD_WRITE_FAILED'));
@@ -262,9 +266,9 @@ export class IngestionRunsService {
 
     await runner.startTransaction();
     // 잠금 대기, 쿼리 실행, 트랜잭션 방치 시간 제한을 걸어 DB 교착이나 무한 대기를 방지
-    await runner.query("SET LOCAL lock_timeout = '5s'");
-    await runner.query("SET LOCAL statement_timeout = '5s'");
-    await runner.query("SET LOCAL idle_in_transaction_session_timeout = '20s'");
+    await runner.query(`SET LOCAL lock_timeout = '${FINISH_QUERY_TIMEOUT_SECONDS}s'`);
+    await runner.query(`SET LOCAL statement_timeout = '${FINISH_QUERY_TIMEOUT_SECONDS}s'`);
+    await runner.query(`SET LOCAL idle_in_transaction_session_timeout = '${FINISH_TRANSACTION_TIMEOUT_SECONDS}s'`);
 
     // 이 실행 행을 조회 및 잠금
     const run = await this.runRepository.lockForFinish(runner.manager, runId, owner);

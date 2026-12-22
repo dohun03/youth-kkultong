@@ -88,3 +88,5 @@ PostgreSQL 17 복원본의 온통청년 원본 4,063건에서 대기 관계 264�
 격리 PostgreSQL 17과 로컬 HTTP 서버에서 병렬 호출, 앞선 커밋을 읽은 뒤 생성된 중복 후보 한 쌍, 한 출처의 실패와 다른 출처의 정상 종료를 확인했다. 정부24 커밋 직후 API를 강제 종료해도 재시작 후 원본과 검수 후보가 보존됐다. [Step 5 검증 리포트](reports/step-5.md)
 
 기존 예약으로 같은 출처의 경쟁을 검증했다. DB 예약 경쟁은 Step 11, 운영 규모에서 전역 잠금 보유 시간과 대기 초과 위험은 Step 13에서 검증한다.
+
+수집 리팩토링 후에는 [코드 읽는 순서와 장애별 확인 지점](reports/step-5.md#1-동작-흐름)에서 시작한다. `executeRun`은 전체 실행을, `PolicyCollectorService`는 출처별 수집과 변환을, `IngestionConnection`은 전용 연결의 잠금과 정리를 맡는다. `savePolicies`에서 출처 잠금을 다시 확인한 뒤 `runCollectionTransaction`에서 트랜잭션을 관리한다. `applyPolicyChanges`에서 원본과 검수 후보를 갱신한 뒤 기존 중복 탐지를 호출한다.

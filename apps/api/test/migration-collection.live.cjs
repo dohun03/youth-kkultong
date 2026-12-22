@@ -193,8 +193,11 @@ test(`이관 전 백업 복원 → 최신 Migration → ${capture ? '실제 수�
     const { createYouthCenterPolicyContentHash: hash } = load('modules/ingestion/youth-center/youth-center-policy.hash.js');
     /** 보관된 원문을 같은 수집 저장 서비스로 재입력해 동일 판정과 후보 유지 검증 */
     const replay = async (raws) => app.get(IngestionLockService).runWithLock((runner) =>
-      app.get(PolicyCollectionWriteService).saveCollection(runner, 'youthcenter',
-        raws.map((raw) => ({ ...transform(raw), contentHash: hash(raw) })), new Date()));
+      app.get(PolicyCollectionWriteService).runCollectionTransaction(runner, {
+        source: 'youthcenter',
+        policies: raws.map((raw) => ({ ...transform(raw), contentHash: hash(raw) })),
+        collectedAt: new Date(),
+      }));
     const initialPublic = await rows(client, 'policies');
     const identical = await replay(initialPublic.map((row) => row.raw_json));
     assert.equal(identical.status, 'COMPLETED');

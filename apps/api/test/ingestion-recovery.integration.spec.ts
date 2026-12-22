@@ -10,7 +10,8 @@ import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.en
 import { IngestionRunRepository } from '../src/modules/ingestion/repositories/ingestion-run.repository';
 import type { IngestionRunOwner } from '../src/modules/ingestion/repositories/ingestion-run.repository';
 import { IngestionRunsService, IngestionRunRecoveryError } from '../src/modules/ingestion/services/ingestion-runs.service';
-import { IngestionLockService, YOUTH_CENTER_INGESTION_LOCK_KEY } from '../src/modules/ingestion/services/ingestion-lock.service';
+import { ingestionLockKeys } from '../src/modules/ingestion/services/ingestion-connection';
+import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import type { IngestionLogEntry } from '../src/modules/ingestion/services/ingestion-log.service';
 
@@ -151,11 +152,11 @@ describe('재시작 후 수집 상태 확인과 실행 기록 정리', () => {
     const otherDatabase = host.createQueryRunner();
     const otherKey = db.createQueryRunner();
     try {
-      await otherDatabase.query('SELECT pg_advisory_lock($1::bigint)', [YOUTH_CENTER_INGESTION_LOCK_KEY]);
+      await otherDatabase.query('SELECT pg_advisory_lock($1::bigint)', [ingestionLockKeys.youthcenter]);
       await otherKey.query('SELECT pg_advisory_lock($1::bigint)', ['202610180002']);
       expect(await service.recover()).toMatchObject({ isRunning: false, lastRun: { status: 'INTERRUPTED', commitOutcome: 'NOT_COMMITTED' } });
     } finally {
-      await otherDatabase.query('SELECT pg_advisory_unlock($1::bigint)', [YOUTH_CENTER_INGESTION_LOCK_KEY]);
+      await otherDatabase.query('SELECT pg_advisory_unlock($1::bigint)', [ingestionLockKeys.youthcenter]);
       await otherKey.query('SELECT pg_advisory_unlock($1::bigint)', ['202610180002']);
       await otherDatabase.release(); await otherKey.release();
     }
@@ -222,7 +223,7 @@ describe('재시작 후 수집 상태 확인과 실행 기록 정리', () => {
   });
 
   it('정부24의 확정 증거는 중단으로 복구하고 진행 중인 온통청년의 소유 세션은 유지한다', async () => {
-    const gov = lock.createConnection(undefined, 'gov24');
+    const gov = lock.createConnection({ source: 'gov24' });
     const errors: unknown[] = [];
     await gov.connect();
     try {

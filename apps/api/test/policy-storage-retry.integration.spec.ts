@@ -117,10 +117,16 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
       const starts = jest.spyOn(lockedRunner, 'startTransaction').mockImplementation(() => start('REPEATABLE READ'));
       const raw = await collector.collectPolicies();
       const values = raw.map((value) => (transformYouthCenterCollectionPolicy(value, new Map())));
-      const result = await service.saveCollection(lockedRunner, 'youthcenter', values, new Date(), async (attempt) => {
-        // 첫 저장의 롤백으로 공개본 잠금이 풀린 뒤 경쟁 연결이 새 기준본을 확정
-        if (attempt === 2) await repository.upsertPolicies(dataSource.manager, [candidate('same', '경쟁 공개 C')]);
-      }, conflictAtCommit);
+      const result = await service.runCollectionTransaction(lockedRunner, {
+        source: 'youthcenter',
+        policies: values,
+        collectedAt: new Date(),
+        onSaveAttempt: async (attempt) => {
+          // 첫 저장의 롤백으로 공개본 잠금이 풀린 뒤 경쟁 연결이 새 기준본을 확정
+          if (attempt === 2) await repository.upsertPolicies(dataSource.manager, [candidate('same', '경쟁 공개 C')]);
+        },
+        saveRunResult: conflictAtCommit,
+      });
       expect(starts).toHaveBeenCalledTimes(2);
       return result;
     })).resolves.toMatchObject({ value: { counts: { NEW: 1, CHANGED: 0, UNCHANGED: 1 }, reviewCreatedCount: 2 } });
@@ -134,7 +140,11 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
   });
 
   it('반대 순서 원본 잠금의 실제 40P01 교착 후 최신 원본으로 판정과 후보를 다시 계산한다', async () => {
-    await service.saveCollection(runner, 'youthcenter', [candidate('a'), candidate('b')], new Date());
+    await service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [candidate('a'), candidate('b')],
+      collectedAt: new Date(),
+    });
     const competitor = dataSource.createQueryRunner();
     let work: Promise<void> | undefined;
     let competitorError: unknown;
@@ -170,7 +180,7 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
         catch (error) { conflict = error; throw error; }
       });
       // 경쟁 연결이 같은 내용을 먼저 확정하므로 재시도 결과는 CHANGED 대신 UNCHANGED
-      expect(await service.saveCollection(runner, 'youthcenter', incoming, new Date()))
+      expect(await service.runCollectionTransaction(runner, { source: 'youthcenter', policies: incoming, collectedAt: new Date() }))
         .toEqual({ counts: { NEW: 0, CHANGED: 0, UNCHANGED: 2, MISSING: 0 },
           reviewCreatedCount: 2, reviewSupersededCount: 2 });
       await work;
@@ -233,7 +243,11 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
       try {
         await competitor.connect();
         await repository.upsertPolicies(competitor.manager, [candidate('same', '공개 C')]);
-        await createCollectionWriter(loadEnvironment()).saveCollection(competitor, 'youthcenter', [incoming], competitorAt);
+        await createCollectionWriter(loadEnvironment()).runCollectionTransaction(competitor, {
+          source: 'youthcenter',
+          policies: [incoming],
+          collectedAt: competitorAt,
+        });
         if (status === 'REJECTED') {
           await dataSource.getRepository(PolicyReview).update({ status: 'PENDING' }, {
             status, reviewedBy: 'test-admin', rejectionReason: '재시도 전 거절', closedAt: competitorAt,
@@ -245,7 +259,13 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
         finally { await competitor.release(); }
       }
     });
-    expect(await service.saveCollection(runner, 'youthcenter', [incoming], collectedAt, attempts, conflictAtCommit)).toEqual({
+    expect(await service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [incoming],
+      collectedAt,
+      onSaveAttempt: attempts,
+      saveRunResult: conflictAtCommit,
+    })).toEqual({
       counts: { NEW: 0, CHANGED: 0, UNCHANGED: 1, MISSING: 1 },
       reviewCreatedCount: 0, reviewSupersededCount: 0,
     });
@@ -272,7 +292,11 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
       { plcyNo: 'same', plcyNm: '검증 정책', inqCnt: '10' },
       { plcyNo: 'outside', plcyNm: '검증 정책', inqCnt: '10' },
     ]);
-    await service.saveCollection(runner, 'youthcenter', [candidate('same', '대기 B')], new Date());
+    await service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [candidate('same', '대기 B')],
+      collectedAt: new Date(),
+    });
     const before = await state();
     const conflictAtCommit = async (manager: EntityManager) => {
       expect(await manager.getRepository(PolicyReview).countBy({ status: 'SUPERSEDED' })).toBe(1);
@@ -284,7 +308,13 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     const rollbacks = jest.spyOn(runner, 'rollbackTransaction');
     const commits = jest.spyOn(runner, 'commitTransaction');
     const attempts = jest.fn(async () => {});
-    await expect(service.saveCollection(runner, 'youthcenter', [candidate('same', '수집 C', '99'), candidate('new')], new Date(), attempts, conflictAtCommit))
+    await expect(service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [candidate('same', '수집 C', '99'), candidate('new')],
+      collectedAt: new Date(),
+      onSaveAttempt: attempts,
+      saveRunResult: conflictAtCommit,
+    }))
       .rejects.toMatchObject({ driverError: { code } });
     expect(starts).toHaveBeenCalledTimes(2);
     expect(rollbacks).toHaveBeenCalledTimes(2);
@@ -304,7 +334,12 @@ describe('DB 충돌 재시도의 실제 PostgreSQL 검증', () => {
     });
     const starts = jest.spyOn(runner, 'startTransaction');
     const create = jest.spyOn(dataSource, 'createQueryRunner');
-    await expect(service.saveCollection(runner, 'youthcenter', [candidate('new')], new Date(), undefined, write)).rejects.toBeInstanceOf(AggregateError);
+    await expect(service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [candidate('new')],
+      collectedAt: new Date(),
+      saveRunResult: write,
+    })).rejects.toBeInstanceOf(AggregateError);
     expect(starts).toHaveBeenCalledTimes(1);
     expect(create).not.toHaveBeenCalled();
     expect(write).toHaveBeenCalledTimes(1);

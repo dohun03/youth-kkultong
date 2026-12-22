@@ -10,7 +10,7 @@ export interface CollectedPolicyResult {
 }
 
 /** 수집된 정책의 판정 목록과 누락 갱신 목록, 판정별 건수 */
-export interface PolicyCollectionPlan {
+export interface PolicyClassification {
   collected: CollectedPolicyResult[];
   missing: Pick<SourcePolicy, 'id' | 'missingCount'>[];
   counts: Record<CollectionResult, number>;
@@ -24,7 +24,7 @@ export function classifyPolicyCollection(
   source: string,
   previous: readonly Pick<SourcePolicy, 'id' | 'source' | 'externalId' | 'contentHash' | 'missingCount'>[],
   incoming: readonly Pick<SourcePolicy, 'source' | 'externalId' | 'contentHash'>[],
-): PolicyCollectionPlan {
+): PolicyClassification {
   // 이전 원본을 외부 ID로 찾기
   const originals = new Map<string, typeof previous[number]>();
   for (const policy of previous) {
@@ -34,8 +34,8 @@ export function classifyPolicyCollection(
     originals.set(policy.externalId, policy);
   }
 
-  // 수집 정책 순회하면서 plan에 결과 담기
-  const plan: PolicyCollectionPlan = {
+  // 이번에 받은 정책별 판정과 누락된 원본의 다음 누락 횟수, 판정별 건수를 집계
+  const classification: PolicyClassification = {
     collected: [], missing: [], counts: { NEW: 0, CHANGED: 0, UNCHANGED: 0, MISSING: 0 },
   };
   const observedIds = new Set<string>();
@@ -49,17 +49,16 @@ export function classifyPolicyCollection(
     // 원본이 없으면 신규, 내용 해시가 다르면 변경, 같으면 동일로 판정
     const original = originals.get(policy.externalId);
     const result = original === undefined ? 'NEW' : original.contentHash === policy.contentHash ? 'UNCHANGED' : 'CHANGED';
-    plan.collected.push({ source, externalId: policy.externalId, lastCollectionResult: result, missingCount: 0 });
-    plan.counts[result] += 1;
+    classification.collected.push({ source, externalId: policy.externalId, lastCollectionResult: result, missingCount: 0 });
+    classification.counts[result] += 1;
   }
 
   // 이번 전체 응답에 없는 원본은 누락 횟수를 한 번 늘리고 정수 최댓값에서 유지
   for (const original of previous) {
     if (observedIds.has(original.externalId)) continue;
-    plan.missing.push({ id: original.id, missingCount: Math.min(original.missingCount + 1, MAX_MISSING_COUNT) });
-    plan.counts.MISSING += 1;
+    classification.missing.push({ id: original.id, missingCount: Math.min(original.missingCount + 1, MAX_MISSING_COUNT) });
+    classification.counts.MISSING += 1;
   }
 
-  // 결과 반환
-  return plan;
+  return classification;
 }

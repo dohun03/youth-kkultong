@@ -1,3 +1,4 @@
+import { PolicyCollectorService } from '../src/modules/ingestion/services/policy-collector.service';
 import { Region } from '../src/modules/meta/entities/region.entity';
 import { RegionRepository } from '../src/modules/meta/repositories/region.repository';
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
@@ -64,12 +65,14 @@ describe('전체 수집·재수집 성공 경로의 실제 PostgreSQL 검증', (
   /** 모의 HTTP 응답만 교체하고 수집·검증·변환·저장·로그·잠금은 실제 서비스로 연결한다. */
   function createService(pageSize = 2): IngestionService {
     return new IngestionService(
-      new YouthCenterClient({ ...environment, YOUTH_CENTER_PAGE_SIZE: pageSize }),
+      new PolicyCollectorService(
+        new YouthCenterClient({ ...environment, YOUTH_CENTER_PAGE_SIZE: pageSize }),
+        new Gov24Client(environment), new RegionRepository(),
+      ),
       new IngestionLockService(dataSource),
       createCollectionWriter(environment, new PolicyRepository()),
       new IngestionLogService(environment, directory),
       ...createRunServices(dataSource, new IngestionLogService(environment, directory)),
-      new RegionRepository(), new Gov24Client(environment),
     );
   }
 

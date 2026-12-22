@@ -81,7 +81,11 @@ describe('관리자 검수 승인과 거절 HTTP API', () => {
     const runner = connection.createQueryRunner();
     try {
       await runner.connect();
-      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => transformYouthCenterCollectionPolicy(value, new Map())), new Date());
+      await createCollectionWriter(loadEnvironment()).runCollectionTransaction(runner, {
+        source: 'youthcenter',
+        policies: values.map((value) => transformYouthCenterCollectionPolicy(value, new Map())),
+        collectedAt: new Date(),
+      });
     } finally {
       try { if (runner.isTransactionActive) await runner.rollbackTransaction(); }
       finally { await runner.release(); }

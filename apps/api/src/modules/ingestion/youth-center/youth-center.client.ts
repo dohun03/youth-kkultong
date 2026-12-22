@@ -1,4 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { SafeIngestionFailure } from '@youth-kkultong/shared';
+import { recordPageAttempt } from '../services/page-attempt';
+import type { PageAttemptObserver } from '../services/page-attempt';
 import { ENVIRONMENT } from '../../../common/environment';
 import type { Environment } from '../../../common/environment';
 import { parseYouthCenterPageResponse } from './youth-center-response.schema';
@@ -45,10 +48,12 @@ export class YouthCenterPageError extends Error {
   }
 }
 
-/** 페이지 요청 직전 시도 횟수와 이전 실패 원인을 기록할 함수 */
-export type YouthCenterAttemptObserver = (
-  pageNum: number, attempts: number, previousFailure?: Pick<YouthCenterPageError, 'failure' | 'httpStatus'>,
-) => Promise<void>;
+const REQUEST_TIMEOUT_MS = 30_000;
+
+/** 한 번의 요청에서 검증할 응답을 받았거나 실패 원인과 재시도 여부를 확인한 결과 */
+type PageRequestResult =
+  | { response: YouthCenterPageResponse }
+  | { failure: YouthCenterPageError['failure']; retryable: boolean; httpStatus?: number; retryAfter: string | null };
 
 /** 온통청년 정책 목록을 페이지별로 요청하고, 요청 간격 조절과 재시도, 응답 검증 수행 */
 @Injectable()
@@ -59,11 +64,11 @@ export class YouthCenterClient {
   constructor(@Inject(ENVIRONMENT) private readonly environment: Environment) {}
 
   /** 첫 응답의 전체 건수에 맞춰 목록을 순차 수집하고 최종 완전성을 검사 */
-  async collectPolicies(recordAttempt?: YouthCenterAttemptObserver): Promise<YouthCenterRawPolicy[]> {
+  async collectPolicies(onAttempt?: PageAttemptObserver): Promise<YouthCenterRawPolicy[]> {
     // 전체 수집 과정 동안 중복 정책 ID를 걸러내기 위한 집합
     const seenIds = new Set<string>();
     // 1페이지를 먼저 호출해 실제 전체 건수(totCount)와 페이지 크기(pageSize)를 확보
-    const firstPage = await this.fetchPageWithRetry(1, seenIds, recordAttempt);
+    const firstPage = await this.fetchPageWithRetry(1, seenIds, onAttempt);
     const { totCount, pageSize } = firstPage.body.result.pagging;
     // 데이터가 0건이어도 이미 1페이지는 조회했으므로 최소 1페이지까지는 확인 대상으로 잡음
     const totalPages = Math.max(1, Math.ceil(totCount / pageSize));
@@ -73,7 +78,7 @@ export class YouthCenterClient {
 
     // 2페이지부터 마지막 페이지까지 순서대로 가져오며 전체 건수 변동 여부를 감시
     for (let pageNum = 2; pageNum <= totalPages; pageNum += 1) {
-      const page = await this.fetchPageWithRetry(pageNum, seenIds, recordAttempt);
+      const page = await this.fetchPageWithRetry(pageNum, seenIds, onAttempt);
       const { pagging, youthPolicyList } = page.body.result;
       // 수집 도중 전체 건수가 바뀌면 페이지 경계가 어긋날 수 있으므로 즉시 검증 오류 발생
       if (pagging.totCount !== totCount) {
@@ -92,7 +97,7 @@ export class YouthCenterClient {
 
   /** 지정한 페이지를 요청하고 일시 오류만 재시도한 뒤, 응답 구조와 전체 수집 내 정책 ID 중복 검증 */
   async fetchPageWithRetry(
-    pageNum: number, seenIds = new Set<string>(), onAttempt?: YouthCenterAttemptObserver,
+    pageNum: number, seenIds = new Set<string>(), onAttempt?: PageAttemptObserver,
   ): Promise<YouthCenterValidatedPageResponse> {
     // 이전 페이지 종료 후 요청 간격 유지
     if (this.lastPageFinishedAt !== undefined) {
@@ -101,59 +106,56 @@ export class YouthCenterClient {
     }
 
     try {
-      let previousFailure: Pick<YouthCenterPageError, 'failure' | 'httpStatus'> | undefined;
-      for (let attempt = 1; ; attempt += 1) {
-        // 재시도를 포함해 실제 요청 직전에 페이지와 시도 횟수 기록
-        try { await onAttempt?.(pageNum, attempt, previousFailure); }
-        catch {
-          try { process.stderr.write('수집 진단 경고 PAGE_ATTEMPT_LOG_FAILED\n'); } catch { /* 출력 수단 소진 */ }
-        }
-        // 현재 시도의 HTTP 응답 또는 통신 오류 보관
-        let response: YouthCenterPageResponse | undefined;
-        let requestError: YouthCenterRequestError | undefined;
-        try {
-          response = await this.fetchPage(pageNum);
-        } catch (error) {
-          // 일시 오류가 아니면 반복하지 않는다.
-          if (!(error instanceof YouthCenterRequestError)) throw error;
-          requestError = error;
+      let previousFailure: SafeIngestionFailure | undefined;
+      for (let attempts = 1; ; attempts++) {
+        await recordPageAttempt(onAttempt, { pageNum, attempts, previousFailure });
+        const result = await this.requestPageOnce(pageNum);
+
+        // 응답 구조나 정책 ID 검증 실패는 통신 재시도 대상에서 제외
+        if ('response' in result) {
+          const body = parseYouthCenterPageResponse(result.response.body, pageNum, attempts);
+          validateYouthCenterPage(body, pageNum, this.environment.YOUTH_CENTER_PAGE_SIZE, seenIds, attempts);
+          return { ...result.response, body, attempts };
         }
 
-        const body = response?.body;
-
-        // 응답의 errorCode 또는 resultCode에서 재시도 없이 중단할 e003 오류 코드 확인
-        const isE003 = typeof body === 'object' && body !== null
-          && (('errorCode' in body && body.errorCode === 'e003')
-            || ('resultCode' in body && body.resultCode === 'e003'));
-
-        if (response?.httpOk && response.apiSuccess && !isE003) {
-          // 성공 응답의 구조 검증. 실패하면 재시도 없이 호출자에게 전달한다.
-          const validatedBody = parseYouthCenterPageResponse(response.body, pageNum, attempt);
-          // 요청·응답 일치 여부와 수집한 정책 ID 중복 검증
-          validateYouthCenterPage(validatedBody, pageNum, this.environment.YOUTH_CENTER_PAGE_SIZE, seenIds, attempt);
-          return { ...response, body: validatedBody, attempts: attempt };
+        const { failure, httpStatus, retryable, retryAfter } = result;
+        if (!retryable || attempts >= this.environment.YOUTH_CENTER_MAX_ATTEMPTS) {
+          const reason = retryable ? 'RETRY_EXHAUSTED' : 'NON_RETRYABLE';
+          throw new YouthCenterPageError(pageNum, attempts, reason, failure, httpStatus);
         }
 
-        // 통신 장애, 시간 초과, HTTP 429와 5xx만 재시도 대상으로 분류하고 실패 원인 결정
-        const status = response?.httpStatus;
-        const retryable = !isE003 && (requestError
-          ? requestError.kind !== 'REQUEST'
-          : status === 429 || (status !== undefined && status >= 500 && status <= 599));
-        const failure = isE003 ? 'E003'
-          : requestError ? requestError.kind : response?.httpOk ? 'API' : 'HTTP';
-        if (!retryable || attempt >= this.environment.YOUTH_CENTER_MAX_ATTEMPTS) {
-          throw new YouthCenterPageError(
-            pageNum, attempt, retryable ? 'RETRY_EXHAUSTED' : 'NON_RETRYABLE', failure, status,
-          );
-        }
-        // 재시도 전 대기 후 다음 시도로 진행
-        previousFailure = { failure, httpStatus: status };
-        await this.wait(this.retryDelay(response?.retryAfter ?? null, attempt));
+        previousFailure = { stage: 'API', reason: failure, httpStatus, pageNum, attempts };
+        await this.wait(this.retryDelay(retryAfter, attempts));
       }
     } finally {
       // 성공·실패와 관계없이 페이지 종료 시각 갱신
       this.lastPageFinishedAt = performance.now();
     }
+  }
+
+  /** 한 번의 요청에서 통신 오류와 API 응답을 구분해 재시도 가능 여부를 판정 */
+  private async requestPageOnce(pageNum: number): Promise<PageRequestResult> {
+    let response: YouthCenterPageResponse;
+    try {
+      response = await this.fetchPage(pageNum);
+    } catch (error) {
+      if (!(error instanceof YouthCenterRequestError)) throw error;
+      return { failure: error.kind, retryable: error.kind !== 'REQUEST', retryAfter: null };
+    }
+
+    const { body, httpStatus, retryAfter } = response;
+    // e003은 HTTP 상태가 429 또는 5xx여도 즉시 중단
+    if (typeof body === 'object' && body !== null
+      && (('errorCode' in body && body.errorCode === 'e003') || ('resultCode' in body && body.resultCode === 'e003'))) {
+      return { failure: 'E003', retryable: false, httpStatus, retryAfter };
+    }
+    if (response.httpOk && response.apiSuccess) return { response };
+
+    return {
+      failure: response.httpOk ? 'API' : 'HTTP',
+      retryable: httpStatus === 429 || (httpStatus >= 500 && httpStatus <= 599),
+      httpStatus, retryAfter,
+    };
   }
 
   /** GET 요청으로 정책 한 페이지를 가져와 HTTP 상태와 본문을 반환하고, 통신 실패는 안전한 오류로 변환 */
@@ -177,7 +179,7 @@ export class YouthCenterClient {
     }).toString();
 
     // 응답 본문 읽기까지 30초로 제한하고, 인증키가 있는 URL의 리다이렉트는 따르지 않는다.
-    const signal = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     let response: Response;
     let text: string;
     try {

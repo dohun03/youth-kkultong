@@ -100,7 +100,7 @@ describe('전체 수집분의 원본과 검수 저장', () => {
 
   /** 온통청년의 정상 전체 수집을 저장 */
   async function save(values: readonly PolicyCollectionInput[], collectedAt = firstAt) {
-    return service.saveCollection(runner, 'youthcenter', values, collectedAt);
+    return service.runCollectionTransaction(runner, { source: 'youthcenter', policies: values, collectedAt });
   }
 
   it('신규 수집은 원본과 NEW 대기를 생성하고 공개 정책을 만들지 않는다', async () => {
@@ -236,8 +236,8 @@ describe('전체 수집분의 원본과 검수 저장', () => {
     expect((await runner.query('SELECT pg_backend_pid() AS pid'))[0].pid).toBe(pid);
   });
 
-  it('beforeCommit은 정책 저장과 같은 관리자에서 확정 예정 결과를 기록한다', async () => {
-    const beforeCommit = jest.fn(async (manager: EntityManager, result: PolicyCollectionSaveResult) => {
+  it('saveRunResult은 정책 저장과 같은 관리자에서 확정 예정 결과를 기록한다', async () => {
+    const saveRunResult = jest.fn(async (manager: EntityManager, result: PolicyCollectionSaveResult) => {
       expect(manager).toBe(runner.manager);
       expect(manager.queryRunner?.isTransactionActive).toBe(true);
       expect(await manager.getRepository(SourcePolicy).count()).toBe(1);
@@ -247,43 +247,57 @@ describe('전체 수집분의 원본과 검수 저장', () => {
       await manager.query(`INSERT INTO "${schema}".collection_evidence (id, result) VALUES ($1, $2)`,
         ['run-1', JSON.stringify(result)]);
     });
-    const result = await service.saveCollection(runner, 'youthcenter', [incoming('new')], firstAt, undefined, beforeCommit);
-    expect(beforeCommit).toHaveBeenCalledTimes(1);
+    const result = await service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [incoming('new')],
+      collectedAt: firstAt,
+      saveRunResult,
+    });
+    expect(saveRunResult).toHaveBeenCalledTimes(1);
     expect((await connection.query(`SELECT result FROM "${schema}".collection_evidence WHERE id='run-1'`))[0].result)
       .toEqual(result);
     expect((await state()).sources).toHaveLength(1);
   });
 
-  it('beforeCommit 오류는 원본, 검수와 실행 증거를 모두 취소한다', async () => {
+  it('saveRunResult 오류는 원본, 검수와 실행 증거를 모두 취소한다', async () => {
     await seedPublished([incoming('existing')]);
     const before = await state();
     const failure = new Error('실행 증거 기록 실패');
-    const beforeCommit = jest.fn(async (manager: EntityManager) => {
+    const saveRunResult = jest.fn(async (manager: EntityManager) => {
       await manager.query(`INSERT INTO "${schema}".collection_evidence (id, result) VALUES ($1, $2)`,
         ['run-1', '{}']);
       throw failure;
     });
-    await expect(service.saveCollection(runner, 'youthcenter',
-      [incoming('existing', '변경 B', '99'), incoming('new')], firstAt, undefined, beforeCommit)).rejects.toBe(failure);
-    expect(beforeCommit).toHaveBeenCalledTimes(1);
+    await expect(service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [incoming('existing', '변경 B', '99'), incoming('new')],
+      collectedAt: firstAt,
+      saveRunResult,
+    })).rejects.toBe(failure);
+    expect(saveRunResult).toHaveBeenCalledTimes(1);
     expect(await state()).toEqual(before);
     expect(await connection.query(`SELECT id FROM "${schema}".collection_evidence`)).toEqual([]);
     expect(runner.isTransactionActive).toBe(false);
   });
 
-  it.each(['40P01', '40001'])('%s 재시도 때 beforeCommit을 다시 호출하고 성공한 시도의 증거만 확정한다', async (code) => {
+  it.each(['40P01', '40001'])('%s 재시도 때 saveRunResult을 다시 호출하고 성공한 시도의 증거만 확정한다', async (code) => {
     const conflict = new QueryFailedError('검증용 SQL', [], Object.assign(new Error('검증 충돌'), { code }));
-    const beforeCommit = jest.fn(async (manager: EntityManager, result: PolicyCollectionSaveResult) => {
+    const saveRunResult = jest.fn(async (manager: EntityManager, result: PolicyCollectionSaveResult) => {
       await manager.query(`INSERT INTO "${schema}".collection_evidence (id, result) VALUES ($1, $2)`,
         ['run-1', JSON.stringify(result)]);
-      if (beforeCommit.mock.calls.length === 1) throw conflict;
+      if (saveRunResult.mock.calls.length === 1) throw conflict;
     });
     const attempts = jest.fn(async () => {});
-    const result = await service.saveCollection(runner, 'youthcenter', [incoming('retry')], firstAt,
-      attempts, beforeCommit);
+    const result = await service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [incoming('retry')],
+      collectedAt: firstAt,
+      onSaveAttempt: attempts,
+      saveRunResult,
+    });
     expect(attempts).toHaveBeenCalledTimes(2);
-    expect(beforeCommit).toHaveBeenCalledTimes(2);
-    expect(beforeCommit.mock.calls.every(([manager]) => manager === runner.manager)).toBe(true);
+    expect(saveRunResult).toHaveBeenCalledTimes(2);
+    expect(saveRunResult.mock.calls.every(([manager]) => manager === runner.manager)).toBe(true);
     expect((await connection.query(`SELECT result FROM "${schema}".collection_evidence`))).toEqual([{ result }]);
     expect((await state()).sources).toHaveLength(1);
     expect((await state()).reviews).toHaveLength(1);
@@ -361,7 +375,12 @@ describe('전체 수집분의 원본과 검수 저장', () => {
     const update = reviewWriter.saveReviewChanges.bind(reviewWriter);
     jest.spyOn(reviewWriter, 'saveReviewChanges').mockRejectedValueOnce(conflict).mockImplementation(update);
     const attempts = jest.fn(async () => {});
-    expect(await service.saveCollection(runner, 'youthcenter', [incoming('retry')], firstAt, attempts))
+    expect(await service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [incoming('retry')],
+      collectedAt: firstAt,
+      onSaveAttempt: attempts,
+    }))
       .toMatchObject({ counts: { NEW: 1 }, reviewCreatedCount: 1 });
     expect(attempts).toHaveBeenNthCalledWith(1, 1, undefined);
     expect(attempts).toHaveBeenNthCalledWith(2, 2, conflict);
@@ -371,7 +390,12 @@ describe('전체 수집분의 원본과 검수 저장', () => {
 
   it('재시도 대상 밖의 DB 오류는 한 번만 실행하고 모든 변경을 취소한다', async () => {
     const attempts = jest.fn(async () => {});
-    await expect(service.saveCollection(runner, 'youthcenter', [{ ...incoming('invalid'), viewCount: -1 }], firstAt, attempts))
+    await expect(service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [{ ...incoming('invalid'), viewCount: -1 }],
+      collectedAt: firstAt,
+      onSaveAttempt: attempts,
+    }))
       .rejects.toMatchObject({ driverError: { code: '23514' } });
     expect(attempts).toHaveBeenCalledTimes(1);
     expect(await state()).toEqual({ sources: [], reviews: [], policies: [] });

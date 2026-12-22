@@ -52,7 +52,12 @@ describe('새 수집 저장의 트랜잭션과 재시도 경계', () => {
 
   /** 준비된 정상 전체 수집 한 건을 저장 */
   function save(observer?: (attempt: number, error?: unknown) => Promise<void>) {
-    return service.saveCollection(runner, 'youthcenter', [input], observedAt, observer);
+    return service.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [input],
+      collectedAt: observedAt,
+      onSaveAttempt: observer,
+    });
   }
 
   it('같은 관리자로 저장한 뒤 한 번만 확정하고 연결을 유지한다', async () => {

@@ -295,11 +295,19 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     const first = raw('history-policy', '당시 B');
     const runner = connection.createQueryRunner();
     try {
-      await writer.saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(first, new Map())], createdAt);
+      await writer.runCollectionTransaction(runner, {
+        source: 'youthcenter',
+        policies: [transformYouthCenterCollectionPolicy(first, new Map())],
+        collectedAt: createdAt,
+      });
       const before = await connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
       const beforeResponse: AdminReviewDetail = (await detail(before.id).expect(200)).body;
       const second = raw('history-policy', '최신 C', '99');
-      await writer.saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(second, new Map())], closedAt);
+      await writer.runCollectionTransaction(runner, {
+        source: 'youthcenter',
+        policies: [transformYouthCenterCollectionPolicy(second, new Map())],
+        collectedAt: closedAt,
+      });
       const latest = await connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
       const afterResponse: AdminReviewDetail = (await detail(before.id).expect(200)).body;
       expect(afterResponse).toMatchObject({ review: { title: '당시 B', status: 'SUPERSEDED' },

@@ -246,7 +246,11 @@ test('화면을 연 뒤 실제 재수집으로 후보가 교체되면 승인 409
     const writer = new PolicyCollectionWriteService(new SourcePolicyRepository(environment), new PolicyRepository(), reviews,
       new PolicyReviewsWriteService(reviews), environment);
     const runner = connection.createQueryRunner();
-    try { await writer.saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(raw, new Map())], new Date()); }
+    try { await writer.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [transformYouthCenterCollectionPolicy(raw, new Map())],
+      collectedAt: new Date(),
+    }); }
     finally { await runner.release(); }
     await page.getByRole('button', { name: '승인', exact: true }).click();
     const response = page.waitForResponse((r) => r.url().endsWith(`/${fixture.review.id}/approve`));

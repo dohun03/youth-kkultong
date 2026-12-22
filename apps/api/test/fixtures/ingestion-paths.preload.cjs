@@ -78,8 +78,8 @@ IngestionRunRepository.prototype.markSuccess = async function (...args) {
   return success.apply(this, args);
 };
 const { PolicyCollectionWriteService } = require('../../dist/modules/policies/services/collection/policy-collection-write.service');
-const save = PolicyCollectionWriteService.prototype.saveCollection;
-PolicyCollectionWriteService.prototype.saveCollection = async function (...args) {
+const save = PolicyCollectionWriteService.prototype.runCollectionTransaction;
+PolicyCollectionWriteService.prototype.runCollectionTransaction = async function (...args) {
   const result = await save.apply(this, args);
   await pause('AFTER_COMMIT');
   return result;

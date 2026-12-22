@@ -3,6 +3,9 @@ import type { EntityManager, QueryRunner } from 'typeorm';
 import { PolicyReview } from '../entities/policy-review.entity';
 import { Policy } from '../entities/policy.entity';
 
+const POLICY_WRITE_LOCK_KEY = '202610180003';
+export const COLLECTION_LOCK_TIMEOUT_SECONDS = 60;
+const REVIEW_LOCK_TIMEOUT_SECONDS = 5;
 export const POLICY_WRITE_LOCK_SQL = 'SELECT pg_advisory_xact_lock($1::bigint)';
 
 /** 정책 쓰기 전역 잠금을 제한 시간 안에 얻지 못한 경우 */
@@ -14,9 +17,10 @@ export async function acquirePolicyWriteLock(runner: QueryRunner, operation: 'CO
 
   // 전역 잠금 대기만 별도로 제한하고 이후 행 잠금에는 원래 설정을 적용
   const [previous] = await runner.query('SHOW lock_timeout');
-  await runner.query(operation === 'COLLECTION' ? "SET LOCAL lock_timeout = '60s'" : "SET LOCAL lock_timeout = '5s'");
+  const timeout = operation === 'COLLECTION' ? COLLECTION_LOCK_TIMEOUT_SECONDS : REVIEW_LOCK_TIMEOUT_SECONDS;
+  await runner.query(`SET LOCAL lock_timeout = '${timeout}s'`);
   try {
-    await runner.query(POLICY_WRITE_LOCK_SQL, ['202610180003']);
+    await runner.query(POLICY_WRITE_LOCK_SQL, [POLICY_WRITE_LOCK_KEY]);
   } catch (error) {
     // 같은 오류 코드가 후속 행 잠금에서 발생하면 전역 잠금 대기 초과와 구별
     if (error instanceof QueryFailedError && error.driverError.code === '55P03') {

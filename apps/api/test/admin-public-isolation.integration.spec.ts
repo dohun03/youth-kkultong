@@ -81,7 +81,11 @@ describe('공개 데이터 분리와 관리자 API 전체 경로 계약', () => 
   async function collect(values: YouthCenterRawPolicy[]) {
     const runner = connection.createQueryRunner();
     try {
-      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => transformYouthCenterCollectionPolicy(value, new Map())), new Date());
+      await createCollectionWriter(loadEnvironment()).runCollectionTransaction(runner, {
+        source: 'youthcenter',
+        policies: values.map((value) => transformYouthCenterCollectionPolicy(value, new Map())),
+        collectedAt: new Date(),
+      });
     } finally {
       try { if (runner.isTransactionActive) await runner.rollbackTransaction(); }
       finally { await runner.release(); }

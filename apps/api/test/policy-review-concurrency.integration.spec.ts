@@ -87,7 +87,11 @@ describe('동시 검수와 수집 저장의 전역 잠금과 원본 우선 잠�
     const active = runner ?? observer.createQueryRunner();
     try {
       const values = Array.isArray(value) ? value : [value];
-      return await createCollectionWriter(loadEnvironment()).saveCollection(active, 'youthcenter', values.map((item) => transformYouthCenterCollectionPolicy(item, new Map())), new Date());
+      return await createCollectionWriter(loadEnvironment()).runCollectionTransaction(active, {
+        source: 'youthcenter',
+        policies: values.map((item) => transformYouthCenterCollectionPolicy(item, new Map())),
+        collectedAt: new Date(),
+      });
     } finally {
       if (!runner) {
         try { if (active.isTransactionActive) await active.rollbackTransaction(); }

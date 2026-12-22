@@ -85,7 +85,11 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
     const runner = connection.createQueryRunner();
     try {
       await runner.connect();
-      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', values.map((value) => transformYouthCenterCollectionPolicy(value, new Map())), new Date());
+      await createCollectionWriter(loadEnvironment()).runCollectionTransaction(runner, {
+        source: 'youthcenter',
+        policies: values.map((value) => transformYouthCenterCollectionPolicy(value, new Map())),
+        collectedAt: new Date(),
+      });
     } finally {
       try { if (runner.isTransactionActive) await runner.rollbackTransaction(); }
       finally { await runner.release(); }

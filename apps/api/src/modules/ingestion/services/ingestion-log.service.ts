@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { PageAttempt } from './page-attempt';
 import { QueryFailedError } from 'typeorm';
 import type { Gov24Endpoint, IngestionCommitOutcome, IngestionRunStage, IngestionRunTrigger, IngestionSource, SafeIngestionFailure } from '@youth-kkultong/shared';
 import { PolicyWriteBusyError } from '../../policies/repositories/policy-write-lock';
@@ -42,6 +44,15 @@ export interface IngestionLogEntry {
   saveAttempts: number;
   saved: boolean | null;
   failures?: IngestionFailure[];
+}
+
+/** 접수 전에도 진단을 남길 수 있도록 임시 ID를 부여하고 접수 후 실제 실행 ID로 교체 */
+export function createRunProgress(source: IngestionSource, trigger: IngestionRunTrigger): IngestionLogEntry {
+  return {
+    runId: randomUUID(), source, trigger, event: 'RUN_STARTED', stage: 'LOCK', status: 'RUNNING', saveAttempts: 0,
+    counts: { NEW: 0, CHANGED: 0, UNCHANGED: 0 }, missingCount: 0, reviewCreatedCount: 0,
+    reviewSupersededCount: 0, commitOutcome: 'NOT_COMMITTED', saved: false,
+  };
 }
 
 /** 오류 종류를 확인해 실패 단계, 원인 코드, 페이지 번호 등 로그에 허용된 진단 정보로 변환 */
@@ -107,6 +118,21 @@ export class IngestionLogService {
     @Inject(ENVIRONMENT) private readonly environment: Environment,
     @Optional() @Inject(INGESTION_LOG_DIRECTORY) private readonly directory = resolve(__dirname, '../../../../../../logs'),
   ) {}
+
+  /** 요청 위치를 진행 상태에 남기고 직전 실패는 해당 시도의 로그에만 기록 */
+  async writePageAttempt(progress: IngestionLogEntry, attempt: PageAttempt): Promise<void> {
+    const { endpoint, pageNum, attempts, previousFailure } = attempt;
+    Object.assign(progress, { endpoint, pageNum, attempts });
+    await this.write({ ...progress, event: 'PAGE_ATTEMPT', failures: previousFailure ? [previousFailure] : [] });
+  }
+
+  /** 저장 시도 번호와 재시도를 일으킨 DB 충돌을 기록 */
+  async writeSaveAttempt(progress: IngestionLogEntry, attempts: number, previousError?: unknown): Promise<void> {
+    progress.saveAttempts = attempts;
+    await this.write({
+      ...progress, event: 'SAVE_ATTEMPT', failures: previousError ? describeFailure(previousError, 'DATABASE') : [],
+    });
+  }
 
   /** 진단 정보를 안전한 JSON 한 줄로 만들어 파일에 저장하고, 실패 시 경고 출력 수단을 순서대로 시도 */
   async write(entry: IngestionLogEntry, destination: 'file' | 'warning' = 'file'): Promise<void> {

@@ -13,7 +13,8 @@ import * as database from '../src/database/data-source';
 import { createApplication } from '../src/main';
 import { IngestionRun } from '../src/modules/ingestion/entities/ingestion-run.entity';
 import { IngestionRunRepository } from '../src/modules/ingestion/repositories/ingestion-run.repository';
-import { IngestionConnection, IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
+import { IngestionConnection } from '../src/modules/ingestion/services/ingestion-connection';
+import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 import { IngestionLogService } from '../src/modules/ingestion/services/ingestion-log.service';
 import { IngestionService } from '../src/modules/ingestion/services/ingestion.service';
 import { IngestionRunsService } from '../src/modules/ingestion/services/ingestion-runs.service';
@@ -385,7 +386,7 @@ describe('웹 수집 비동기 접수 HTTP API', () => {
       return runner;
     });
     const lock = app.get(IngestionLockService);
-    const connect = jest.spyOn(lock, 'createConnection').mockImplementation(() => new IngestionConnection(api.createQueryRunner(), 200));
+    const connect = jest.spyOn(lock, 'createConnection').mockImplementation(() => new IngestionConnection(api.createQueryRunner(), { queryTimeoutMs: 200 }));
     const requestId = randomUUID();
     try {
       const response = await post(requestId).expect(202);
@@ -400,7 +401,7 @@ describe('웹 수집 비동기 접수 HTTP API', () => {
 
   it('접수 전 실제 SQL 지연은 503이며 연결 종료 뒤에도 늦은 INSERT 없음', async () => {
     const lock = app.get(IngestionLockService);
-    const connect = jest.spyOn(lock, 'createConnection').mockImplementation(() => new IngestionConnection(api.createQueryRunner(), 200));
+    const connect = jest.spyOn(lock, 'createConnection').mockImplementation(() => new IngestionConnection(api.createQueryRunner(), { queryTimeoutMs: 200 }));
     const create = repository.createAccepted.bind(repository);
     jest.spyOn(repository, 'createAccepted').mockImplementationOnce(async (manager, input) => {
       await manager.query('SELECT pg_sleep(0.5)');

@@ -56,7 +56,11 @@ describe.each(['approve', 'reject'] as const)('검수 %s의 DB 충돌 재시도'
     if (kind === 'CHANGED') await seedMigratedPolicies(connection, [base]);
     const runner = connection.createQueryRunner();
     try {
-      await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(raw, new Map())], new Date());
+      await createCollectionWriter(loadEnvironment()).runCollectionTransaction(runner, {
+        source: 'youthcenter',
+        policies: [transformYouthCenterCollectionPolicy(raw, new Map())],
+        collectedAt: new Date(),
+      });
     } finally { await runner.release(); }
     return connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
   }

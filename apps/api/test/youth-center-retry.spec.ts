@@ -47,6 +47,25 @@ describe('온통청년 페이지의 일시 오류 재시도', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
+  it('재시도마다 이전 요청의 실패 원인과 실제 시도 번호를 함께 전달한다', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 429 }))
+      .mockRejectedValueOnce(new TypeError('일시 통신 오류', { cause: { code: 'ECONNRESET' } }))
+      .mockImplementationOnce(respondWithPage);
+    const observer = jest.fn().mockResolvedValue(undefined);
+    const pending = client.fetchPageWithRetry(7, new Set(), observer);
+    await jest.runAllTimersAsync();
+    await expect(pending).resolves.toMatchObject({ attempts: 3 });
+    expect(observer).toHaveBeenNthCalledWith(1, { pageNum: 7, attempts: 1 });
+    expect(observer).toHaveBeenNthCalledWith(2, {
+      pageNum: 7, attempts: 2,
+      previousFailure: { stage: 'API', reason: 'HTTP', httpStatus: 429, pageNum: 7, attempts: 1 },
+    });
+    expect(observer).toHaveBeenNthCalledWith(3, {
+      pageNum: 7, attempts: 3,
+      previousFailure: { stage: 'API', reason: 'NETWORK', pageNum: 7, attempts: 2 },
+    });
+  });
+
   it.each([429, 500, 502, 503, 599])('HTTP %i 이후 1초·2초 대기로 같은 페이지를 최대 세 번 요청한다', async (status) => {
     fetchMock.mockResolvedValueOnce(Response.json({ resultCode: status }, { status }))
       .mockResolvedValueOnce(Response.json({ resultCode: status }, { status }))

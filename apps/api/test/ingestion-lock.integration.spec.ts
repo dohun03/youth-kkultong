@@ -105,8 +105,8 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
   });
 
   it('두 출처의 전용 세션은 별도 잠금을 보유하고 해당 출처의 소유자만 반환한다', async () => {
-    const youth = firstService.createConnection(undefined, 'youthcenter');
-    const gov = secondService.createConnection(undefined, 'gov24');
+    const youth = firstService.createConnection({ source: 'youthcenter' });
+    const gov = secondService.createConnection({ source: 'gov24' });
     const errors: unknown[] = [];
     try {
       await youth.connect();
@@ -116,10 +116,10 @@ describe('수집 잠금의 실제 PostgreSQL 검증', () => {
       const first = await firstService.getOwner(youth.runner, 'youthcenter');
       const second = await secondService.getOwner(gov.runner, 'gov24');
       expect(first.pid).not.toBe(second.pid);
-      expect(await secondService.findOwner(gov.runner, false, 'youthcenter')).toEqual(first);
-      expect(await firstService.findOwner(youth.runner, false, 'gov24')).toEqual(second);
-      expect(await firstService.findOwner(youth.runner, true, 'gov24')).toBeNull();
-      expect(await secondService.findOwner(gov.runner, true, 'youthcenter')).toBeNull();
+      expect(await secondService.findOwner(gov.runner, 'youthcenter')).toEqual(first);
+      expect(await firstService.findOwner(youth.runner, 'gov24')).toEqual(second);
+      expect(await firstService.findOwner(youth.runner, 'gov24', 'CURRENT_SESSION')).toBeNull();
+      expect(await secondService.findOwner(gov.runner, 'youthcenter', 'CURRENT_SESSION')).toBeNull();
     } finally {
       await youth.close(errors);
       await gov.close(errors);

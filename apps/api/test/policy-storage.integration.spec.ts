@@ -31,7 +31,11 @@ describe('정책 전체 트랜잭션의 실제 PostgreSQL 검증', () => {
 
   /** 새 수집 저장의 확정 건수를 기존 비교 형식으로 반환 */
   async function savePolicies(connection: QueryRunner, values: readonly PolicyCollectionInput[]) {
-    const { counts: { MISSING, ...counts } } = await service.saveCollection(connection, values[0]?.source ?? 'youthcenter', values, new Date());
+    const { counts: { MISSING, ...counts } } = await service.runCollectionTransaction(connection, {
+      source: values[0]?.source ?? 'youthcenter',
+      policies: values,
+      collectedAt: new Date(),
+    });
     return counts;
   }
 

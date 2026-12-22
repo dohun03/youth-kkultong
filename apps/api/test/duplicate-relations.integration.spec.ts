@@ -45,8 +45,16 @@ describe('수집 저장 트랜잭션의 중복 관계', () => {
     }
   });
 
-  const saveY = (...rows: ReturnType<typeof youth>[]) => writer.saveCollection(runner, 'youthcenter', rows, new Date());
-  const saveG = (...rows: ReturnType<typeof gov>[]) => writer.saveCollection(runner, 'gov24', rows, new Date());
+  const saveY = (...rows: ReturnType<typeof youth>[]) => writer.runCollectionTransaction(runner, {
+    source: 'youthcenter',
+    policies: rows,
+    collectedAt: new Date(),
+  });
+  const saveG = (...rows: ReturnType<typeof gov>[]) => writer.runCollectionTransaction(runner, {
+    source: 'gov24',
+    policies: rows,
+    collectedAt: new Date(),
+  });
   type RelationRow = {
     a: string; b: string; left_source_policy_id: string; right_source_policy_id: string;
     evidence: { codes: string[]; titleScore: number; comparison: Record<string, string> };
@@ -208,8 +216,12 @@ describe('수집 저장 트랜잭션의 중복 관계', () => {
     await saveY(youth('A','청년 정책',{ inqCnt: '42', lastMdfcnDt: '2026-12-09 10:00:00' }));
     expect(await pairs()).toEqual(before);
     const changed = youth('A','청년 정책',{ addAplyQlfcCndCn: '추가 거주 조건' });
-    await expect(writer.saveCollection(runner,'youthcenter',[changed],new Date(), undefined,
-      async () => { throw new Error('검증용 커밋 중단'); })).rejects.toThrow('검증용 커밋 중단');
+    await expect(writer.runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [changed],
+      collectedAt: new Date(),
+      saveRunResult: async () => { throw new Error('검증용 커밋 중단'); },
+    })).rejects.toThrow('검증용 커밋 중단');
     expect(await pairs()).toEqual(before);
     await saveY(changed);
     expect((await pairs())[0]).toMatchObject({ decision:'SAME',revision:2,needs_review:true,

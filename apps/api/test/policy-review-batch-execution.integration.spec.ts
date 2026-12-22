@@ -41,7 +41,11 @@ describe.each(['approve', 'reject'] as const)('일괄 호출용 %s 실행 경계
     const target = { ...base, plcyNm: '검수 후보' };
     await seedMigratedPolicies(connection, [base]);
     const runner = connection.createQueryRunner();
-    try { await createCollectionWriter(loadEnvironment()).saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(target, new Map())], new Date()); }
+    try { await createCollectionWriter(loadEnvironment()).runCollectionTransaction(runner, {
+      source: 'youthcenter',
+      policies: [transformYouthCenterCollectionPolicy(target, new Map())],
+      collectedAt: new Date(),
+    }); }
     finally { await runner.release(); }
     return connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
   }

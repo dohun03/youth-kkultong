@@ -120,6 +120,33 @@ it.each([
   expect(calls).toHaveLength(1);
 });
 
+it('정부24는 같은 페이지를 다시 요청할 때만 직전 실패와 요청 위치를 전달한다', async () => {
+  const { client } = setup((url, call) => call === 1 ? new Response(null, { status: 503 }) : response(url));
+  const observer = jest.fn().mockResolvedValue(undefined);
+  const pending = client.collectPolicies(observer);
+  await jest.runAllTimersAsync();
+  await expect(pending).resolves.toHaveLength(1);
+
+  const first = { endpoint: 'serviceList', pageNum: 1, attempts: 1 };
+  expect(observer).toHaveBeenNthCalledWith(1, first);
+  expect(observer).toHaveBeenNthCalledWith(2, {
+    ...first, attempts: 2,
+    previousFailure: { ...first, stage: 'API', reason: 'HTTP_ERROR', httpStatus: 503 },
+  });
+  expect(observer).toHaveBeenNthCalledWith(3, { endpoint: 'serviceDetail', pageNum: 1, attempts: 1 });
+});
+
+it('시도 기록과 경고 출력이 모두 실패해도 정부24 호출 순서와 대기 간격을 유지한다', async () => {
+  const { client, calls } = setup((url) => response(url));
+  const observer = jest.fn().mockRejectedValueOnce(new Error('진단 기록 실패'));
+  const warning = jest.spyOn(process.stderr, 'write').mockImplementationOnce(() => { throw new Error('출력 실패'); });
+  const pending = client.collectPolicies(observer);
+  await jest.runAllTimersAsync();
+  await expect(pending).resolves.toHaveLength(1);
+  expect(warning).toHaveBeenCalledWith('수집 진단 경고 PAGE_ATTEMPT_LOG_FAILED\n');
+  expect(calls.map(({ at }) => at)).toEqual(Array.from({ length: 9 }, (_, index) => index * 3000));
+});
+
 it('일시 장애만 재시도하고 Retry-After와 3초·6초 중 큰 값을 적용한다', async () => {
   const { client, calls } = setup((url, call) => {
     if (call === 1) return new Response(null, { status: 503, headers: { 'Retry-After': '8' } });

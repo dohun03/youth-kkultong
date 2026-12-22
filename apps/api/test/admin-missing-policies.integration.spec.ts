@@ -241,20 +241,28 @@ describe('관리자 누락 정책 목록 API', () => {
     const runner = connection.createQueryRunner();
     try {
       // 이관 원본은 수집되지 않아 누락되고 신규는 실제 수집 시각을 기록
-      await writer.saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(value, new Map())], collectedAt);
+      await writer.runCollectionTransaction(runner, {
+        source: 'youthcenter',
+        policies: [transformYouthCenterCollectionPolicy(value, new Map())],
+        collectedAt,
+      });
       let response = await list().expect(200);
       expect(response.body.items).toHaveLength(1);
       expect(response.body.items[0]).toMatchObject({ externalId: 'migrated', lastCollectedAt: null, missingCount: 1 });
       expect(response.body.items[0].policyId).toBeTruthy();
       // 같은 날 정상 수집에서 모두 빠지면 각각 누락 횟수가 증가
-      await writer.saveCollection(runner, 'youthcenter', [], collectedAt);
+      await writer.runCollectionTransaction(runner, { source: 'youthcenter', policies: [], collectedAt });
       response = await list().expect(200);
       expect(response.body.items).toHaveLength(2);
       expect(response.body.items[0]).toMatchObject({ externalId: 'migrated', missingCount: 2, lastCollectedAt: null });
       expect(response.body.items[1]).toMatchObject({ externalId: 'new', missingCount: 1,
         policyId: null, lastCollectedAt: collectedAt.toISOString() });
       expect(response.body.items[1].latestPendingReviewId).toBeTruthy();
-      await writer.saveCollection(runner, 'youthcenter', [transformYouthCenterCollectionPolicy(value, new Map())], new Date('2026-11-03T19:00:00Z'));
+      await writer.runCollectionTransaction(runner, {
+        source: 'youthcenter',
+        policies: [transformYouthCenterCollectionPolicy(value, new Map())],
+        collectedAt: new Date('2026-11-03T19:00:00Z'),
+      });
       expect((await list().expect(200)).body.items.map(({ externalId }: { externalId: string }) => externalId)).toEqual(['migrated']);
     } finally { await runner.release(); }
   });

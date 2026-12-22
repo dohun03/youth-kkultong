@@ -2,7 +2,8 @@ import { IngestionError } from '../src/modules/ingestion/errors/ingestion-error'
 import { Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { QueryRunner } from 'typeorm';
-import { IngestionLockService, YOUTH_CENTER_INGESTION_LOCK_KEY } from '../src/modules/ingestion/services/ingestion-lock.service';
+import { ingestionLockKeys } from '../src/modules/ingestion/services/ingestion-connection';
+import { IngestionLockService } from '../src/modules/ingestion/services/ingestion-lock.service';
 
 /** DB 모의 응답으로 잠금 경계·작업 건너뛰기·모든 자원 정리 경로를 검증한다. */
 describe('수집 중복 실행 잠금', () => {
@@ -42,8 +43,8 @@ describe('수집 중복 실행 잠금', () => {
       return ['정책'];
     });
     await expect(service.runWithLock(work)).resolves.toEqual({ status: 'COMPLETED', value: ['정책'] });
-    expect(query).toHaveBeenNthCalledWith(1, 'SELECT pg_try_advisory_lock($1::bigint) AS acquired', [YOUTH_CENTER_INGESTION_LOCK_KEY]);
-    expect(query).toHaveBeenNthCalledWith(2, 'SELECT pg_advisory_unlock($1::bigint) AS released', [YOUTH_CENTER_INGESTION_LOCK_KEY]);
+    expect(query).toHaveBeenNthCalledWith(1, 'SELECT pg_try_advisory_lock($1::bigint) AS acquired', [ingestionLockKeys.youthcenter]);
+    expect(query).toHaveBeenNthCalledWith(2, 'SELECT pg_advisory_unlock($1::bigint) AS released', [ingestionLockKeys.youthcenter]);
     expect(connect.mock.invocationCallOrder[0]).toBeLessThan(query.mock.invocationCallOrder[0]);
     expect(query.mock.invocationCallOrder[0]).toBeLessThan(work.mock.invocationCallOrder[0]);
     expect(work.mock.invocationCallOrder[0]).toBeLessThan(query.mock.invocationCallOrder[1]);
