@@ -48,9 +48,9 @@ flowchart TD
 | 순서 | 파일과 함수 | 입력과 확인 지점 | 검수 범위 |
 |---|---|---|---|
 | 1. 진입 | [start](../../../apps/api/src/modules/admin/controllers/admin-ingestion.controller.ts#L22) → [startWebRun](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L45) | 웹은 접수 후 202를 먼저 반환한다. [명령줄](../../../apps/api/src/cli/import-policies.ts#L9)과 [기존 예약](../../../apps/api/src/modules/ingestion/services/policy-schedule.service.ts#L34)은 [importPolicies](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L72)에서 종료까지 기다린다. | 흐름 확인 |
-| 2. 접수 | [acceptRun](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L86) → [tryLock](../../../apps/api/src/modules/ingestion/services/ingestion-connection.ts#L134) → [recoverWhileLocked](../../../apps/api/src/modules/ingestion/services/ingestion-runs.service.ts#L168) → [createAccepted](../../../apps/api/src/modules/ingestion/repositories/ingestion-run.repository.ts#L30) | 같은 출처와 요청 ID의 재전송은 기존 실행을 반환한다. 다른 요청이 같은 출처를 선점하면 새로 접수하지 않는다. 잠금을 얻은 세션에서 이전 실행을 정리한다. | 상세 리뷰 |
+| 2. 접수 | [acceptRun](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L86) → [tryLock](../../../apps/api/src/modules/ingestion/connection/ingestion-connection.ts#L134) → [recoverWhileLocked](../../../apps/api/src/modules/ingestion/services/ingestion-runs.service.ts#L168) → [createAccepted](../../../apps/api/src/modules/ingestion/repositories/ingestion-run.repository.ts#L30) | 같은 출처와 요청 ID의 재전송은 기존 실행을 반환한다. 다른 요청이 같은 출처를 선점하면 새로 접수하지 않는다. 잠금을 얻은 세션에서 이전 실행을 정리한다. | 상세 리뷰 |
 | 3. 외부 호출 | [executeRun](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L163) → [fetchPolicies](../../../apps/api/src/modules/ingestion/services/policy-collector.service.ts#L29) → [transformPolicies](../../../apps/api/src/modules/ingestion/services/policy-collector.service.ts#L39) | 출처별 전체 검증이 끝나야 변환을 시작한다. 온통청년은 지역표를 한 번 읽는다. 두 출처의 요청과 재시도는 [출처별 검증](#수집과-변환-리팩토링-재검증)에서 확인한다. | 흐름 확인 |
-| 4. 저장 준비 | [savePolicies](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L208) → [getOwner](../../../apps/api/src/modules/ingestion/services/ingestion-lock.service.ts#L24) → [markCommitUnknown](../../../apps/api/src/modules/ingestion/repositories/ingestion-run.repository.ts#L147) | 수집을 시작한 연결이 여전히 해당 출처의 잠금을 갖고 있는지 확인한다. 잠금을 잃었다면 다른 실행의 결과를 덮어쓰지 않도록 저장을 중단한다. 같은 시각으로 저장을 재시도하도록 수집 시각을 한 번 정한다. | 상세 리뷰 |
+| 4. 저장 준비 | [savePolicies](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L208) → [getOwner](../../../apps/api/src/modules/ingestion/connection/ingestion-lock.service.ts#L24) → [markCommitUnknown](../../../apps/api/src/modules/ingestion/repositories/ingestion-run.repository.ts#L147) | 수집을 시작한 연결이 여전히 해당 출처의 잠금을 갖고 있는지 확인한다. 잠금을 잃었다면 다른 실행의 결과를 덮어쓰지 않도록 저장을 중단한다. 같은 시각으로 저장을 재시도하도록 수집 시각을 한 번 정한다. | 상세 리뷰 |
 | 5. 저장 시작 | [runCollectionTransaction](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L67) → [acquirePolicyWriteLock](../../../apps/api/src/modules/policies/repositories/policy-write-lock.ts#L15) | 접수 연결에서 저장 트랜잭션을 열고 행을 읽기 전에 전역 잠금을 획득한다. 저장 시도 로그 실패는 진단에만 남긴다. | 상세 리뷰 |
 | 6. 원본 | [applyPolicyChanges](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L101) → [classifyPolicyCollection](../../../apps/api/src/modules/policies/rules/collection/policy-collection.ts#L23) | 이전 원본과 비교해 신규·변경·동일·누락을 정한다. [upsertCollectedPolicies](../../../apps/api/src/modules/policies/repositories/source-policy.repository.ts#L68)와 [updateMissingPolicies](../../../apps/api/src/modules/policies/repositories/source-policy.repository.ts#L126)가 묶음으로 쓴다. | 상세 리뷰 |
 | 7. 검수 | [updateReviewCandidates](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L140) → [lockCollectionReviewRows](../../../apps/api/src/modules/policies/repositories/policy-write-lock.ts#L35) → [loadReviewHistory](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L182) → [decidePolicyReview](../../../apps/api/src/modules/policies/rules/reviews/policy-review-decision.ts#L25) → [saveReviewChanges](../../../apps/api/src/modules/policies/services/reviews/policy-reviews-write.service.ts#L23) | 수집된 원본의 대기 후보와 공개본을 기본 키 순서로 잠근다. 원본과 공개본, 대기 후보, 거절 이력을 대조해 대체할 후보를 먼저 닫는다. | 상세 리뷰 |
@@ -58,13 +58,13 @@ flowchart TD
 | 9. 확정 | [saveCommittedResult](../../../apps/api/src/modules/ingestion/repositories/ingestion-run.repository.ts#L169) → [commitCollection](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L208) | 4번에서 넘긴 `saveRunResult`를 5번에서 호출한다. 정책과 같은 트랜잭션에 집계와 수집 시각을 기록한다. 여기서 실패하면 모두 취소된다. | 상세 리뷰 |
 | 10. 종료 | [finishRun](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L277) → [finish](../../../apps/api/src/modules/ingestion/services/ingestion-runs.service.ts#L219) → [finishTransaction](../../../apps/api/src/modules/ingestion/services/ingestion-runs.service.ts#L260) | 별도 연결에서 실행 행을 잠근다. DB 반영 증거를 확인하고 원래 연결의 출처 잠금을 해제한 뒤 성공 또는 실패를 확정한다. | 상세 리뷰 |
 | 검수 | [runReviewTransaction](../../../apps/api/src/modules/policies/services/reviews/policy-review-transaction.ts#L37) → [findReviewForUpdate](../../../apps/api/src/modules/policies/repositories/policy-review.repository.ts#L129) | 후보마다 전역 잠금을 얻고 원본, 후보, 공개본을 다시 읽는다. 일괄 요청은 각 항목의 확정 여부를 별도로 반환한다. | 상세 리뷰 |
-| 보조 | [로그](../../../apps/api/src/modules/ingestion/services/ingestion-log.service.ts), [오류 응답](../../../apps/api/src/common/api-exception.filter.ts), [경로 시험](../../../apps/api/test/ingestion-paths.live.mjs) | 안전한 오류 코드와 실제 응답, DB 행, 진단 로그를 3~6절에서 대조했다. | AI 검증 위임 |
+| 보조 | [로그](../../../apps/api/src/modules/ingestion/services/ingestion-log.service.ts), [오류 응답](../../../apps/api/src/common/api-exception.filter.ts), [경로 시험](../../../apps/api/test/live/ingestion-paths.live.mjs) | 안전한 오류 코드와 실제 응답, DB 행, 진단 로그를 3~6절에서 대조했다. | AI 검증 위임 |
 
 ### 장애가 발생했을 때 읽을 곳
 
 - **웹 접수 응답이 유실되면** [finishLostAcceptance](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L262)에서 별도 연결로 확인한 접수 행을 정리한다. 같은 요청으로 수집을 한 번 더 실행하지 않는다.
 - **저장이 충돌하면** [rollbackForRetry](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L218)에서 롤백 성공과 연결 상태를 확인한다. 교착 또는 직렬화 충돌만 한 번 재시도한다.
-- **커밋 응답이 유실되면** [handleFailure](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L243) → [discard](../../../apps/api/src/modules/ingestion/services/ingestion-connection.ts#L174) → [finishTransaction](../../../apps/api/src/modules/ingestion/services/ingestion-runs.service.ts#L260) 순으로 따라간다. 통신 실패만으로 미반영을 단정하지 않는다.
+- **커밋 응답이 유실되면** [handleFailure](../../../apps/api/src/modules/ingestion/services/ingestion.service.ts#L243) → [discard](../../../apps/api/src/modules/ingestion/connection/ingestion-connection.ts#L174) → [finishTransaction](../../../apps/api/src/modules/ingestion/services/ingestion-runs.service.ts#L260) 순으로 따라간다. 통신 실패만으로 미반영을 단정하지 않는다.
 - **프로세스를 강제 종료한 뒤에는** [서버 시작](../../../apps/api/src/main.ts#L79) → [recover](../../../apps/api/src/modules/ingestion/services/ingestion-runs.service.ts#L131) → [recoverWhileLocked](../../../apps/api/src/modules/ingestion/services/ingestion-runs.service.ts#L168) → [markInterrupted](../../../apps/api/src/modules/ingestion/repositories/ingestion-run.repository.ts#L213)에서 이전 실행의 확정 결과를 보존하는지 확인한다.
 
 ### 핵심 학습 기술
@@ -96,16 +96,16 @@ npm run migration:show
 npm run typecheck
 npm test
 node --check apps/api/test/fixtures/ingestion-paths.preload.cjs
-node --check apps/api/test/ingestion-paths.live.mjs
-STEP31_REAL=0 STEP31_EVIDENCE_PATH="$d/paths.json" node --test apps/api/test/ingestion-paths.live.mjs
+node --check apps/api/test/live/ingestion-paths.live.mjs
+STEP31_REAL=0 STEP31_EVIDENCE_PATH="$d/paths.json" node --test apps/api/test/live/ingestion-paths.live.mjs
 git diff --check
 ```
 
 `$d`는 저장소의 `.local/mvp4-step5` 절대 경로다. 최종 재검증은 같은 PostgreSQL의 별도 DB `mvp4_step5_review`와 `apps/api`에서 아래 명령으로 실행했다.
 
 ```bash
-node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand --verbose --runTestsByPath test/ingestion-run.integration.spec.ts test/policy-review-transaction.spec.ts test/policy-review-concurrency.integration.spec.ts test/admin-batch-reviews.integration.spec.ts test/policy-review-retry.integration.spec.ts test/policy-review-approval.integration.spec.ts test/policy-review-rejection.integration.spec.ts test/policies-write.spec.ts test/policy-storage-retry.integration.spec.ts test/source-policy-storage.integration.spec.ts test/policy-collection-write.integration.spec.ts
-node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand --verbose --runTestsByPath test/policy-review-batch-execution.integration.spec.ts test/admin-review-actions.integration.spec.ts test/policy-reviews-batch.integration.spec.ts test/policy-reviews-batch.spec.ts
+node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand --verbose --runTestsByPath test/ingestion/execution/ingestion-run.integration.spec.ts test/policies/reviews/policy-review-transaction.spec.ts test/policies/reviews/policy-review-concurrency.integration.spec.ts test/admin/admin-batch-reviews.integration.spec.ts test/policies/reviews/policy-review-retry.integration.spec.ts test/policies/reviews/policy-review-approval.integration.spec.ts test/policies/reviews/policy-review-rejection.integration.spec.ts test/policies/collection/policies-write.spec.ts test/policies/collection/policy-storage-retry.integration.spec.ts test/policies/collection/source-policy-storage.integration.spec.ts test/policies/collection/policy-collection-write.integration.spec.ts
+node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand --verbose --runTestsByPath test/policies/reviews/policy-review-batch-execution.integration.spec.ts test/admin/admin-review-actions.integration.spec.ts test/policies/reviews/policy-reviews-batch.integration.spec.ts test/policies/reviews/policy-reviews-batch.spec.ts
 ```
 
 | 실행 | 결과 | 근거 파일 |
@@ -127,11 +127,19 @@ node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand -
 | 잠금 순서와 이전 시험 | 이전 직렬화 시험이 이미 잠긴 공개 행을 두 번째 연결에서 변경하려다 멈췄다. 누락 정책의 공개 행에서 실제 충돌을 일으키고 롤백 뒤 경쟁 기준본을 변경했다. 정렬 검증은 기본 키와 ORM이 만든 별칭을 대조한다. | 실제 `40001`과 `40P01` 뒤 한 번 재시도, 최신 기준본으로 재판정 |
 | 부팅과 예약 | 부팅 복구를 두 출처로 확대했다. 첫 경로 시험에서 웹의 중복 로그를 예약 결과로 읽어 명령줄 실행이 먼저 끝났다. 예약의 중복 로그를 기다리도록 수정했다. | 여섯 순서 모두 1건 접수, 정부24 부팅 복구 통과 |
 
+### 수집 모듈과 테스트 경로 정리
+
+- [출처별 수집과 변환](../../../apps/api/src/modules/ingestion/sources/)은 `sources/`, [전용 연결과 출처 잠금](../../../apps/api/src/modules/ingestion/connection/)은 `connection/`에서 찾는다. 실행 순서를 볼 때는 기존대로 `IngestionService.executeRun`부터 읽는다.
+- [API 테스트](../../../apps/api/test/)에서 단위 시험과 통합 시험을 업무별로 묶었다. 수집 실행은 `ingestion/execution/ingestion-run`, 종료 처리는 `ingestion/execution/ingestion-finish`로 구분한다. 별도로 실행하는 스크립트 6개는 [live/](../../../apps/api/test/live/)에 있다.
+- 코드 검토에서 이동한 125개 파일과 참조 경로를 이전 커밋 `9cd17de`와 대조했다. 이관 파일은 출처별 함수의 경로만 변경했다. SQL, 수집 처리 순서, 잠금 범위와 테스트 기대값은 유지했다.
+- API 빌드와 전체 타입 검사를 통과했다. `npm test`에서 105개 파일 3,133건이 통과했다. 최종 위치에서 같은 105개 파일이 발견되며, 위치를 다시 조정한 온통청년 수집과 공통 정규화 시험, 관리자 CLI 시험도 다시 통과했다.
+- `STEP31_REAL=0 node --test apps/api/test/live/ingestion-paths.live.mjs`로 격리 DB와 로컬 응답을 사용한 27건이 통과했다. 실계정 전용 1건은 제외했다. 검증 로그는 로컬 `.local/mvp4-step5/structure/`에 있다.
+
 ### 전체 리팩토링 검증
 
 - 실행 서비스에서 출처별 수집과 변환을 분리했다. 기존 `collectAndSave`에 묶여 있던 처리 순서는 이제 `executeRun`에서 보인다. 전용 연결의 시간 제한, 잠금 해제, 연결 폐기는 `ingestion-connection.ts`에서 읽는다.
-- 저장 호출은 위치 인자 6개를 연결과 입력 객체로 정리했다. `onSaveAttempt`는 시도 로그를, `saveRunResult`는 정책과 함께 확정할 실행 증거를 맡는다. [단계 순서와 실패 차단 시험](../../../apps/api/test/ingestion-run.spec.ts)에서 원본 두 건에 지역표를 한 번 읽고, 변환 단계 기록 실패 시 저장을 시작하지 않는지 확인했다.
-- 중복 탐지 저장소, 중복 판정 규칙, 이관 파일은 기준 커밋 `abbf589`와 동일하다. [401건 저장 시험](../../../apps/api/test/policy-collection-write.integration.spec.ts#L306)에서 200건, 200건, 1건씩 조회하고 전체 읽기 쿼리 24회, 기존 관계 조회 1회를 유지했다. 운영 규모의 잠금 보유 시간은 8절의 후속 측정 대상이다.
+- 저장 호출은 위치 인자 6개를 연결과 입력 객체로 정리했다. `onSaveAttempt`는 시도 로그를, `saveRunResult`는 정책과 함께 확정할 실행 증거를 맡는다. [단계 순서와 실패 차단 시험](../../../apps/api/test/ingestion/execution/ingestion-run.spec.ts)에서 원본 두 건에 지역표를 한 번 읽고, 변환 단계 기록 실패 시 저장을 시작하지 않는지 확인했다.
+- 중복 탐지 저장소, 중복 판정 규칙, 이관 파일은 기준 커밋 `abbf589`와 동일하다. [401건 저장 시험](../../../apps/api/test/policies/collection/policy-collection-write.integration.spec.ts#L306)에서 200건, 200건, 1건씩 조회하고 전체 읽기 쿼리 24회, 기존 관계 조회 1회를 유지했다. 운영 규모의 잠금 보유 시간은 8절의 후속 측정 대상이다.
 
 | 검증 | 결과 |
 |---|---|
@@ -145,12 +153,12 @@ node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand -
 
 ### 수집과 변환 리팩토링 재검증
 
-[fetchPolicies](../../../apps/api/src/modules/ingestion/services/policy-collector.service.ts#L29)에서 출처별 수집을 시작한다. [요청 시도 기록](../../../apps/api/src/modules/ingestion/services/page-attempt.ts#L15)은 두 출처가 공유한다. 이번 시도 번호와 직전 실패의 번호를 구분하고, 기록과 경고 출력이 모두 실패해도 요청은 진행한다.
+[fetchPolicies](../../../apps/api/src/modules/ingestion/services/policy-collector.service.ts#L29)에서 출처별 수집을 시작한다. [요청 시도 기록](../../../apps/api/src/modules/ingestion/sources/page-attempt.ts#L15)은 두 출처가 공유한다. 이번 시도 번호와 직전 실패의 번호를 구분하고, 기록과 경고 출력이 모두 실패해도 요청은 진행한다.
 
 | 경로 | 검토한 동작과 결과 |
 |---|---|
-| [온통청년 재시도](../../../apps/api/src/modules/ingestion/youth-center/youth-center.client.ts#L99) → [한 번의 요청 판정](../../../apps/api/src/modules/ingestion/youth-center/youth-center.client.ts#L137) | 보관 응답을 순서대로 재생했다. 32페이지의 `e003`에서 즉시 중단해 앞선 3,100건을 저장 경로로 넘기지 않았다. |
-| [정부24 전체 수집](../../../apps/api/src/modules/ingestion/gov24/gov24.client.ts#L25) → [페이지 요청과 한도 관리](../../../apps/api/src/modules/ingestion/gov24/gov24-page-request.ts#L100) → [정책 변환](../../../apps/api/src/modules/ingestion/gov24/gov24-policy.transform.ts#L284) | 로컬 HTTP 서버에서 보관 응답을 재생했다. 세 요청 경로에서 빈 페이지와 첫 페이지 재확인을 포함한 39회의 요청 순서와 시도 기록이 일치했다. |
+| [온통청년 재시도](../../../apps/api/src/modules/ingestion/sources/youth-center/youth-center.client.ts#L99) → [한 번의 요청 판정](../../../apps/api/src/modules/ingestion/sources/youth-center/youth-center.client.ts#L137) | 보관 응답을 순서대로 재생했다. 32페이지의 `e003`에서 즉시 중단해 앞선 3,100건을 저장 경로로 넘기지 않았다. |
+| [정부24 전체 수집](../../../apps/api/src/modules/ingestion/sources/gov24/gov24.client.ts#L25) → [페이지 요청과 한도 관리](../../../apps/api/src/modules/ingestion/sources/gov24/gov24-page-request.ts#L100) → [정책 변환](../../../apps/api/src/modules/ingestion/sources/gov24/gov24-policy.transform.ts#L284) | 로컬 HTTP 서버에서 보관 응답을 재생했다. 세 요청 경로에서 빈 페이지와 첫 페이지 재확인을 포함한 39회의 요청 순서와 시도 기록이 일치했다. |
 
 기준 커밋 `abbf589`와 수정본에 같은 원본을 넣고 변환 결과 전체를 입력 순서대로 직렬화해 지문을 비교했다. 온통청년 3,100건과 정부24 10,898건 모두 일치했다. 온통청년은 양쪽 모두 빈 지역표를 사용했다. 변환만 5회씩 측정한 중앙값은 온통청년 293 → 314ms, 정부24 1,204 → 1,147ms였다. 온통청년 변환 함수는 변경하지 않았으며 실행별 편차가 있어 이 측정으로 운영 성능을 판단하기는 어렵다.
 
@@ -158,7 +166,7 @@ node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand -
 
 ## 4. DB 상태 변화
 
-[두 출처 경로 시험](../../../apps/api/test/ingestion-paths.live.mjs)에서 실행한 조회 중 일부다. 전체 시각과 행은 로컬 `.local/mvp4-step5/paths.json`의 `T4-14,16`, `T4-16` 항목에 있다.
+[두 출처 경로 시험](../../../apps/api/test/live/ingestion-paths.live.mjs)에서 실행한 조회 중 일부다. 전체 시각과 행은 로컬 `.local/mvp4-step5/paths.json`의 `T4-14,16`, `T4-16` 항목에 있다.
 
 ```sql
 SELECT r.source,r.id,r.owner_pid,a.xact_start,
@@ -223,7 +231,7 @@ SELECT id, trigger, request_id, status, commit_outcome, result, failures FROM in
 
 ### 저장 끝에서 오류를 넣은 경우
 
-[실행 증거 취소 시험](../../../apps/api/test/ingestion-run.integration.spec.ts)에서 기존 원본 1건을 두고 3건을 2건씩 나눠 저장했다. 같은 트랜잭션에서 원본 4건, 기존 원본 누락 1회, 후보 3건, 중복 관계 1건과 `COMMITTED` 증거를 확인한 직후 예외를 발생시켰다. 독립 조회에서 원본과 공개본은 처음과 같았고 누락 0회, 후보와 관계 0건이었다. 실행은 `FAILED / NOT_COMMITTED`로 종료됐고 결과가 null이었다.
+[실행 증거 취소 시험](../../../apps/api/test/ingestion/execution/ingestion-run.integration.spec.ts)에서 기존 원본 1건을 두고 3건을 2건씩 나눠 저장했다. 같은 트랜잭션에서 원본 4건, 기존 원본 누락 1회, 후보 3건, 중복 관계 1건과 `COMMITTED` 증거를 확인한 직후 예외를 발생시켰다. 독립 조회에서 원본과 공개본은 처음과 같았고 누락 0회, 후보와 관계 0건이었다. 실행은 `FAILED / NOT_COMMITTED`로 종료됐고 결과가 null이었다.
 
 ## 5. 입출력 타입과 실제 예시
 
@@ -256,7 +264,7 @@ export interface IngestionRunResult {
 
 ## 6. API 호출 결과
 
-테스트는 기존 관리자 인증을 거쳤다. [실제 프록시 요청](../../../apps/api/test/ingestion-paths.live.mjs)과 [검수 HTTP 요청](../../../apps/api/test/admin-batch-reviews.integration.spec.ts)에서 확인한 필드다.
+테스트는 기존 관리자 인증을 거쳤다. [실제 프록시 요청](../../../apps/api/test/live/ingestion-paths.live.mjs)과 [검수 HTTP 요청](../../../apps/api/test/admin/admin-batch-reviews.integration.spec.ts)에서 확인한 필드다.
 
 | 요청 | SPEC 기준과 실제 응답 | 결과 |
 |---|---|---|

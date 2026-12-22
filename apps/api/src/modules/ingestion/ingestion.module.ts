@@ -1,11 +1,11 @@
 import { IngestionRunsService } from './services/ingestion-runs.service';
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../../database/database.module';
-import { Gov24Client } from './gov24/gov24.client';
-import { YouthCenterClient } from './youth-center/youth-center.client';
+import { Gov24Client } from './sources/gov24/gov24.client';
+import { YouthCenterClient } from './sources/youth-center/youth-center.client';
 import { PolicyCollectorService } from './services/policy-collector.service';
 import { IngestionService } from './services/ingestion.service';
-import { IngestionLockService } from './services/ingestion-lock.service';
+import { IngestionLockService } from './connection/ingestion-lock.service';
 import { IngestionLogService } from './services/ingestion-log.service';
 import { MetaModule } from '../meta/meta.module';
 import { PoliciesModule } from '../policies/policies.module';

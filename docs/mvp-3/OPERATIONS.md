@@ -39,7 +39,7 @@ PostgreSQL이 복원 중 부분 인덱스의 배열 형변환 표기를 바꾸�
 npm run build --workspace apps/api
 docker build --target api -t youth-kkultong-mvp3-step34:8ba5d9c .
 STEP34_IMAGE=youth-kkultong-mvp3-step34:8ba5d9c \
-  node --test --test-reporter=spec apps/api/test/mvp3-transition.live.cjs
+  node --test --test-reporter=spec apps/api/test/live/mvp3-transition.live.cjs
 ```
 
 `STEP34_IMAGE`는 현재 소스로 빌드한 검증용 태그다. 기본 이전 백업은 `backups/mvp3-step18-20261119-121231/`이며 `database.dump`, `database.sha256`, `logs/policies-import.jsonl`이 필요하다. `STEP34_BASELINE`, `STEP34_SOURCE_DB`, `STEP34_SOURCE_API`로 대상 이름을 지정할 수 있다. 기존 백업을 덮어쓰지 않는다.
@@ -73,7 +73,7 @@ STEP34_IMAGE=youth-kkultong-mvp3-step34:8ba5d9c \
 
 ## 3. 이미 MVP3인 환경의 백업·복원 검증
 
-기존 검증기 `apps/api/test/backup-restore.live.cjs`는 현재 코드의 `ingestion_runs`를 포함한 6개 테이블을 필수로 검사한다. MVP3 이전 DB에는 아래 검증기를 적용하기 전에 같은 버전의 이전 복원 도구를 사용하거나 2절의 분리 전환 재현을 수행한다.
+기존 검증기 `apps/api/test/live/backup-restore.live.cjs`는 현재 코드의 `ingestion_runs`를 포함한 6개 테이블을 필수로 검사한다. MVP3 이전 DB에는 아래 검증기를 적용하기 전에 같은 버전의 이전 복원 도구를 사용하거나 2절의 분리 전환 재현을 수행한다.
 
 실행 전 API와 같은 DB를 쓰는 CLI·관리자 처리를 종료한다. 활성 실행은 종료 결과를 확인하고, 중단된 실행이면 원래 API의 정상 재기동·상태 재조회로 정리한 뒤 다시 API를 중지한다. 실행 행을 수동으로 고치거나 삭제하지 않는다.
 
@@ -82,7 +82,7 @@ STEP34_IMAGE=youth-kkultong-mvp3-step34:8ba5d9c \
 BACKUP_SOURCE_DB='<백업 원본 DB 컨테이너>' \
 BACKUP_SOURCE_API='<중지한 API 컨테이너>' \
 BACKUP_DIRECTORY='backups/<새 폴더>' \
-  node --test apps/api/test/backup-restore.live.cjs
+  node --test apps/api/test/live/backup-restore.live.cjs
 ```
 
 검증기는 원본 API 중지·다른 활성 쿼리 없음·활성 실행 없음과 수집 잠금을 확인한다. 원본 API 조회는 읽기 전용 연결을 사용한다. 복원 API는 일반 연결로 실제 부팅·수집 상태 정리 절차를 거치고 조회 전후 전체 행 불변을 확인한다. 백업 원본의 검증기 자체 잠금 때문에 실시간 잠금 표시는 비교 대상에서 제외하고, 보존 대상인 마지막 실행·마지막 정상 실행과 기록 목록·대표 상세를 비교한다. 복원 API의 `isRunning=false`, `activityWarning=NULL`도 확인한다.
@@ -125,7 +125,7 @@ docker inspect --format '{{.Image}}' youth-kkultong-api-1 > "$transition_backup/
 BACKUP_SOURCE_DB=youth-kkultong-db-1 \
 BACKUP_SOURCE_API=youth-kkultong-api-1 \
 BACKUP_DIRECTORY="$transition_backup/current-state" \
-  node --test apps/api/test/backup-restore.live.cjs
+  node --test apps/api/test/live/backup-restore.live.cjs
 (cd "$transition_backup/current-state" && sha256sum -c SHA256SUMS)
 ```
 

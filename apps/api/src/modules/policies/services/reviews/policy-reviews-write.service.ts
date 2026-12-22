@@ -1,8 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { JsonValue } from '@youth-kkultong/shared';
 import type { EntityManager } from 'typeorm';
-import { createGov24PolicyContentHash, isGov24Snapshot } from '../../../ingestion/gov24/gov24-policy.hash';
-import { createYouthCenterPolicyContentHash } from '../../../ingestion/youth-center/youth-center-policy.hash';
+import { createGov24PolicyContentHash, isGov24Snapshot } from '../../../ingestion/sources/gov24/gov24-policy.hash';
+import { createYouthCenterPolicyContentHash } from '../../../ingestion/sources/youth-center/youth-center-policy.hash';
 import type { Policy } from '../../entities/policy.entity';
 import type { SourcePolicy } from '../../entities/source-policy.entity';
 import { PolicyReviewRepository } from '../../repositories/policy-review.repository';

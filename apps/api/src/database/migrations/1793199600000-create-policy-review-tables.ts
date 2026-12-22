@@ -1,6 +1,6 @@
 import type { MigrationInterface, QueryRunner } from 'typeorm';
-import { createYouthCenterPolicyContentHash } from '../../modules/ingestion/youth-center/youth-center-policy.hash';
-import type { YouthCenterRawPolicy } from '../../modules/ingestion/youth-center/youth-center-response.schema';
+import { createYouthCenterPolicyContentHash } from '../../modules/ingestion/sources/youth-center/youth-center-policy.hash';
+import type { YouthCenterRawPolicy } from '../../modules/ingestion/sources/youth-center/youth-center-response.schema';
 
 /** 최신 원본·검수 테이블을 생성하고 기존 공개 정책을 초기 원본으로 복사한다. */
 export class CreatePolicyReviewTables1793199600000 implements MigrationInterface {

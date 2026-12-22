@@ -3,13 +3,13 @@ import type { IngestionSource } from '@youth-kkultong/shared';
 import type { EntityManager } from 'typeorm';
 import { RegionRepository } from '../../meta/repositories/region.repository';
 import type { PolicyCollectionInput } from '../../policies/types/policy-write.types';
-import { Gov24Client } from '../gov24/gov24.client';
-import type { Gov24RawPolicy } from '../gov24/gov24-page';
-import { transformGov24CollectionPolicy } from '../gov24/gov24-policy.transform';
-import { YouthCenterClient } from '../youth-center/youth-center.client';
-import type { YouthCenterRawPolicy } from '../youth-center/youth-center-response.schema';
-import { transformYouthCenterCollectionPolicy } from '../youth-center/youth-center-policy.transform';
-import type { PageAttemptObserver } from './page-attempt';
+import { Gov24Client } from '../sources/gov24/gov24.client';
+import type { Gov24RawPolicy } from '../sources/gov24/gov24-page';
+import { transformGov24CollectionPolicy } from '../sources/gov24/gov24-policy.transform';
+import { YouthCenterClient } from '../sources/youth-center/youth-center.client';
+import type { YouthCenterRawPolicy } from '../sources/youth-center/youth-center-response.schema';
+import { transformYouthCenterCollectionPolicy } from '../sources/youth-center/youth-center-policy.transform';
+import type { PageAttemptObserver } from '../sources/page-attempt';
 
 /** 전체 페이지 검증을 마친 원본과 해당 원본을 해석할 출처 */
 type CollectedPolicies =

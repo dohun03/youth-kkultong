@@ -10,8 +10,8 @@ import { IngestionRunRepository } from '../repositories/ingestion-run.repository
 import type { IngestionRunOwner } from '../repositories/ingestion-run.repository';
 import { describeFailure, IngestionLogService, logResult } from './ingestion-log.service';
 import type { IngestionLogEntry } from './ingestion-log.service';
-import { IngestionLockService } from './ingestion-lock.service';
-import { IngestionConnection, throwCollectedErrors } from './ingestion-connection';
+import { IngestionLockService } from '../connection/ingestion-lock.service';
+import { IngestionConnection, throwCollectedErrors } from '../connection/ingestion-connection';
 import type { IngestionRun } from '../entities/ingestion-run.entity';
 
 const FINISH_QUERY_TIMEOUT_SECONDS = 5;

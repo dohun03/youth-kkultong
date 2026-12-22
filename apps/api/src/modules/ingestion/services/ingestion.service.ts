@@ -7,9 +7,9 @@ import type { PolicyCollectionInput } from '../../policies/types/policy-write.ty
 import { IngestionError } from '../errors/ingestion-error';
 import { IngestionRunRepository } from '../repositories/ingestion-run.repository';
 import type { IngestionRunOwner } from '../repositories/ingestion-run.repository';
-import { IngestionConnection, throwCollectedErrors } from './ingestion-connection';
-import { IngestionLockService } from './ingestion-lock.service';
-import type { IngestionLockResult } from './ingestion-lock.service';
+import { IngestionConnection, throwCollectedErrors } from '../connection/ingestion-connection';
+import { IngestionLockService } from '../connection/ingestion-lock.service';
+import type { IngestionLockResult } from '../connection/ingestion-lock.service';
 import { createRunProgress, describeFailure, IngestionLogService, logResult } from './ingestion-log.service';
 import type { IngestionLogEntry } from './ingestion-log.service';
 import { PolicyCollectorService } from './policy-collector.service';

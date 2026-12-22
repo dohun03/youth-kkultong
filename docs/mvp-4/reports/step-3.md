@@ -54,8 +54,8 @@ flowchart TD
 npm run build --workspace apps/api
 NEXT_TELEMETRY_DISABLED=1 npm run typecheck
 npm test
-npm test -- --runTestsByPath test/policy-storage.integration.spec.ts
-STEP3_EVIDENCE=.local/mvp4-step3/replay.json node --test apps/api/test/gov24-collection.live.cjs
+npm test -- --runTestsByPath test/policies/collection/policy-storage.integration.spec.ts
+STEP3_EVIDENCE=.local/mvp4-step3/replay.json node --test apps/api/test/live/gov24-collection.live.cjs
 docker compose config --quiet
 git diff --check
 ```
