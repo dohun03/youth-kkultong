@@ -3,6 +3,7 @@ import type {
   BatchRejectRequest, BatchReviewItem, BatchReviewRequest, BatchReviewResponse,
   BatchReviewResult, ReviewActionResponse,
 } from '@youth-kkultong/shared';
+import { PolicyWriteBusyError } from '../../repositories/policy-write-lock';
 import { ReviewExecutionError } from '../../types/policy-review-execution.types';
 import { PolicyReviewApprovalService } from './policy-review-approval.service';
 import { PolicyReviewRejectionService } from './policy-review-rejection.service';
@@ -22,6 +23,9 @@ function failureResult(id: string, error: unknown): BatchReviewResult {
   }
 
   const cause = error.cause;
+  if (cause instanceof PolicyWriteBusyError) {
+    return { id, outcome: 'FAILED', code: 'SERVICE_UNAVAILABLE', message: '잠금 대기 시간을 초과해 검수가 반영되지 않았습니다.' };
+  }
   if (cause instanceof HttpException) {
     const response = cause.getResponse();
     const code = typeof response === 'object' && response !== null && 'code' in response ? response.code : undefined;

@@ -54,7 +54,7 @@ npm run migration:run
 npm run migration:show
 npm run import:policies
 npm test
-node --test --test-concurrency=1 --test-name-pattern='선점과 중복 로그' apps/api/test/ingestion-paths.live.mjs
+node --test --test-concurrency=1 --test-name-pattern='선점과 중복 로그' apps/api/test/live/ingestion-paths.live.mjs
 docker build --target api -t youth-kkultong-mvp4-step2-api .
 docker build --target web -t youth-kkultong-mvp4-step2-web .
 git diff --check

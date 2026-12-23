@@ -1,8 +1,8 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { ReviewActionRequest, ReviewActionResponse } from '@youth-kkultong/shared';
 import { DataSource } from 'typeorm';
-import { createYouthCenterPolicyContentHash } from '../../../ingestion/youth-center/youth-center-policy.hash';
-import { transformYouthCenterPolicy } from '../../../ingestion/youth-center/youth-center-policy.transform';
+import { createYouthCenterPolicyContentHash } from '../../../ingestion/sources/youth-center/youth-center-policy.hash';
+import { transformYouthCenterPolicy } from '../../../ingestion/sources/youth-center/youth-center-policy.transform';
 import { getPolicyReviewConflict } from '../../rules/reviews/policy-review-eligibility';
 import { PolicyReviewRepository } from '../../repositories/policy-review.repository';
 import { runReviewTransaction } from './policy-review-transaction';

@@ -39,7 +39,7 @@ API가 실행 중일 때 접속 대상부터 확인한다. `backup_target`의 �
 
 ```bash
 npm run build --workspace apps/api
-node --test apps/api/test/backup-restore.live.cjs
+node --test apps/api/test/live/backup-restore.live.cjs
 ```
 
 선택 환경변수는 `BACKUP_SOURCE_DB`와 `BACKUP_SOURCE_API`(기본 `youth-kkultong-db-1`, `youth-kkultong-api-1`), `BACKUP_DIRECTORY`(기본 `backups/mvp2-step37-<시각>-<임의값>`)다. 컨테이너 설정을 전체 출력하거나 비밀값을 명령 인자에 적지 않는다. 백업 디렉터리는 새 이름이어야 하며 기존 디렉터리에는 덮어쓰지 않는다.
@@ -146,7 +146,7 @@ Step 40은 **이관 전 MVP1 백업**을 새 빈 PostgreSQL 17에 복원해 최�
 
 ```bash
 npm run build --workspace apps/api
-node --test apps/api/test/migration-collection.live.cjs
+node --test apps/api/test/live/migration-collection.live.cjs
 ```
 
 검증기는 아래 순서로 실행하며 기존 컨테이너의 비밀 설정을 출력하거나 수정하지 않는다.
@@ -169,7 +169,7 @@ node --test apps/api/test/migration-collection.live.cjs
 
 ```bash
 REHEARSAL_CAPTURE='backups/<실제 수집 성공 원문과 로그를 보관한 폴더>' \
-  node --test apps/api/test/migration-collection.live.cjs
+  node --test apps/api/test/live/migration-collection.live.cjs
 ```
 
 이 모드는 원본 폴더의 SHA-256, 같은 이관 dump, `actualCollection.result`의 `SUCCESS`·`saved=true`·`COMMITTED`, 원래 데이터 보존과 정리 성공을 확인한다. 원문을 현재 공통 저장 서비스에 재입력해 최초 수집의 판정 건수와 원본/후보/공개 결과를 대조하고 실제 관리자 HTTP API로 승인·거절을 검증한다. 재입력에서 파생된 폴더를 최초 외부 호출 근거로 다시 사용하는 것은 거부한다.

@@ -1,5 +1,5 @@
 import { IngestionRunsService } from '../../src/modules/ingestion/services/ingestion-runs.service';
-import { IngestionLockService } from '../../src/modules/ingestion/services/ingestion-lock.service';
+import { IngestionLockService } from '../../src/modules/ingestion/connection/ingestion-lock.service';
 import { IngestionLogService } from '../../src/modules/ingestion/services/ingestion-log.service';
 import { IngestionRunRepository } from '../../src/modules/ingestion/repositories/ingestion-run.repository';
 import { IngestionRun } from '../../src/modules/ingestion/entities/ingestion-run.entity';
@@ -13,8 +13,8 @@ import { SourcePolicyRepository } from '../../src/modules/policies/repositories/
 import { PolicyReviewRepository } from '../../src/modules/policies/repositories/policy-review.repository';
 import { PolicyReviewsWriteService } from '../../src/modules/policies/services/reviews/policy-reviews-write.service';
 import { PolicyCollectionWriteService } from '../../src/modules/policies/services/collection/policy-collection-write.service';
-import { transformYouthCenterCollectionPolicy } from '../../src/modules/ingestion/youth-center/youth-center-policy.transform';
-import type { YouthCenterRawPolicy } from '../../src/modules/ingestion/youth-center/youth-center-response.schema';
+import { transformYouthCenterCollectionPolicy } from '../../src/modules/ingestion/sources/youth-center/youth-center-policy.transform';
+import type { YouthCenterRawPolicy } from '../../src/modules/ingestion/sources/youth-center/youth-center-response.schema';
 
 /** 같은 설정과 저장소를 사용하는 실제 수집 저장 서비스를 테스트에 연결 */
 export function createCollectionWriter(environment: Environment, policies = new PolicyRepository()): PolicyCollectionWriteService {

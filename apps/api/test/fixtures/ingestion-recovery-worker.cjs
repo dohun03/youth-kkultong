@@ -3,7 +3,7 @@
 const { loadEnvironment } = require('../../dist/common/environment');
 const { createDataSource } = require('../../dist/database/data-source');
 const { IngestionRunRepository } = require('../../dist/modules/ingestion/repositories/ingestion-run.repository');
-const { IngestionLockService } = require('../../dist/modules/ingestion/services/ingestion-lock.service');
+const { IngestionLockService } = require('../../dist/modules/ingestion/connection/ingestion-lock.service');
 
 /** 실제 소유 연결과 실행 증거를 유지해 부모가 종료 전후 상태를 확인할 수 있게 준비 */
 async function main() {

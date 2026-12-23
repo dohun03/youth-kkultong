@@ -1,6 +1,7 @@
-import { Logger } from '@nestjs/common';
+import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import { QueryFailedError } from 'typeorm';
 import type { DataSource, QueryRunner } from 'typeorm';
+import { acquirePolicyWriteLock, PolicyWriteBusyError } from '../../repositories/policy-write-lock';
 import { ReviewExecutionError } from '../../types/policy-review-execution.types';
 import type { ReviewExecutionOptions, ReviewTransactionContext } from '../../types/policy-review-execution.types';
 
@@ -29,46 +30,41 @@ function logFailure(stage: string, timeout: boolean): void {
   catch { /* 로거 실패는 영향 X */ }
 }
 
-/** 개별/일괄 트랜잭션을 선택 (롤백이 확인된 DB 충돌만 한 번 재시도) */
+/**
+ * 후보 하나의 검수를 실행하고 롤백이 확인된 DB 충돌만 한 번 재시도
+ * 개별 검수는 원래 오류를 전달하고 일괄 검수는 후보별 반영 여부까지 전달
+ */
 export async function runReviewTransaction<T>(
   source: DataSource,
   work: (context: ReviewTransactionContext) => Promise<T>,
   options?: ReviewExecutionOptions,
 ): Promise<T> {
+  const batch = options?.batch === true;
   for (let attempt = 1; ; attempt++) {
     try {
-      // 일괄 검수인 경우: 엄격한 타임아웃 및 방어 로직 적용
-      if (options?.batch) {
-        return await runBatchReviewOnce(source, work);
-      }
-
-      // 개별 검수인 경우: TypeORM 기본 트랜잭션 사용
-      return await source.transaction(
-        'READ COMMITTED',
-        (manager) => work({ manager, markWriteStarted: () => {} })
-      );
+      return await runReviewOnce(source, work, batch);
     } catch (error) {
-      const original = error instanceof ReviewExecutionError ? error.cause : error;
-      // 이미 재시도 했거나, 재시도 불가능한 경우 중단
-      if (attempt >= 2 || !isRetryableConflict(original)) throw error;
+      if (!(error instanceof ReviewExecutionError)) throw error;
+      if (attempt === 1 && error.rollbackConfirmed && error.commitOutcome === 'NOT_COMMITTED'
+        && isRetryableConflict(error.cause)) continue;
 
-      // 일괄 모드는 반드시 롤백이 끝났을 때만 재시도
-      if (options?.batch) {
-        const rollbackIsCertain = error instanceof ReviewExecutionError
-          && error.commitOutcome === 'NOT_COMMITTED'
-          && error.rollbackConfirmed;
-        if (!rollbackIsCertain) throw error;
+      if (batch) throw error;
+      if (error.cause instanceof PolicyWriteBusyError) {
+        throw new ServiceUnavailableException({ code: 'SERVICE_UNAVAILABLE' });
       }
+      throw error.cause;
     }
   }
 }
 
-/** 일괄 검수 (단, 개별 처리): 한 후보의 연결 확보부터 확정, 롤백과 반환까지 제한된 대기로 실행 */
-async function runBatchReviewOnce<T>(
+/** 한 후보의 연결 확보부터 전역 잠금, 쓰기, 확정 또는 취소와 연결 정리까지 실행 */
+async function runReviewOnce<T>(
   source: DataSource,
   work: (context: ReviewTransactionContext) => Promise<T>,
+  batch: boolean,
 ): Promise<T> {
-  // ==== 변수 선언 ==== //
+  // 일괄 요청의 SQL 응답 상한은 개별 요청의 기본 대기 설정과 분리
+  const sqlWait = batch ? SQL_RESPONSE_WAIT_MS : undefined;
   const runner = source.createQueryRunner() as ReviewPostgresRunner;
   let client: ReviewPgClient | undefined;
   let stopped = false; // 타임아웃 발생 시 전체 흐름을 강제 중단하는 플래그
@@ -79,21 +75,17 @@ async function runBatchReviewOnce<T>(
   let writesStarted = false; // 실제 데이터 변경이 시작되었는지 여부
   const timeoutError = new Error('OPERATION_TIMEOUT');
 
-  // ==== 함수 선언 ==== //
-
-  /** 지정된 시간 안에 작업이 끝나지 않으면 타임아웃 에러를 발생 */
+  /** 대기 상한이 정해진 작업은 시간이 지나면 중단하고 이후 SQL도 차단 */
   async function bounded<TValue>(
     operation: () => Promise<TValue>,
-    milliseconds: number
+    milliseconds: number | undefined,
   ): Promise<TValue> {
+    if (milliseconds === undefined) return operation();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       // 배열에 들어간 Promise 2개 중 먼저 끝나는 것만 성공 처리
       return await Promise.race([
-        // Promise 1 (이 실행 함수가 먼저 끝나면 성공. milliseconds 보다 빨리 끝내야함)
         Promise.resolve().then(operation),
-        // Promise 2 (이 타임아웃 함수가 먼저 끝나면 타임아웃 발생)
-        // 참고: new Promise<never> 는 리턴 값 없다는 뜻, _resolve의 _는 선언했으나 안쓴다는 뜻
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => { stopped = true; reject(timeoutError); }, milliseconds);
         })
@@ -119,13 +111,11 @@ async function runBatchReviewOnce<T>(
     } catch (error) { logFailure('DISCARD', error === timeoutError); }
   }
 
-  // ==== 로직 실행 ==== //
-
   // runner의 query 실행을 가로채서, 타임아웃 상태이거나 응답이 느리면 즉시 차단
   const query = runner.query.bind(runner);
   runner.query = async (...args: Parameters<QueryRunner['query']>) => {
     if (stopped) throw timeoutError;
-    const value = await bounded(() => query(...args), cleaning ? CLEANUP_WAIT_MS : SQL_RESPONSE_WAIT_MS);
+    const value = await bounded(() => query(...args), cleaning ? CLEANUP_WAIT_MS : sqlWait);
     if (stopped) throw timeoutError;
     return value;
   };
@@ -138,12 +128,16 @@ async function runBatchReviewOnce<T>(
       if (stopped) { await discard(); throw timeoutError; }
     }, CONNECTION_WAIT_MS);
 
-    // [2단계] 트랜잭션 시작 및 DB 레벨 타임아웃 설정 (락 2초, SQL 5초 제한)
+    // [2단계] 원본을 읽기 전에 수집과 같은 전역 잠금을 최대 5초 대기
     stage = 'BEGIN';
-    await bounded(() => runner.startTransaction('READ COMMITTED'), SQL_RESPONSE_WAIT_MS);
+    await bounded(() => runner.startTransaction('READ COMMITTED'), sqlWait);
     stage = 'CONFIGURE';
-    await runner.query("SET LOCAL lock_timeout = '2s'");
-    await runner.query("SET LOCAL statement_timeout = '5s'");
+    await acquirePolicyWriteLock(runner, 'REVIEW');
+    // 일괄 검수의 행 잠금과 SQL 실행 제한은 전역 잠금을 얻은 뒤에만 적용
+    if (batch) {
+      await runner.query("SET LOCAL lock_timeout = '2s'");
+      await runner.query("SET LOCAL statement_timeout = '5s'");
+    }
 
     // [3단계] 읽기/쓰기
     stage = 'READ';
@@ -159,7 +153,7 @@ async function runBatchReviewOnce<T>(
 
     // [4단계] 커밋
     stage = 'COMMIT';
-    await bounded(() => runner.commitTransaction(), SQL_RESPONSE_WAIT_MS);
+    await bounded(() => runner.commitTransaction(), sqlWait);
     committed = true;
 
     return result;
@@ -173,7 +167,8 @@ async function runBatchReviewOnce<T>(
       cleaning = true;
       try {
         await bounded(() => runner.rollbackTransaction(), CLEANUP_WAIT_MS);
-        rollbackConfirmed = true;
+        rollbackConfirmed = !runner.isTransactionActive;
+        if (!rollbackConfirmed) await discard();
       } catch (cleanupError) {
         logFailure('ROLLBACK', cleanupError === timeoutError);
         await discard();

@@ -132,9 +132,10 @@ flowchart LR
 | --- | --- |
 | `apps/web/app/policies/` · `apps/web/app/admin/` | 공개 탐색·상세와 관리자 화면 |
 | `apps/api/src/modules/policies/` | 정책 업무. 중복 후보·그룹 엔티티는 `entities/`에 둔다. |
-| `apps/api/src/modules/ingestion/` | 공통 `services/`와 출처별 어댑터. 온통청년은 `youth-center/`를 재사용하고 정부24는 별도 폴더를 둔다. 예약 설정 엔티티는 `entities/ingestion-schedule-setting.entity.ts` |
+| `apps/api/src/modules/ingestion/` | `services/`는 수집 실행과 이력 관리, `connection/`은 전용 연결과 출처 잠금, `sources/`는 온통청년과 정부24 호출 및 변환을 맡는다. 공통 정규화 규칙은 `normalization/`에 둔다. 예약 설정 엔티티는 `entities/ingestion-schedule-setting.entity.ts` |
 | `apps/api/src/modules/admin/` | `controllers/`(요청), `services/`(인증·쿠키), `guards/`(권한·출처 검사) |
 | `apps/api/src/modules/matching/` | `checks/`의 항목별 판정, 루트의 `evaluate-policy.ts`와 `sort-policies.ts` |
+| `apps/api/test/` | 단위 시험과 통합 시험은 업무별로 모은다. 별도 실행 스크립트는 `live/`, 공통 입력과 모의 서버는 `fixtures/`, 시험 보조 함수는 `helpers/`에 둔다. |
 | `apps/api/src/cli/` | 수집 `import-policies.ts`, 관리자 암호 해시 준비 `prepare-admin-password.ts` |
 | `apps/api/src/database/` · `common/` | DB 연결·Migration·지역 시드와 공통 설정·오류·로깅 |
 | `packages/shared/` | API 요청·응답 타입, Zod 검증과 공용 함수 |

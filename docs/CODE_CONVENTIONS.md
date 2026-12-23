@@ -42,7 +42,7 @@
 
 ## 5. 주석과 문서 작성
 
-기준 파일: `apps/api/src/modules/ingestion/services/ingestion-lock.service.ts`의 주석 표현 방식에 맞춘다.
+기준 파일: `apps/api/src/modules/ingestion/connection/ingestion-lock.service.ts`의 주석 표현 방식에 맞춘다.
 
 - 설명, 주석, 보고는 한국어로 쓴다. 코드 식별자와 기술 표준 명칭은 관례를 따른다.
 - 영어 개발 용어가 이해를 방해하면 처음 나오는 위치에 한국어 뜻을 함께 쓴다.

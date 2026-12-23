@@ -85,8 +85,8 @@ if (process.env.INGESTION_TEST_MODE === 'REVIEW_PAUSE') {
 
 if (process.env.INGESTION_TEST_MODE === 'COMMIT_PAUSE') {
   const { PolicyCollectionWriteService } = require('../../src/modules/policies/services/collection/policy-collection-write.service.ts');
-  const originalSave = PolicyCollectionWriteService.prototype.saveCollection;
-  PolicyCollectionWriteService.prototype.saveCollection = async function (...args) {
+  const originalSave = PolicyCollectionWriteService.prototype.runCollectionTransaction;
+  PolicyCollectionWriteService.prototype.runCollectionTransaction = async function (...args) {
     const result = await originalSave.apply(this, args);
     // DB 확정 직후에도 세션 잠금을 보유한 채 종료되는 경우를 검증
     process.send?.({ event: 'COMMIT_PAUSED' });

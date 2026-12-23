@@ -16,16 +16,18 @@
 
 ## 1. 동작 흐름
 
+아래 읽기 순서는 Step 5에서 기존 관계를 먼저 잠그도록 바뀐 코드에 맞췄다. 검증 수치는 Step 4 당시의 기록이다.
+
 ```mermaid
 flowchart TD
-  S["수집 · writePolicies"] --> C["selectChangedDuplicateSourceIds · 재검사할 원본 ID"]
+  S["수집 · applyPolicyChanges"] --> C["selectChangedDuplicateSourceIds · 재검사할 원본 ID"]
   C --> R["refreshDuplicateRelationsV1 · 비교 상대 찾기"]
   R -->|빈 배열| X["검사 종료"]
   M["최초 이관 · up"] -->|전체 원본| R
-  R -->|검사할 원본이 있으면| L["변경 원본 A와 전체 원본 B의 링크 비교"]
+  R -->|검사할 원본이 있으면| O["lockExistingPairs · 기존 관계를 기본 키 순서로 잠금"]
+  O --> L["변경 원본 A와 전체 원본 B의 링크 비교"]
   L --> T["findTitlePairs · 동일·유사 제목의 쌍 조회"]
-  T --> O["findExistingPairs · 기존 관계의 쌍 조회"]
-  O --> P["refreshDuplicateRelationsV1 · 세 목록 합치고 중복 제거"]
+  T --> P["refreshDuplicateRelationsV1 · 세 목록 합치고 중복 제거"]
   P --> Q["getTitleScores · 비교 쌍의 제목 점수 계산"]
   Q --> E["evaluatePairV1 · 쌍별 근거 코드"]
   E --> W["savePairEvidence · TypeScript 상태 판정 후 ORM 저장"]
@@ -33,16 +35,16 @@ flowchart TD
 
 | 순서 | 읽을 코드 | 입력 → 처리 결과 | 검수 범위 |
 |---|---|---|---|
-| 1 | [policy-collection-write.service.ts · `writePolicies`](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L109) | 수집 결과로 원본·누락·내용 검수 후보를 저장하고, 해당 출처의 저장 전후 원본을 2번에 넘긴다. | 흐름 확인 |
+| 1 | [policy-collection-write.service.ts · `applyPolicyChanges`](../../../apps/api/src/modules/policies/services/collection/policy-collection-write.service.ts#L101) | 수집 결과로 원본·누락·내용 검수 후보를 저장하고, 해당 출처의 저장 전후 원본을 2번에 넘긴다. | 흐름 확인 |
 | 2 | [duplicate-relations-v1.repository.ts · `selectChangedDuplicateSourceIds`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L18) | 새로 들어온 원본, 중복 판단에 쓰는 값이나 누락 여부가 달라진 원본의 ID만 반환한다. | 상세 리뷰 |
 | 이관 진입 | [1796943600000-seed-policy-duplicate-relations.ts · `up`](../../../apps/api/src/database/migrations/1796943600000-seed-policy-duplicate-relations.ts#L6) | 최초 이관은 변경 목록 없이 3번을 호출하므로 전체 원본에서 시작한다. | 흐름 확인 |
-| 3 | [duplicate-relations-v1.repository.ts · `refreshDuplicateRelationsV1`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L135) | 수집 때 빈 배열을 받으면 종료한다. 저장된 전체 원본을 1,000건씩 읽고, 변경 원본마다 모든 비교 가능한 원본의 링크를 직접 비교해 쌍을 만든다. | 상세 리뷰 |
+| 3 | [duplicate-relations-v1.repository.ts · `refreshDuplicateRelationsV1`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L133) | 수집 때 빈 배열을 받으면 종료한다. 저장된 전체 원본을 1,000건씩 읽고, 변경 원본마다 모든 비교 가능한 원본의 링크를 직접 비교해 쌍을 만든다. | 상세 리뷰 |
 | 3 안에서 | [duplicate-evidence-v1.ts · `duplicateProfileV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L39) | 출처별 원문에서 제목·기관·자격·기간과 증거 지문을 만들고 policyLinkV1으로 정부24 링크의 ID를 읽는다. | 흐름 확인 |
 | 3 안에서 | [duplicate-evidence-v1.ts · `referencesGov24IdV1`, `sharesGov24UrlV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L79) | A의 링크가 B의 정부24 서비스 ID를 참조하거나 그 반대인 경우, 또는 A와 B의 상세 URL이 같은 경우를 찾는다. | 상세 리뷰 |
-| 4 | [duplicate-relations-v1.repository.ts · `findTitlePairs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L238) | 검사 원본 200건씩 DB 전체에서 동일·유사 제목의 비교 쌍을 찾는다. | 상세 리뷰 |
-| 5 | [duplicate-relations-v1.repository.ts · `findExistingPairs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L255) | 검사 원본이 포함된 기존 관계의 쌍을 조회한다. | 흐름 확인 |
-| 6 | [duplicate-relations-v1.repository.ts · `refreshDuplicateRelationsV1`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L135) | 링크 쌍, 제목 쌍, 기존 관계를 Map으로 합쳐 현재 묶음에서 동일 UUID 쌍을 한 번만 처리할 수 있게 한다. 기존 관계 여부도 기록한다. | 상세 리뷰 |
-| 7 | [duplicate-relations-v1.repository.ts · `getTitleScores`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L265) | 합쳐진 모든 쌍의 실제 제목 유사도를 한 번에 계산한다. | 흐름 확인 |
+| 4 | [duplicate-relations-v1.repository.ts · `lockExistingPairs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L256) | 묶음으로 나누기 전에 검사 대상의 기존 관계 전체를 기본 키 순서로 한 번만 잠근다. | 흐름 확인 |
+| 5 | [duplicate-relations-v1.repository.ts · `findTitlePairs`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L239) | 검사 원본 200건씩 DB 전체에서 동일·유사 제목의 비교 쌍을 찾는다. | 상세 리뷰 |
+| 6 | [duplicate-relations-v1.repository.ts · `refreshDuplicateRelationsV1`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L133) | 링크 쌍, 제목 쌍, 기존 관계를 Map으로 합쳐 현재 묶음에서 동일 UUID 쌍을 한 번만 처리할 수 있게 한다. 기존 관계 여부도 기록한다. | 상세 리뷰 |
+| 7 | [duplicate-relations-v1.repository.ts · `getTitleScores`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L267) | 합쳐진 모든 쌍의 실제 제목 유사도를 한 번에 계산한다. | 흐름 확인 |
 | 8 | [duplicate-evidence-v1.ts · `evaluatePairV1`](../../../apps/api/src/modules/policies/rules/collection/duplicate-evidence-v1.ts#L92) | 두 원본과 제목 점수에 출처별 기준을 적용해 해당 쌍의 근거 코드와 비교 결과를 만든다. | 상세 리뷰 |
 | 9 | [duplicate-relations-v1.repository.ts · `savePairEvidence`](../../../apps/api/src/modules/policies/repositories/duplicate-relations-v1.repository.ts#L41) | 최대 500쌍의 기존 관계를 조회한다. TypeScript에서 판단·근거·검수 상태와 이력을 계산하고 ORM으로 신규 후보를 일괄 삽입하거나 바뀐 관계를 갱신한다. | 흐름 확인 |
 

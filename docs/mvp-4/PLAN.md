@@ -4,7 +4,7 @@
 >
 > 기준 PRD v0.15 · ARCHITECTURE v0.10 · MVP4 SPEC v0.5
 >
-> 작성일 2026-12-08 · 상태 Step 4 중복 후보 탐지·이관 검증 완료, 정부24 실API 인수 대기
+> 작성일 2026-12-08 · 상태 Step 5 출처별 병렬 수집과 저장 직렬화 및 복구 검증 완료, 정부24 실API 인수 대기
 
 ## 목차
 
@@ -82,7 +82,7 @@
 
 **선행** Step 1. 기존 온통청년 테스트 응답 및 수집·승인·거절 이력 준비.
 
-**주요 위치** `ingestion/services/`, `ingestion/youth-center/`, `policies/services/collection/`, `policies/services/reviews/policy-reviews-write.service.ts`, `apps/api/src/cli/import-policies.ts`, 공용 `admin-ingestion*`.
+**주요 위치** `ingestion/services/`, `ingestion/sources/youth-center/`, `policies/services/collection/`, `policies/services/reviews/policy-reviews-write.service.ts`, `apps/api/src/cli/import-policies.ts`, 공용 `admin-ingestion*`.
 
 **완료 조건** 웹은 새 요청 202와 실행 ID, 같은 출처·요청의 재접수 200을 반환한다. CLI와 기존 예약에서도 실행 이력과 같은 저장 결과를 확인한다. 동일 재수집은 후보를 늘리지 않고, 조회수만 바뀌면 최신 원문만 갱신된다. 두 번의 정상 누락 후 복귀에서 공개 UUID·승인본을 유지하고 누락 횟수가 0으로 돌아간다.
 
@@ -102,7 +102,7 @@
 
 **선행** Step 2. 로컬 정부24 세 기능 보관본과 집계 파일 준비.
 
-**주요 위치** `ingestion/gov24/`, 공통 실행·로그 서비스, `admin/controllers/admin-ingestion.controller.ts`, 공용 수집 타입·검증, 환경 설정과 루트 CLI 명령.
+**주요 위치** `ingestion/sources/gov24/`, 공통 실행·로그 서비스, `admin/controllers/admin-ingestion.controller.ts`, 공용 수집 타입·검증, 환경 설정과 루트 CLI 명령.
 
 **완료 조건** 세 기능의 각 10,898개 ID가 정책 10,898건으로 결합돼 같은 실행에서 원본·후보·집계로 저장되고 신규는 승인 전까지 공개되지 않는다. 한 기능 필드만 바꾸면 변경, 조회수만 바꾸면 동일이다. 카운트·ID·페이지·제목·인증·재시도 제한 검증에서 실패하면 기존 원본·후보·공개본·누락이 유지된다.
 
@@ -134,13 +134,13 @@
 
 **설명** 출처별로 접수부터 종료까지 실행을 격리하고 공통 저장에서 상대 출처의 확정 데이터를 읽게 한다.
 
-- [ ] 전용 세션의 출처 잠금 `202610180001/202610180002`를 접수부터 정리까지 유지한다. 외부 호출 중 저장 트랜잭션은 없고, 소유 연결을 잃으면 새 저장을 시작하지 않는다. 동일 출처의 웹·CLI·예약은 잠금과 접수 기록을 공유한다.
-- [ ] 동일 세션의 `READ COMMITTED` 저장에서 행 잠금 전에 전역 트랜잭션 잠금 `202610180003`을 얻고 SPEC의 테이블·PK 잠금 순서를 따른다. 잠금 아래에서 내용 후보를 정한 뒤 Step 4의 중복 탐지를 연결하고 실행 증거와 함께 확정한다. 묶음 저장에도 전체 트랜잭션 한 개를 유지한다. 수집의 잠금 대기 상한 60초, `DATABASE/BUSY` 결과, 롤백이 확인된 `40P01/40001`의 한 번 재시도를 검증한다. 기존 개별·일괄 검수 쓰기도 같은 전역 잠금 규칙을 적용한다. 일괄의 기존 행 잠금 제한이 전역 잠금 대기 설정에 적용되지 않도록 구간별로 확인한다.
-- [ ] 출처별 UUID·PID·세션 시작 시각으로 실행을 되찾고, 커밋이 불명확하면 별도 연결에서 같은 트랜잭션의 증거를 조회한다. 응답 유실, API 재시작, 외부 CLI, 연결·로그 정리 장애에서 실행 상태와 DB 반영 상태를 분리한다. 잠금 해제나 트랜잭션 정리가 확인되지 않는 연결은 폐기한다. JSONL 진단과 마지막 정상 수집을 출처별로 읽는다.
+- [x] 전용 세션의 출처 잠금 `202610180001/202610180002`를 접수부터 정리까지 유지한다. 외부 호출 중 저장 트랜잭션은 없고, 소유 연결을 잃으면 새 저장을 시작하지 않는다. 동일 출처의 웹·CLI·예약은 잠금과 접수 기록을 공유한다.
+- [x] 동일 세션의 `READ COMMITTED` 저장에서 행 잠금 전에 전역 트랜잭션 잠금 `202610180003`을 얻고 SPEC의 테이블·PK 잠금 순서를 따른다. 잠금 아래에서 내용 후보를 정한 뒤 Step 4의 중복 탐지를 연결하고 실행 증거와 함께 확정한다. 묶음 저장에도 전체 트랜잭션 한 개를 유지한다. 수집의 잠금 대기 상한 60초, `DATABASE/BUSY` 결과, 롤백이 확인된 `40P01/40001`의 한 번 재시도를 검증한다. 기존 개별·일괄 검수 쓰기도 같은 전역 잠금 규칙을 적용한다. 일괄의 기존 행 잠금 제한이 전역 잠금 대기 설정에 적용되지 않도록 구간별로 확인한다.
+- [x] 출처별 UUID·PID·세션 시작 시각으로 실행을 되찾고, 커밋이 불명확하면 별도 연결에서 같은 트랜잭션의 증거를 조회한다. 응답 유실, API 재시작, 외부 CLI, 연결·로그 정리 장애에서 실행 상태와 DB 반영 상태를 분리한다. 잠금 해제나 트랜잭션 정리가 확인되지 않는 연결은 폐기한다. JSONL 진단과 마지막 정상 수집을 출처별로 읽는다.
 
 **선행** Step 4. 실제 PostgreSQL의 독립 연결·별도 CLI 프로세스와 호출 지연을 제어할 모의 외부 서버 준비.
 
-**주요 위치** `ingestion-lock.service.ts`, `IngestionService`, `IngestionRunsService`·실행 Repository·로그 서비스, `PolicyCollectionWriteService`, `policy-review-transaction.ts`.
+**주요 위치** `ingestion/connection/ingestion-lock.service.ts`, `IngestionService`, `IngestionRunsService`·실행 Repository·로그 서비스, `PolicyCollectionWriteService`, `policy-review-transaction.ts`.
 
 **완료 조건** 같은 출처 경쟁은 새 실행 1건만 접수된다. 두 출처의 외부 HTTP 호출이 겹치고 저장은 직렬화되며, 두 번째 저장이 첫 커밋의 신규 원본을 읽어 동일 후보 쌍을 한 번만 커밋한다. 한 출처가 실패해도 다른 출처는 완료한다. 잠금이 끝나고 저장 증거만 있는 실행은 `INTERRUPTED/COMMITTED`로 표시한다. 관측 실패 시 `UNKNOWN` 또는 `STATE_UNVERIFIED`가 남고 집계를 0건으로 표시하지 않는다. 마지막 정상 시각은 해당 출처의 `SUCCESS + COMMITTED` 이력에서 읽는다. 같은 실행의 누락 재합산은 0이다.
 

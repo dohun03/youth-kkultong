@@ -63,9 +63,9 @@ T4-01의 첫 중복 후보 생성은 Step 4, T4-02의 새 공통 수집·승인 
 npm run build --workspace apps/api
 npm run typecheck
 DATABASE_URL=**** npm run test --workspace apps/api
-MVP4_KEEP_DB=1 node --test apps/api/test/mvp4-common-storage.live.cjs
-DATABASE_URL=**** npm run test --workspace apps/api -- --runTestsByPath test/source-policy-storage.integration.spec.ts test/ingestion-success.integration.spec.ts test/policy-storage.integration.spec.ts test/policy-public-write.integration.spec.ts test/policy-review-checks.integration.spec.ts test/admin-cli.integration.spec.ts test/policy-common-v1.spec.ts test/common-policy-migration.integration.spec.ts
-node --check apps/api/test/mvp4-common-storage.live.cjs
+MVP4_KEEP_DB=1 node --test apps/api/test/live/mvp4-common-storage.live.cjs
+DATABASE_URL=**** npm run test --workspace apps/api -- --runTestsByPath test/policies/collection/source-policy-storage.integration.spec.ts test/ingestion/execution/ingestion-success.integration.spec.ts test/policies/collection/policy-storage.integration.spec.ts test/policies/public/policy-public-write.integration.spec.ts test/policies/reviews/policy-review-checks.integration.spec.ts test/admin/admin-cli.integration.spec.ts test/ingestion/normalization/policy-common-v1.spec.ts test/database/common-policy-migration.integration.spec.ts
+node --check apps/api/test/live/mvp4-common-storage.live.cjs
 git diff --check
 ```
 
