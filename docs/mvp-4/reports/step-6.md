@@ -23,7 +23,7 @@ flowchart TD
   B -->|결정| D["runReviewTransaction 시작 → 전역 잠금 → lockMembers"]
   D --> E{"버전, 해시, 구성원과 판단이 일치하는가"}
   E -->|아니오| F["요청 거부와 롤백"]
-  E -->|예| G["changePair 또는 applyMembership → 이력과 소속 저장"]
+  E -->|예| G["관계 판단 → updateActiveGroup 또는 closeGroup → 이력과 소속 저장"]
   G --> H["현재 트랜잭션에서 상세를 다시 읽고 커밋"]
   G -->|저장 오류| F
   H -->|커밋 성공| I["공개 목록은 숨김 반영, 상세는 기존 공개 ID 유지"]
@@ -34,7 +34,7 @@ flowchart TD
 | 1 | [AdminDuplicatesController](../../../apps/api/src/modules/admin/controllers/admin-duplicates.controller.ts) `decidePair`, `decideGroup` | 경로 ID, [공용 요청 검증](../../../packages/shared/src/admin-duplicates.schema.ts), 인증한 관리자 이름 전달 | 흐름 확인 |
 | 2 | [DuplicateDecisionService](../../../apps/api/src/modules/policies/services/reviews/duplicate-decision.service.ts) `decidePair`, `decideGroup` | [runReviewTransaction](../../../apps/api/src/modules/policies/services/reviews/policy-review-transaction.ts) 안에서 그룹 버전과 모순 확인, 병합할 그룹 선택, 해제할 쌍 선별 | 상세 리뷰 |
 | 3 | [DuplicateDecisionRepository](../../../apps/api/src/modules/policies/repositories/duplicate-decision.repository.ts) `lockMembers`, `saveGroups`, `saveRelations` | 원본 → 대기 후보 → 승인본 → 관계 → 그룹을 각각 기본 키 순으로 잠근 후 판단과 이력 저장 | 상세 리뷰 |
-| 4 | [판정 규칙](../../../apps/api/src/modules/policies/rules/reviews/duplicate-decision.ts) `changePair`, `applyMembership` 및 [노출 규칙](../../../apps/api/src/modules/policies/rules/reviews/duplicate-state.ts) `hideFromList` | 대표 해시와 승인 해시 비교, 미승인 하위 원본의 숨김, 후임과 종료 조건 | 상세 리뷰 |
+| 4 | [판정 규칙](../../../apps/api/src/modules/policies/rules/reviews/duplicate-decision.ts) `applyRelationDecision`, `updateActiveGroup`, `closeGroup` 및 [노출 규칙](../../../apps/api/src/modules/policies/rules/reviews/duplicate-display-state.ts) `shouldHideFromList` | 대표 해시와 승인 해시 비교, 미승인 하위 원본의 숨김, 후임과 종료 조건 | 상세 리뷰 |
 | 5 | [DuplicateReadService](../../../apps/api/src/modules/policies/services/reviews/duplicate-read.service.ts) `detail`, `list` | 양쪽과 기존 대표의 원문, 그룹 상태와 미확인 우선 정렬 | 흐름 확인 |
 | 6 | [PolicyRepository](../../../apps/api/src/modules/policies/repositories/policy.repository.ts) `visiblePolicies`, `findById` → [PoliciesDetailService](../../../apps/api/src/modules/policies/services/public/policies-detail.service.ts) | 승인본 목록과 별개로 상세 주소 유지, 전환 뒤 다른 대표 ID 연결 | 상세 리뷰 |
 | - | [조회 저장소](../../../apps/api/src/modules/policies/repositories/duplicate-review.repository.ts), [공용 응답](../../../packages/shared/src/admin-duplicates.ts), [HTTP 통합 시험](../../../apps/api/test/admin/admin-duplicates.integration.spec.ts) | 묶음 조회, 필드 대응과 시험 준비. 3절의 결과로 검수 | AI 검증 위임 |
@@ -47,7 +47,7 @@ A와 B가 같은 그룹이고 B가 대표일 때 A–C를 열면 양쪽 상세�
 |---|---|
 | 트랜잭션 전역 잠금과 버전 비교 | 다른 저장이 끝날 때까지 기다린 뒤 `lockMembers`에서 현재 관계를 읽는다. 기다리는 동안 바뀐 판단과 화면 버전이 다르면 409를 반환한다. 전역 잠금은 커밋이나 롤백 때 반환한다. |
 | 지연 외래 키 검사 | `saveGroups`가 새 그룹을 먼저 저장하고 원본을 연결한다. 커밋 시점에 대표가 실제 구성원인지 DB가 확인한다. |
-| 승인 버전의 해시 | `applyMembership`에서 관리자가 고른 원본의 내용과 승인된 내용을 대조한다. 과거 승인본이 있어도 새 버전과 다르면 기존 노출을 유지한다. |
+| 승인 버전의 해시 | `updateActiveGroup`에서 관리자가 고른 원본의 내용과 승인된 내용을 대조한다. 과거 승인본이 있어도 새 버전과 다르면 기존 노출을 유지한다. |
 
 ## 2. SPEC 대비 확인
 
@@ -84,7 +84,7 @@ npm run migration:run
 npm test
 ```
 
-검증 전용 DB로 돌아와 `apps/api`에서 관련 파일을 다시 실행했다.
+검증 전용 DB로 돌아와 `apps/api`에서 관련 파일을 다시 실행했다. 아래는 최초 검증 당시 명령이며 파일명 변경 후 재실행 명령은 10절에 있다.
 
 ```bash
 source "$d/database.env"
@@ -99,7 +99,7 @@ node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand -
 |---|---|---|
 | 전체 회귀 첫 실행 | 단위와 통합 | 기존 105개 파일 3,133건 중 3,132건 통과. 아래 공개 계약 1건 실패 |
 | 관련 파일 최종 실행 | 단위와 통합 | 6개 파일 121건 통과. 실패했던 검사와 신규 27건 포함 |
-| [중복 상태](../../../apps/api/test/policies/duplicates/duplicate-state.spec.ts) | 단위 | 16건 통과. 재검수 중인 그룹, 미승인 대표와 하위 원본 구분 |
+| [중복 상태](../../../apps/api/test/policies/duplicates/duplicate-display-state.spec.ts) | 단위 | 16건 통과. 재검수 중인 그룹, 미승인 대표와 하위 원본 구분 |
 | [중복 HTTP](../../../apps/api/test/admin/admin-duplicates.integration.spec.ts) | 통합 | 11건 통과. DB 제약으로 관계 갱신 실패를 주입했을 때 그룹 생성과 소속 변경까지 롤백. 수집 커밋을 기다리던 구버전 결정은 409 |
 | 전체 타입 검사, API 빌드 | 정적 검사 | 통과 |
 
@@ -242,3 +242,31 @@ export interface DuplicateGroupView {
 ## 9. 추천 커밋
 
 `feat(mvp4-step6): 중복 관계 판단과 그룹 편집 및 대표 노출 연결`
+
+## 10. 검수 후 리팩토링
+
+기준 커밋은 `c417500`이다. SPEC 5.2의 판단과 8.1의 잠금 순서, DB 스키마와 API 계약을 유지했다.
+
+| 검수 위치 | 확인한 내용 |
+|---|---|
+| `decidePair`, `decideGroup` | 병합 시 구성원을 옮긴 뒤 이전 그룹만 `closeGroup`으로 종료한다. 해제 후 한 건만 남으면 그 원본의 소속과 숨김도 해제한다. |
+| `updateActiveGroup`, `shouldHideFromList` | 대표 여부, 대표 승인 대기, 기존 승인본 유무, 이전 숨김 상태를 객체 속성으로 전달한다. 표시 규칙과 시험 파일은 `duplicate-display-state`로 이름을 맞췄다. |
+| `saveGroups` | 새 그룹은 버전 1로 생성하고 이전 상태는 NULL로 기록한다. 기존 그룹은 버전을 올린다. 저장소는 신규와 기존 그룹을 따로 받아 삽입과 갱신을 구분한다. 구성원은 한 번 순회해 노출, 숨김, 소속 해제 대상으로 나누고 비어 있지 않은 묶음만 갱신한다. |
+
+### 회귀 검증
+
+```bash
+source .local/mvp4-step6/database.env
+export POLICY_SCHEDULE_ENABLED=false
+npm run build --workspace apps/api
+npm run typecheck
+export DATABASE_URL="${DATABASE_URL%/*}/mvp4_step6_regression"
+cd apps/api
+node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand 'test/(policies/(duplicates|public)/|admin/(admin-duplicates|admin-public-isolation)|policies/reviews/policy-review-(concurrency|transaction))'
+```
+
+- API 빌드와 전체 작업공간 타입 검사 통과. 이번 변경과 관련된 18개 파일 483건이 모두 통과했다. 3절의 전체 회귀 수치는 최초 구현 때의 결과다.
+- 관리자 HTTP 시험에서 대표 해제 후 A는 기존 그룹에서 숨김, B는 소속 해제와 숨김 해제, C는 같은 그룹에서 노출된 것을 DB에서 확인했다. 원본 두 건이 속한 그룹을 대표 승인 대기 중에 종료하면 두 원본 모두 소속과 숨김이 해제되고 대표와 대기 해시는 NULL이었다.
+- 기존 동시 편입, 수집과 결정의 경합, 잠금 시간 초과 및 관계 저장 실패 시 롤백 시험도 통과했다. 코드 리뷰에서 전역 잠금, 행 잠금, 트랜잭션 경계와 영향 행 수 검사가 유지된 것을 확인했다.
+- PostgreSQL 17.11의 별도 DB `mvp4_step6_refactor`에 4절의 입력을 재현했다. 이전 기록과 비교할 때 실행마다 새로 생성되는 ID를 원본과 그룹에 대응시키고 시각, ID에 따른 쌍 방향과 배열 순서를 정규화했다. HTTP 51회(200 응답 49회, 409 응답 2회)와 DB 조회 6단계가 일치했다. 정렬은 통합 시험에서 별도로 확인했다.
+- 로컬 근거는 `.local/mvp4-step6/refactor/`의 `tests.log`, `build.log`, `type-final.log`, `verification.json`, `compare.log`에 있다. 변경분은 같은 작업 브랜치에서 사용자 검수 대기 중이다.

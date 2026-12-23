@@ -71,29 +71,44 @@ export class DuplicateDecisionRepository {
     if (count !== changes.length) throw new Error('중복 판단 저장 건수가 일치하지 않습니다.');
   }
 
-  /** 새 그룹을 먼저 만들고 원본의 소속과 숨김을 변경한 뒤 커밋 시 대표 외래 키 검사 */
-  async saveGroups(manager: EntityManager, groups: PolicyDuplicateGroup[], members: DuplicateMember[]) {
-    const repository = manager.getRepository<Omit<PolicyDuplicateGroup, 'history'> & { history: unknown }>(PolicyDuplicateGroup);
-    for (const group of groups) {
+  /** 그룹과 구성원 소속을 차례로 저장하고 커밋 시 대표 외래 키 검사 */
+  async saveGroups(manager: EntityManager, { newGroup, existingGroups, members }: {
+    newGroup?: PolicyDuplicateGroup;
+    existingGroups: PolicyDuplicateGroup[];
+    members: DuplicateMember[];
+  }) {
+    const groups = manager.getRepository<Omit<PolicyDuplicateGroup, 'history'> & { history: unknown }>(PolicyDuplicateGroup);
+    if (newGroup) await groups.insert(newGroup);
+    for (const group of existingGroups) {
       const { id, revision, status, representativeSourcePolicyId, pendingRepresentativeContentHash, history } = group;
-      const values = { revision, status, representativeSourcePolicyId, pendingRepresentativeContentHash, history };
-      if (revision === 1) await repository.insert({ id, ...values });
-      else {
-        const result = await repository.update(id, values);
-        if (result.affected !== 1) throw new Error('중복 그룹을 갱신할 수 없습니다.');
-      }
+      const result = await groups.update(id, {
+        revision, status, representativeSourcePolicyId, pendingRepresentativeContentHash, history,
+      });
+      if (result.affected !== 1) throw new Error('중복 그룹을 갱신할 수 없습니다.');
     }
-    // 편집 뒤에는 한 활성 그룹의 공개/숨김과 소속 해제, 최대 세 종류만 저장
+
+    // 소속 해제된 원본도 목록에 보이므로 그룹에 남을 노출 대상과 먼저 구분
+    const visibleIds: string[] = [];
+    const hiddenIds: string[] = [];
+    const detachedIds: string[] = [];
+    for (const member of members) {
+      if (member.duplicateGroupId === null) detachedIds.push(member.id);
+      else if (member.duplicateHidden) hiddenIds.push(member.id);
+      else visibleIds.push(member.id);
+    }
+
+    // 병합 뒤 남는 활성 그룹은 최대 하나이며, 종료한 경우에는 소속 해제만 저장
+    const activeGroupId = newGroup?.id ?? existingGroups.find((group) => group.status === 'ACTIVE')?.id ?? null;
+    const updates = [
+      { ids: visibleIds, duplicateGroupId: activeGroupId, duplicateHidden: false },
+      { ids: hiddenIds, duplicateGroupId: activeGroupId, duplicateHidden: true },
+      { ids: detachedIds, duplicateGroupId: null, duplicateHidden: false },
+    ];
     const originals = manager.getRepository<Pick<SourcePolicy, 'id' | 'duplicateGroupId' | 'duplicateHidden'>>(SourcePolicy);
-    const active = groups.find((group) => group.status === 'ACTIVE');
-    for (const duplicateGroupId of active ? [active.id, null] : [null]) {
-      for (const duplicateHidden of [false, true]) {
-        const ids = members.filter((m) => m.duplicateGroupId === duplicateGroupId && m.duplicateHidden === duplicateHidden)
-          .map((m) => m.id);
-        if (!ids.length) continue;
-        const result = await originals.update({ id: In(ids) }, { duplicateGroupId, duplicateHidden });
-        if (result.affected !== ids.length) throw new Error('그룹 구성원 저장 건수가 일치하지 않습니다.');
-      }
+    for (const { ids, duplicateGroupId, duplicateHidden } of updates) {
+      if (!ids.length) continue;
+      const result = await originals.update({ id: In(ids) }, { duplicateGroupId, duplicateHidden });
+      if (result.affected !== ids.length) throw new Error('그룹 구성원 저장 건수가 일치하지 않습니다.');
     }
   }
 }

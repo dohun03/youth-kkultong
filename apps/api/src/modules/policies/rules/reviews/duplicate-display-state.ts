@@ -18,9 +18,14 @@ export function isUnresolved(state: DuplicateSummary['state']): boolean {
 }
 
 /** 대표 승인 전에는 기존 노출을 유지하고 아직 공개되지 않은 하위 원본은 숨김 */
-export function hideFromList(
-  isRepresentative: boolean, pending: boolean, hasPublished: boolean, wasHidden: boolean,
-): boolean {
-  if (!pending) return !isRepresentative;
-  return wasHidden || (!isRepresentative && !hasPublished);
+export function shouldHideFromList({
+  isRepresentative, isRepresentativePending, hasPublishedPolicy, wasHidden,
+}: {
+  isRepresentative: boolean;
+  isRepresentativePending: boolean;
+  hasPublishedPolicy: boolean;
+  wasHidden: boolean;
+}): boolean {
+  if (!isRepresentativePending) return !isRepresentative;
+  return wasHidden || (!isRepresentative && !hasPublishedPolicy);
 }

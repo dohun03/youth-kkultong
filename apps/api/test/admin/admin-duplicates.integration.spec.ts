@@ -108,7 +108,8 @@ describe('관리자 중복 관계와 공개 대표', () => {
     expect(result.body).toMatchObject({ id, representativePolicyId });
     expect(result.body).not.toHaveProperty('rawJson');
   }
-it('A의 예전 승인본과 새 대표 대기, 즉시 전환, 후임 지정과 종료를 구분한다', async () => {
+
+  it('A의 예전 승인본과 새 대표 대기, 즉시 전환, 후임 지정과 종료를 구분한다', async () => {
     const items = await setup('ABC');
     await collect('youthcenter', [youth('A', { plcyExplnCn: '새 소개' }), youth('B'), youth('C')]);
     const ab = await confirm(pair(items, 'A', 'B'), 'A');
@@ -116,15 +117,17 @@ it('A의 예전 승인본과 새 대표 대기, 즉시 전환, 후임 지정과 
     expect(a.latestSource.contentHash).not.toBe(a.currentPublished!.contentHash);
     expect(a.group).toMatchObject({ revision: 1, pendingRepresentativeContentHash: a.latestSource.contentHash,
       representativePolicyId: null });
+    expect(a.group!.history).toMatchObject([{ before: null, after: { status: 'ACTIVE' } }]);
     const ac = await confirm(pair(items, 'A', 'C'), 'A');
-    const g = ac.left.group!;
+    const expandedGroup = ac.left.group!;
+    expect(expandedGroup).toMatchObject({ id: a.groupId, revision: 2 });
     const bId = side(ab, 'B').policyId!;
     const cId = side(ac, 'C').policyId!;
     expect(await visible()).toEqual(['지원사업 A', '지원사업 B', '지원사업 C']);
     await published(bId, null);
     await published(cId, null);
-    const path = groupPath + '/' + g.id;
-    const set = { action: 'SET_REPRESENTATIVE', revision: g.revision, ...rep(ab, 'B') };
+    const path = groupPath + '/' + expandedGroup.id;
+    const set = { action: 'SET_REPRESENTATIVE', revision: expandedGroup.revision, ...rep(ab, 'B') };
     await decide(path, { ...set, representativeContentHash: '0'.repeat(64) }).expect(409);
     const switched = (await decide(path, set).expect(200)).body;
     expect(switched).toMatchObject({ revision: 3, pendingRepresentativeContentHash: null, representativePolicyId: bId });
@@ -139,6 +142,13 @@ it('A의 예전 승인본과 새 대표 대기, 즉시 전환, 후임 지정과 
     await decide(path, remove).expect(400);
     await decide(path, { ...remove, ...rep(ab, 'B') }).expect(409);
     await decide(path, { ...remove, ...rep(ac, 'C') }).expect(200);
+    // 같은 요청에서 A는 숨김, B는 소속 해제, C는 대표 노출로 나뉨
+    expect(await db.query('SELECT external_id, duplicate_group_id, duplicate_hidden FROM source_policies ORDER BY external_id'))
+      .toEqual([
+        { external_id: 'A', duplicate_group_id: expandedGroup.id, duplicate_hidden: true },
+        { external_id: 'B', duplicate_group_id: null, duplicate_hidden: false },
+        { external_id: 'C', duplicate_group_id: expandedGroup.id, duplicate_hidden: false },
+      ]);
     expect(await visible()).toEqual(['지원사업 B', '지원사업 C']);
     await published(a.policyId!, cId);
     await published(bId, null);
@@ -148,7 +158,7 @@ it('A의 예전 승인본과 새 대표 대기, 즉시 전환, 후임 지정과 
       expect(unlinked.history.at(-1)).toMatchObject({ action: 'REMOVE_MEMBER', actor: testAdminValues.ADMIN_USERNAME, reason });
     }
     await decide(path, { ...remove, revision: 4, sourcePolicyId: a.sourcePolicyId }).expect(200);
-    const closed = await group(g.id);
+    const closed = await group(expandedGroup.id);
     expect(closed).toMatchObject({ status: 'CLOSED', revision: 5, members: [], representativeSourcePolicyId: null });
     expect(closed.history).toHaveLength(5);
     expect(await visible()).toEqual(['지원사업 A', '지원사업 B', '지원사업 C']);
@@ -202,14 +212,21 @@ it('A의 예전 승인본과 새 대표 대기, 즉시 전환, 후임 지정과 
     expect((await group(cd.left.groupId!)).members).toHaveLength(2);
     await decide(bd, { action: 'REOPEN', revision: 2 }).expect(200);
     await decide(path, merge).expect(200);
-    expect(await group(ab.left.groupId!)).toMatchObject({ status: 'CLOSED', members: [], revision: 2 });
+    const closed = await group(ab.left.groupId!);
+    expect(closed).toMatchObject({ status: 'CLOSED', members: [], revision: 2,
+      representativeSourcePolicyId: null, pendingRepresentativeContentHash: null });
+    expect(closed.history.at(-1)).toMatchObject({ retainedGroupId: cd.left.groupId,
+      before: { memberIds: ab.left.group!.members.map((member) => member.sourcePolicyId) },
+      after: { status: 'CLOSED', memberIds: [] } });
     const merged = await group(cd.left.groupId!);
     expect(merged.members).toHaveLength(4);
+    expect(merged.members.every((member) => member.groupId === cd.left.groupId)).toBe(true);
     const ids = merged.members.map((member) => member.sourcePolicyId);
     expect(ids).toEqual([...new Set(ids)].sort());
     expect(await visible()).toEqual(['지원사업 D']);
   });
-it('별개 판단과 회차 보류를 실제 온통청년과 정부24 표본에서 구분한다', async () => {
+
+  it('별개 판단과 회차 보류를 실제 온통청년과 정부24 표본에서 구분한다', async () => {
     type Example = { case: string; left: { raw: YouthCenterRawPolicy; id: string };
       right: { raw: Gov24Row; detail: Gov24Row; conditions: Gov24Row; id: string } };
     const data: Example[] = JSON.parse(readFileSync(
@@ -322,6 +339,20 @@ it('별개 판단과 회차 보류를 실제 온통청년과 정부24 표본에�
     expect(await db.query('SELECT external_id, duplicate_hidden FROM source_policies WHERE duplicate_group_id=$1 ORDER BY external_id',
       [ad.left.groupId])).toEqual([{ external_id: 'A', duplicate_hidden: false }, { external_id: 'D', duplicate_hidden: true }]);
     expect(await visible()).toEqual(['지원사업 B', '지원사업 C']);
+
+    // 승인 대기 중인 대표를 빼면 남은 원본의 숨김과 그룹의 대기 해시도 함께 해제
+    const pending = ad.left.group!;
+    expect(pending.pendingRepresentativeContentHash).toBe(side(ad, 'A').latestSource.contentHash);
+    const result = await decide(groupPath + '/' + pending.id, {
+      action: 'REMOVE_MEMBER', revision: pending.revision, sourcePolicyId: pending.representativeSourcePolicyId,
+    }).expect(200);
+    expect(result.body).toMatchObject({ status: 'CLOSED', members: [], revision: 2,
+      representativeSourcePolicyId: null, pendingRepresentativeContentHash: null });
+    expect(await db.query('SELECT external_id, duplicate_group_id, duplicate_hidden FROM source_policies WHERE external_id = ANY($1) ORDER BY external_id',
+      [['A', 'D']])).toEqual([
+      { external_id: 'A', duplicate_group_id: null, duplicate_hidden: false },
+      { external_id: 'D', duplicate_group_id: null, duplicate_hidden: false },
+    ]);
   });
 
   it('인증, Origin, JSON, 크기, UUID, 사유와 필수 필드를 검증한다', async () => {

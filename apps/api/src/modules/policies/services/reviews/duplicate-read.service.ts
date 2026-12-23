@@ -4,7 +4,7 @@ import type { DuplicateDetail, DuplicateGroupView, DuplicateListResponse, Duplic
 import { DataSource, type EntityManager } from 'typeorm';
 import type { PolicyDuplicateRelation } from '../../entities/policy-duplicate-relation.entity';
 import { DuplicateReviewRepository } from '../../repositories/duplicate-review.repository';
-import { duplicateState, isUnresolved } from '../../rules/reviews/duplicate-state';
+import { duplicateState, isUnresolved } from '../../rules/reviews/duplicate-display-state';
 
 /** 목록과 상세의 근거 코드와 현재 판단을 같은 규칙으로 표시 */
 function summarize(pair: PolicyDuplicateRelation, left: DuplicateSide, right: DuplicateSide,
