@@ -41,3 +41,10 @@ export type {
 } from './policies.js';
 
 export { parsePolicyCategories } from './policy-categories.js';
+export type {
+  DuplicateSide, DuplicateSideDetail, DuplicateSummary, DuplicateListResponse, DuplicateDetail, DuplicateGroupView,
+} from './admin-duplicates.js';
+export {
+  duplicateIdSchema, duplicateQuerySchema, relationDecisionSchema, groupDecisionSchema,
+} from './admin-duplicates.schema.js';
+export type { DuplicateQuery, RelationDecision, GroupDecision } from './admin-duplicates.schema.js';

@@ -194,7 +194,7 @@ describe('공개 데이터 분리와 관리자 API 전체 경로 계약', () => 
       subcategory: null, descriptionPreview: value.plcyExplnCn, benefitPreview: value.plcySprtCn,
       applicationStatus: 'ALWAYS_OPEN', applicationPeriodText: '상시', applicationEndDate: null,
       viewCount: 99, score: 0, tags: [] }]);
-    expect(published.details[0]).toEqual({ ...published.search.items[0], source: 'youthcenter', externalId: value.plcyNo,
+    expect(published.details[0]).toEqual({ ...published.search.items[0], representativePolicyId: null, source: 'youthcenter', externalId: value.plcyNo,
       description: value.plcyExplnCn, benefitText: value.plcySprtCn, ageRangeText: null, jobConditionText: null,
       schoolConditionText: null, regionText: null, extraQualification: null, participationRestriction: null, links: [] });
     await collect([]);

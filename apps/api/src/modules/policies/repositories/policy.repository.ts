@@ -1,6 +1,8 @@
 import { parsePolicyCategories } from '@youth-kkultong/shared';
 import { Injectable } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
+import { SourcePolicy } from '../entities/source-policy.entity';
+import { PolicyDuplicateGroup } from '../entities/policy-duplicate-group.entity';
 import { Policy } from '../entities/policy.entity';
 import type { PolicyWriteInput } from '../types/policy-write.types';
 
@@ -21,6 +23,13 @@ export type PublicPolicySnapshot = Pick<Policy, 'id' | 'source' | 'externalId' |
 /** 공개 정책 조회와 본문 저장을 담당하는 저장소 */
 @Injectable()
 export class PolicyRepository {
+  /** 검색과 분야 모두 목록에서 숨긴 원본의 승인본을 제외 */
+  private visiblePolicies(manager: EntityManager) {
+    return manager.getRepository(Policy).createQueryBuilder('policy')
+      .leftJoin(SourcePolicy, 'original', 'original.source = policy.source AND original.externalId = policy.externalId')
+      .where('original.duplicateHidden IS NOT TRUE');
+  }
+
   /** 전체 정책 목록 조회 (경량) */
   async findCandidates(manager: EntityManager): Promise<PolicyCandidate[]> {
     const columns = [
@@ -28,7 +37,7 @@ export class PolicyRepository {
       'applicationPeriodCode', 'applicationPeriodRaw',
       'ageMin', 'ageMax', 'jobCodes', 'schoolCodes', 'regionCodes',
     ] as const;
-    const query = manager.getRepository(Policy).createQueryBuilder('policy');
+    const query = this.visiblePolicies(manager);
 
     // 필요한 컬럼만 선택
     query.select([]);
@@ -47,17 +56,24 @@ export class PolicyRepository {
       .getRawMany<PolicyCandidate>();
   }
 
-  /** 상세 정책 조회 */
-  async findById(manager: EntityManager, id: string): Promise<Policy | null> {
-    return manager.getRepository(Policy).findOneBy({ id });
+  /** 목록에서 숨긴 승인본도 조회하고 전환이 끝난 다른 대표의 공개 UUID만 연결 */
+  async findById(manager: EntityManager, id: string): Promise<(Policy & { representativePolicyId: string | null }) | null> {
+    const { entities, raw } = await manager.getRepository(Policy).createQueryBuilder('policy')
+      .leftJoin(SourcePolicy, 'original', 'original.source = policy.source AND original.externalId = policy.externalId')
+      .leftJoin(PolicyDuplicateGroup, 'grp', 'grp.id = original.duplicateGroupId AND grp.pendingRepresentativeContentHash IS NULL')
+      .leftJoin(SourcePolicy, 'rep', 'rep.id = grp.representativeSourcePolicyId AND rep.id <> original.id')
+      .leftJoin(Policy, 'published', 'published.source = rep.source AND published.externalId = rep.externalId')
+      .addSelect('published.id', 'representativePolicyId')
+      .where('policy.id = :id', { id }).getRawAndEntities<{ representativePolicyId: string | null }>();
+    return entities.length ? Object.assign(entities[0], { representativePolicyId: raw[0].representativePolicyId }) : null;
   }
 
   /** 정책의 카테고리 고유값 조회. (NULL·공백 값은 제외) */
   async findCategories(manager: EntityManager): Promise<string[]> {
-    const rows = await manager.getRepository(Policy).createQueryBuilder('policy')
+    const rows = await this.visiblePolicies(manager)
       .select('policy.category', 'category')
       .distinct(true)
-      .where(`policy.category ~ '[^[:space:]]'`)
+      .andWhere(`policy.category ~ '[^[:space:]]'`)
       .orderBy('policy.category', 'ASC')
       .getRawMany<{ category: string }>();
 

@@ -1,3 +1,7 @@
+import { DuplicateReviewRepository } from './repositories/duplicate-review.repository';
+import { DuplicateDecisionRepository } from './repositories/duplicate-decision.repository';
+import { DuplicateReadService } from './services/reviews/duplicate-read.service';
+import { DuplicateDecisionService } from './services/reviews/duplicate-decision.service';
 import { forwardRef, Module } from '@nestjs/common';
 import { DatabaseModule } from '../../database/database.module';
 import { PolicyRepository } from './repositories/policy.repository';
@@ -21,6 +25,7 @@ import { PolicyReviewRejectionService } from './services/reviews/policy-review-r
   imports: [DatabaseModule, forwardRef(() => MetaModule)],
   controllers: [PoliciesController],
   providers: [
+    DuplicateReviewRepository, DuplicateDecisionRepository, DuplicateReadService, DuplicateDecisionService,
     PolicyRepository, SourcePolicyRepository, PolicyReviewRepository,
     PolicyReviewsWriteService, PolicyCollectionWriteService, PoliciesSearchService, PoliciesDetailService, PolicyReviewsReadService, MissingPoliciesReadService,
     PolicyReviewApprovalService,
@@ -28,6 +33,7 @@ import { PolicyReviewRejectionService } from './services/reviews/policy-review-r
     PolicyReviewsBatchService,
   ],
   exports: [
+    DuplicateReadService, DuplicateDecisionService,
     PolicyRepository, SourcePolicyRepository, PolicyReviewRepository,
     PolicyReviewsWriteService, PolicyCollectionWriteService, PolicyReviewsReadService, MissingPoliciesReadService,
     PolicyReviewApprovalService,
