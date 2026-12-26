@@ -8,7 +8,7 @@ import type { AdminRequest } from '../guards/admin.guard';
 
 const idPipe = new ZodValidationPipe(duplicateIdSchema);
 
-/** 인증한 관리자의 중복 관계 조회와 그룹 편집 요청을 검증 */
+/** 중복 관계 조회와 그룹 편집 요청을 검증 */
 @Controller('admin')
 export class AdminDuplicatesController {
   constructor(
@@ -28,7 +28,7 @@ export class AdminDuplicatesController {
     return this.read.detail(id);
   }
 
-  /** 확인한 버전과 인증한 관리자 이름으로 쌍의 판단을 기록 */
+  /** 확인한 버전과 관리자 이름으로 쌍의 판단을 기록 */
   @Post('duplicate-relations/:id/decision')
   @HttpCode(200)
   decidePair(@Param('id', idPipe) id: string, @Body(new ZodValidationPipe(relationDecisionSchema)) body: RelationDecision,

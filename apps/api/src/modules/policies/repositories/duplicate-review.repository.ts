@@ -18,9 +18,25 @@ type SnapshotRow = MemberRow & {
 /** 관리자 중복 검수에서 쌍과 구성원, 이력을 묶어서 조회 */
 @Injectable()
 export class DuplicateReviewRepository {
-  /** 이력과 근거 전체를 포함한 관계 한 건 조회 */
-  pair(manager: EntityManager, id: string) {
-    return manager.createQueryBuilder(PolicyDuplicateRelation, 'pair').where('pair.id = :id', { id }).getOne();
+  /** 상세 조회에 필요한 관계 한 건과 양쪽 원본의 소속 그룹 ID를 함께 조회 */
+  async findPairWithGroupIds(manager: EntityManager, id: string) {
+    const { entities, raw } = await manager.createQueryBuilder(PolicyDuplicateRelation, 'pair')
+      .innerJoin(SourcePolicy, 'leftPolicy', 'leftPolicy.id = pair.leftSourcePolicyId')
+      .innerJoin(SourcePolicy, 'rightPolicy', 'rightPolicy.id = pair.rightSourcePolicyId')
+      .addSelect('leftPolicy.duplicateGroupId', 'leftGroupId')
+      .addSelect('rightPolicy.duplicateGroupId', 'rightGroupId')
+      .where('pair.id = :id', { id })
+      .getRawAndEntities<{ leftGroupId: string | null; rightGroupId: string | null }>();
+
+    const [pair] = entities;
+    if (!pair) return null;
+
+    // 관계 엔티티에 없는 두 그룹 ID는 추가로 선택한 컬럼에서 추출
+    const { leftGroupId, rightGroupId } = raw[0];
+    const groupIds: string[] = [];
+    if (leftGroupId) groupIds.push(leftGroupId);
+    if (rightGroupId && rightGroupId !== leftGroupId) groupIds.push(rightGroupId);
+    return { pair, groupIds };
   }
 
   /** 양쪽 중 같은 원본이 지정된 조건을 모두 충족하는 관계를 시간순으로 조회 */
@@ -36,8 +52,10 @@ export class DuplicateReviewRepository {
     return query.orderBy('pair.updatedAt', 'DESC').addOrderBy('pair.id', 'ASC').getMany();
   }
 
-  /** 목록에서 걸러진 쌍도 같은 그룹의 재검수에 영향을 주므로 독립적으로 조회 */
-  async groupsUnderReview(manager: EntityManager) {
+  /** 동일 정책으로 확정한 관계를 다시 검토해야 하는 그룹의 ID만 조회 */
+  async findRecheckGroupIds(manager: EntityManager) {
+    // 같은 그룹의 A-B가 재검수 중이면 미판정 후보 B-C도 대기(PENDING)로 표시
+    // C로 검색하면 A-B가 목록에서 빠지므로 그룹 ID는 검색 조건과 별도로 조회
     const rows = await manager.createQueryBuilder(PolicyDuplicateRelation, 'pair')
       .innerJoin(SourcePolicy, 's', 's.id = pair.leftSourcePolicyId')
       .select('s.duplicateGroupId', 'id').distinct(true)
@@ -58,7 +76,7 @@ export class DuplicateReviewRepository {
   }
 
   /** 목록은 원문을 읽지 않고 비교할 원본을 한 번에 조회 */
-  async sides(manager: EntityManager, ids: string[]) {
+  async findPolicySummaries(manager: EntityManager, ids: string[]) {
     const rows = await this.members(manager).where('s.id = ANY(:ids)', { ids }).getRawMany<DuplicateSide>();
     return new Map(rows.map((row) => [row.sourcePolicyId, row]));
   }
