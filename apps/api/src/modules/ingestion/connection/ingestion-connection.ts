@@ -1,4 +1,5 @@
 import type { IngestionSource } from '@youth-kkultong/shared';
+import { CLEANUP_WAIT_MS, discardPostgresConnection, waitForDb, type PostgresClient } from '../../../database/postgres-connection';
 import { COLLECTION_LOCK_TIMEOUT_SECONDS, POLICY_WRITE_LOCK_SQL } from '../../policies/repositories/policy-write-lock';
 import { IngestionError } from '../errors/ingestion-error';
 import { Logger } from '@nestjs/common';
@@ -14,8 +15,6 @@ export const ingestionLockKeys: Record<IngestionSource, string> = {
 const CONNECTION_WAIT_MS = 5000;
 /** DB 쿼리 한 번이 응답할 때까지 기다릴 최대 시간 (30초) */
 const RESPONSE_WAIT_MS = 30000;
-/** 롤백·잠금 해제·연결 정리를 할 때 기다릴 최대 시간 (5초) */
-const CLEANUP_WAIT_MS = 5000;
 
 // DB가 전역 잠금 대기 초과를 반환할 때까지 일반 쿼리보다 오래 대기
 const LOCK_RESPONSE_MARGIN_MS = 5_000;
@@ -27,14 +26,10 @@ export interface IngestionConnectionOptions {
   queryTimeoutMs?: number;
 }
 
-/** 문제가 생긴 DB 연결의 소켓을 강제로 끊거나 드라이버를 닫기 위한 최소 타입 */
-interface IngestionPgClient {
-  connection: { stream: { destroy(): void } };
+// 수집 연결은 소켓 종료가 실패하면 드라이버 종료도 시도
+interface IngestionPgClient extends PostgresClient {
   end(): Promise<void>;
 }
-
-/** 오염된 연결을 커넥션 풀에 돌려보내지 않고 아예 버리기 위한 TypeORM 내부 메서드 타입 */
-type IngestionPostgresRunner = QueryRunner & { releasePostgresConnection(error: Error): Promise<void> };
 
 /** 업무 오류와 정리 오류가 겹치면 둘 다 호출자에게 전달 */
 export function throwCollectedErrors(errors: unknown[]): void {
@@ -94,20 +89,11 @@ export class IngestionConnection {
 
   /** 실행할 작업의 대기가 상한을 넘기면 이 연결 전체를 폐기 대상으로 표시 */
   async wait<T>(operation: Promise<T>, ms: number): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        operation,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            const error = new IngestionError(this.stage, 'OPERATION_TIMEOUT');
-            // 시간 초과는 서버에서 SQL이 취소됐다는 뜻이 아니므로 이 연결을 폐기 대상으로 표시
-            this.stopped ??= error;
-            reject(error);
-          }, ms);
-        })
-      ]);
-    } finally { clearTimeout(timer); }
+    return waitForDb(operation, ms, () => {
+      const error = new IngestionError(this.stage, 'OPERATION_TIMEOUT');
+      this.stopped ??= error;
+      return error;
+    });
   }
 
   /** 연결 풀에서 전용 DB 연결을 확보하고, 대기 제한 시간을 넘겨 도착한 연결은 즉시 폐기 */
@@ -178,16 +164,16 @@ export class IngestionConnection {
 
     this.discarding ??= (async () => {
       this.stage = 'LOCK_RELEASE';
-      try { client.connection.stream.destroy(); }
-      catch {
-        errors.push(new IngestionError(this.stage, 'CONNECTION_CLOSE_FAILED'));
-        try { await this.wait(client.end(), CLEANUP_WAIT_MS); }
-        catch (error) { errors.push(this.safeError(error, 'CONNECTION_CLOSE_FAILED')); }
-      }
-
       try {
-        const runner = this.runner as IngestionPostgresRunner;
-        await this.wait(runner.releasePostgresConnection(new Error('수집 연결 폐기')), CLEANUP_WAIT_MS);
+        await discardPostgresConnection(this.runner, client, {
+          reason: new Error('수집 연결 폐기'),
+          timeoutError: new IngestionError(this.stage, 'OPERATION_TIMEOUT'),
+          onSocketError: async () => {
+            errors.push(new IngestionError(this.stage, 'CONNECTION_CLOSE_FAILED'));
+            try { await this.wait(client.end(), CLEANUP_WAIT_MS); }
+            catch (error) { errors.push(this.safeError(error, 'CONNECTION_CLOSE_FAILED')); }
+          },
+        });
       } catch (error) { errors.push(this.safeError(error, 'CONNECTION_RELEASE_FAILED')); }
     })();
     await this.discarding;

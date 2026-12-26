@@ -2,8 +2,8 @@ import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req } from
 import type { DuplicateQuery, GroupDecision, RelationDecision } from '@youth-kkultong/shared';
 import { duplicateIdSchema, duplicateQuerySchema, groupDecisionSchema, relationDecisionSchema } from '@youth-kkultong/shared';
 import { ZodValidationPipe } from '../../../common/zod-validation.pipe';
-import { DuplicateReadService } from '../../policies/services/reviews/duplicate-read.service';
-import { DuplicateDecisionService } from '../../policies/services/reviews/duplicate-decision.service';
+import { DuplicateReadService } from '../../policies/services/duplicates/duplicate-read.service';
+import { DuplicateDecisionService } from '../../policies/services/duplicates/duplicate-decision.service';
 import type { AdminRequest } from '../guards/admin.guard';
 
 const idPipe = new ZodValidationPipe(duplicateIdSchema);

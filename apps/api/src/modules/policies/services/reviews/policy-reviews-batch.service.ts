@@ -4,7 +4,7 @@ import type {
   BatchReviewResult, ReviewActionResponse,
 } from '@youth-kkultong/shared';
 import { PolicyWriteBusyError } from '../../repositories/policy-write-lock';
-import { ReviewExecutionError } from '../../types/policy-review-execution.types';
+import { AdminWriteError } from '../../types/admin-write.types';
 import { PolicyReviewApprovalService } from './policy-review-approval.service';
 import { PolicyReviewRejectionService } from './policy-review-rejection.service';
 
@@ -18,7 +18,7 @@ const conflictMessages = {
 /** 한 후보의 내부 오류를 원문이 없는 안전한 결과로 변환 */
 function failureResult(id: string, error: unknown): BatchReviewResult {
   // 반영 여부를 입증하지 못한 오류는 HTTP 원인보다 UNKNOWN 판정을 우선
-  if (!(error instanceof ReviewExecutionError) || error.commitOutcome === 'UNKNOWN') {
+  if (!(error instanceof AdminWriteError) || error.commitOutcome === 'UNKNOWN') {
     return { id, outcome: 'UNKNOWN', code: 'REVIEW_OUTCOME_UNKNOWN', message: '반영 여부를 확인할 수 없습니다. 현재 상태를 다시 확인해 주세요.' };
   }
 

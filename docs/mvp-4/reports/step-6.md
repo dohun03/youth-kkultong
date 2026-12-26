@@ -20,7 +20,7 @@
 flowchart TD
   A["AdminGuard 인증과 출처 확인 → 요청 검증"] --> B{"요청 종류"}
   B -->|조회| C["DuplicateReadService에서 같은 시점의 관계와 그룹 조회"]
-  B -->|결정| D["runReviewTransaction 시작 → 전역 잠금 → lockMembers"]
+  B -->|결정| D["runAdminWriteTransaction 시작 → 전역 잠금 → lockMembers"]
   D --> E{"버전, 해시, 구성원과 판단이 일치하는가"}
   E -->|아니오| F["요청 거부와 롤백"]
   E -->|예| G["관계 판단 → updateActiveGroup 또는 closeGroup → 이력과 소속 저장"]
@@ -32,10 +32,10 @@ flowchart TD
 | 순서 | 파일과 함수 | 입력과 확인할 동작 | 검수 범위 |
 |---|---|---|---|
 | 1 | [AdminDuplicatesController](../../../apps/api/src/modules/admin/controllers/admin-duplicates.controller.ts) `decidePair`, `decideGroup` | 경로 ID, [공용 요청 검증](../../../packages/shared/src/admin-duplicates.schema.ts), 인증한 관리자 이름 전달 | 흐름 확인 |
-| 2 | [DuplicateDecisionService](../../../apps/api/src/modules/policies/services/reviews/duplicate-decision.service.ts) `decidePair`, `decideGroup` | [runReviewTransaction](../../../apps/api/src/modules/policies/services/reviews/policy-review-transaction.ts) 안에서 그룹 버전과 모순 확인, 병합할 그룹 선택, 해제할 쌍 선별 | 상세 리뷰 |
+| 2 | [DuplicateDecisionService](../../../apps/api/src/modules/policies/services/duplicates/duplicate-decision.service.ts) `decidePair`, `decideGroup` | [runAdminWriteTransaction](../../../apps/api/src/modules/policies/services/admin-write-transaction.ts) 안에서 그룹 버전과 모순 확인, 병합할 그룹 선택, 해제할 쌍 선별 | 상세 리뷰 |
 | 3 | [DuplicateDecisionRepository](../../../apps/api/src/modules/policies/repositories/duplicate-decision.repository.ts) `lockMembers`, `saveGroups`, `saveRelations` | 원본 → 대기 후보 → 승인본 → 관계 → 그룹을 각각 기본 키 순으로 잠근 후 판단과 이력 저장 | 상세 리뷰 |
-| 4 | [판정 규칙](../../../apps/api/src/modules/policies/rules/reviews/duplicate-decision.ts) `applyRelationDecision`, `updateActiveGroup`, `closeGroup` 및 [노출 규칙](../../../apps/api/src/modules/policies/rules/reviews/duplicate-display-state.ts) `shouldHideFromList` | 대표 해시와 승인 해시 비교, 미승인 하위 원본의 숨김, 후임과 종료 조건 | 상세 리뷰 |
-| 5 | [DuplicateReadService](../../../apps/api/src/modules/policies/services/reviews/duplicate-read.service.ts) `detail`, `list` | 양쪽과 기존 대표의 원문, 그룹 상태와 미확인 우선 정렬 | 흐름 확인 |
+| 4 | [판정 규칙](../../../apps/api/src/modules/policies/rules/duplicates/duplicate-decision.ts) `applyRelationDecision`, `updateActiveGroup`, `closeGroup` 및 [노출 규칙](../../../apps/api/src/modules/policies/rules/duplicates/duplicate-display-state.ts) `shouldHideFromList` | 대표 해시와 승인 해시 비교, 미승인 하위 원본의 숨김, 후임과 종료 조건 | 상세 리뷰 |
+| 5 | [DuplicateReadService](../../../apps/api/src/modules/policies/services/duplicates/duplicate-read.service.ts) `detail`, `list` | 양쪽과 기존 대표의 원문, 그룹 상태와 미확인 우선 정렬 | 흐름 확인 |
 | 6 | [PolicyRepository](../../../apps/api/src/modules/policies/repositories/policy.repository.ts) `visiblePolicies`, `findById` → [PoliciesDetailService](../../../apps/api/src/modules/policies/services/public/policies-detail.service.ts) | 승인본 목록과 별개로 상세 주소 유지, 전환 뒤 다른 대표 ID 연결 | 상세 리뷰 |
 | - | [조회 저장소](../../../apps/api/src/modules/policies/repositories/duplicate-review.repository.ts), [공용 응답](../../../packages/shared/src/admin-duplicates.ts), [HTTP 통합 시험](../../../apps/api/test/admin/admin-duplicates.integration.spec.ts) | 묶음 조회, 필드 대응과 시험 준비. 3절의 결과로 검수 | AI 검증 위임 |
 
@@ -262,7 +262,7 @@ npm run build --workspace apps/api
 npm run typecheck
 export DATABASE_URL="${DATABASE_URL%/*}/mvp4_step6_regression"
 cd apps/api
-node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand 'test/(policies/(duplicates|public)/|admin/(admin-duplicates|admin-public-isolation)|policies/reviews/policy-review-(concurrency|transaction))'
+node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand 'test/(policies/(duplicates|public)/|admin/(admin-duplicates|admin-public-isolation)|policies/reviews/policy-review-concurrency|policies/admin-write-transaction)'
 ```
 
 - API 빌드와 전체 작업공간 타입 검사 통과. 이번 변경과 관련된 18개 파일 483건이 모두 통과했다. 3절의 전체 회귀 수치는 최초 구현 때의 결과다.
@@ -270,3 +270,30 @@ node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand '
 - 기존 동시 편입, 수집과 결정의 경합, 잠금 시간 초과 및 관계 저장 실패 시 롤백 시험도 통과했다. 코드 리뷰에서 전역 잠금, 행 잠금, 트랜잭션 경계와 영향 행 수 검사가 유지된 것을 확인했다.
 - PostgreSQL 17.11의 별도 DB `mvp4_step6_refactor`에 4절의 입력을 재현했다. 이전 기록과 비교할 때 실행마다 새로 생성되는 ID를 원본과 그룹에 대응시키고 시각, ID에 따른 쌍 방향과 배열 순서를 정규화했다. HTTP 51회(200 응답 49회, 409 응답 2회)와 DB 조회 6단계가 일치했다. 정렬은 통합 시험에서 별도로 확인했다.
 - 로컬 근거는 `.local/mvp4-step6/refactor/`의 `tests.log`, `build.log`, `type-final.log`, `verification.json`, `compare.log`에 있다. 변경분은 같은 작업 브랜치에서 사용자 검수 대기 중이다.
+
+## 11. 중복 검수 분리와 관리자 쓰기 트랜잭션 정리
+
+첫 커밋 `2bedcaf`에서 중복 상세 조회와 기존 주석 정리를 분리했다. 별도 요약 조회를 없애고 관계와 소속 그룹 ID를 함께 읽는다. 그룹이 없으면 SELECT 4회에서 3회, 그룹이 있으면 6회에서 5회로 줄었다. 첫 커밋 직전 중복 검수 시험 27건이 통과했다.
+
+- 중복 관계 판단과 그룹 편집은 `services/duplicates/`, 판정과 표시 규칙은 `rules/duplicates/`에서 확인한다. 수집 시 계산하는 중복 근거는 `rules/collection/`에 유지했다.
+- [관리자 쓰기](../../../apps/api/src/modules/policies/services/admin-write-transaction.ts)의 `runAdminWriteTransaction`은 내용 승인과 거절, 중복 판단과 그룹 변경을 처리한다. [DB 충돌 판별](../../../apps/api/src/database/postgres-error.ts)과 [대기 제한 및 연결 폐기](../../../apps/api/src/database/postgres-connection.ts)는 수집과 공유한다.
+- 코드 리뷰에서 잠금 순서와 트랜잭션 경계를 대조했다. 교착 또는 직렬화 실패 후 롤백이 확인된 경우에만 한 번 재시도한다. 수집은 같은 세션을 확인하고 관리자 쓰기는 새 QueryRunner를 얻는다. 커밋 결과가 불명확하면 재시도하지 않는다. API 계약과 DB 스키마는 유지했다.
+
+### 리팩토링 후 검증
+
+검증 전용 PostgreSQL에서 아래 명령으로 API 빌드와 타입 검사, 관련 회귀 시험 39개 파일 1,037건과 신규 단위 시험 6건을 실행해 모두 통과했다.
+
+```bash
+source .local/mvp4-step6/database.env
+export POLICY_SCHEDULE_ENABLED=false
+export DATABASE_URL="${DATABASE_URL%/*}/mvp4_step6_regression"
+npm run build --workspace apps/api
+npm run typecheck --workspace apps/api
+cd apps/api
+node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand 'test/(policies/(duplicates/|admin-write-transaction|reviews/|collection/)|admin/(admin-duplicates|admin-batch-reviews|admin-review-actions|admin-public-isolation)|ingestion/(execution/ingestion-(lock|finish|run\.)|recovery/))'
+node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand --runTestsByPath test/database/postgres.spec.ts
+```
+
+- 수집과 관리자 검수의 경합, 응답 유실, 롤백, 지연된 연결 폐기와 세션 복구를 검증했다. [공통 함수 시험](../../../apps/api/test/database/postgres.spec.ts)에서는 소켓 종료와 후속 정리가 모두 실패해도 연결 풀 제거를 시도하는지 확인했다.
+- 빌드한 서버로 10절 시나리오를 실행했다. 같은 방식으로 ID, 시각과 배열 순서를 정규화한 결과, 상세 조회 개선 후의 기록과 HTTP 응답 51건(200 응답 49건, 409 응답 2건) 및 DB 상태 6단계가 일치했다. 이번 실행에도 상세 조회 SELECT는 그룹이 없으면 3회, 있으면 5회였다.
+- 로컬 실행 기록은 `.local/mvp4-step6/`의 `admin-tests.log`, `admin-postgres.log`, `admin-check/compare.log`에 있다.

@@ -1,17 +1,17 @@
 import type { EntityManager } from 'typeorm';
 
 /** 일괄 호출에서만 SQL과 응답 대기 제한을 적용하는 내부 실행 옵션 */
-export interface ReviewExecutionOptions { batch: true }
+export interface AdminWriteOptions { batch: true }
 
 /** 같은 트랜잭션의 DB 작업과 쓰기 시작 표시를 업무 함수에 제공 */
-export interface ReviewTransactionContext {
+export interface AdminWriteContext {
   manager: EntityManager;
   /** 첫 저장 직전에 호출해 쓰기 이후 실패를 구분 */
   markWriteStarted: () => void;
 }
 
-/** 실패 상황을 서비스에 전달 */
-export class ReviewExecutionError extends Error {
+/** 관리자 쓰기 실패 단계와 DB 반영 여부를 서비스에 전달 */
+export class AdminWriteError extends Error {
   constructor(
     // 어디서 실패했는지
     readonly stage: 'VALIDATION' | 'CONNECT' | 'BEGIN' | 'CONFIGURE' | 'READ' | 'WRITE' | 'COMMIT',
@@ -23,7 +23,7 @@ export class ReviewExecutionError extends Error {
     readonly rollbackConfirmed: boolean,
     cause: unknown,
   ) {
-    super(`검수 실행 실패: ${stage} / ${reason} / ${commitOutcome}`, { cause });
-    this.name = 'ReviewExecutionError';
+    super(`관리자 쓰기 실패: ${stage} / ${reason} / ${commitOutcome}`, { cause });
+    this.name = 'AdminWriteError';
   }
 }

@@ -140,7 +140,7 @@
 
 **선행** Step 4. 실제 PostgreSQL의 독립 연결·별도 CLI 프로세스와 호출 지연을 제어할 모의 외부 서버 준비.
 
-**주요 위치** `ingestion/connection/ingestion-lock.service.ts`, `IngestionService`, `IngestionRunsService`·실행 Repository·로그 서비스, `PolicyCollectionWriteService`, `policy-review-transaction.ts`.
+**주요 위치** `ingestion/connection/ingestion-lock.service.ts`, `IngestionService`, `IngestionRunsService`·실행 Repository·로그 서비스, `PolicyCollectionWriteService`, `services/admin-write-transaction.ts`.
 
 **완료 조건** 같은 출처 경쟁은 새 실행 1건만 접수된다. 두 출처의 외부 HTTP 호출이 겹치고 저장은 직렬화되며, 두 번째 저장이 첫 커밋의 신규 원본을 읽어 동일 후보 쌍을 한 번만 커밋한다. 한 출처가 실패해도 다른 출처는 완료한다. 잠금이 끝나고 저장 증거만 있는 실행은 `INTERRUPTED/COMMITTED`로 표시한다. 관측 실패 시 `UNKNOWN` 또는 `STATE_UNVERIFIED`가 남고 집계를 0건으로 표시하지 않는다. 마지막 정상 시각은 해당 출처의 `SUCCESS + COMMITTED` 이력에서 읽는다. 같은 실행의 누락 재합산은 0이다.
 

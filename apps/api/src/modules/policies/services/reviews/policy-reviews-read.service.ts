@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { AdminReviewDetail, AdminReviewQuery, BatchReviewStatusResponse, PolicySnapshot, ReviewListItem, ReviewListResponse } from '@youth-kkultong/shared';
 import { DataSource } from 'typeorm';
+import { CLEANUP_WAIT_MS, discardPostgresConnection, waitForDb, type PostgresClient } from '../../../../database/postgres-connection';
 import { PolicyReviewRepository } from '../../repositories/policy-review.repository';
 import { calculatePolicyFieldDiff } from '../../rules/reviews/policy-field-diff';
 import { getPolicyReviewConflict } from '../../rules/reviews/policy-review-eligibility';
@@ -9,7 +10,6 @@ import { calculatePolicyReviewImportance } from '../../rules/reviews/policy-revi
 // 상태 재조회에 사용하는 응답 대기 상한
 const STATUS_CONNECTION_WAIT_MS = 5000;
 const STATUS_QUERY_WAIT_MS = 30000;
-const STATUS_CLEANUP_WAIT_MS = 5000;
 
 /** 관리자 검수 목록과 당시 스냅샷 및 현재 상태를 비교하는 상세 응답 조립 */
 @Injectable()
@@ -24,7 +24,7 @@ export class PolicyReviewsReadService {
     // ==== 변수 선언 ==== //
 
     const runner = this.dataSource.createQueryRunner();
-    let client: { connection: { stream: { destroy(): void } } } | undefined;
+    let client: PostgresClient | undefined;
     let stopped = false; // 타임아웃 등 문제 발생 시 전체 흐름을 강제 중단하는 플래그
     let stage = 'CONNECT'; // 오류 상태 구분
     const timeout = Object.assign(new Error('OPERATION_TIMEOUT'), { code: 'ETIMEDOUT' });
@@ -36,26 +36,10 @@ export class PolicyReviewsReadService {
       operation: () => Promise<T>,
       milliseconds: number
     ): Promise<T> {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-
-      try {
-        // 작업과 타이머 중 먼저 끝난 Promise만 성공
-        return await Promise.race([
-          // Promise 1: 전달받은 DB 작업 실행
-          Promise.resolve().then(operation),
-          // Promise 2: 제한 시간이 지나면 중단 표시를 남기고 오류 발생
-          // 타이머가 먼저 끝나도 이미 보낸 DB 작업이 멈추지 않을 수 있음
-          new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => {
-              stopped = true;
-              reject(timeout);
-            }, milliseconds);
-          }),
-        ]);
-      } finally {
-        // 작업이 먼저 끝났다면 남아 있는 타이머를 해제
-        clearTimeout(timer);
-      }
+      return waitForDb(Promise.resolve().then(operation), milliseconds, () => {
+        stopped = true;
+        return timeout;
+      });
     }
 
     /** 로그 기록 (발생 단계 + 시간 초과 여부만) */
@@ -70,18 +54,12 @@ export class PolicyReviewsReadService {
       stopped = true;
       if (!client) return;
 
-      // [정리 1] 연결의 실제 통신 소켓 종료
-      try { client.connection.stream.destroy(); }
-      catch (error) { logCleanup('SOCKET_CLOSE', error); }
-
-      // [정리 2] TypeORM PostgreSQL 전용 메서드로 풀에서 연결 제거
-      // 오류를 전달해 해당 연결이 다른 요청에 재사용되지 않도록 처리
-      const postgres = runner as typeof runner & { releasePostgresConnection(error: Error): Promise<void> };
       try {
-        await bounded(
-          () => postgres.releasePostgresConnection(timeout),
-          STATUS_CLEANUP_WAIT_MS
-        );
+        await discardPostgresConnection(runner, client, {
+          reason: timeout,
+          timeoutError: timeout,
+          onSocketError: (error) => logCleanup('SOCKET_CLOSE', error),
+        });
       } catch (error) {
         logCleanup('DISCARD', error);
       }
@@ -142,7 +120,7 @@ export class PolicyReviewsReadService {
       // 이미 discard()로 폐기한 연결은 stopped=true이므로 아래 반환을 건너뜀
       if (!stopped) {
         try {
-          await bounded(() => runner.release(), STATUS_CLEANUP_WAIT_MS);
+          await bounded(() => runner.release(), CLEANUP_WAIT_MS);
         } catch (error) {
           // 반환 실패 시 연결을 폐기하며, 앞서 확인한 조회 결과는 유지
           logCleanup('RELEASE', error);

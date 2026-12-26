@@ -5,8 +5,8 @@ import { createYouthCenterPolicyContentHash } from '../../../ingestion/sources/y
 import { transformYouthCenterPolicy } from '../../../ingestion/sources/youth-center/youth-center-policy.transform';
 import { getPolicyReviewConflict } from '../../rules/reviews/policy-review-eligibility';
 import { PolicyReviewRepository } from '../../repositories/policy-review.repository';
-import { runReviewTransaction } from './policy-review-transaction';
-import type { ReviewExecutionOptions } from '../../types/policy-review-execution.types';
+import { runAdminWriteTransaction } from '../admin-write-transaction';
+import type { AdminWriteOptions } from '../../types/admin-write.types';
 import { PolicyRepository } from '../../repositories/policy.repository';
 
 /** 잠금 후 검수 조건과 스냅샷을 확인하고 공개 저장 및 승인 기록을 함께 확정 */
@@ -23,9 +23,9 @@ export class PolicyReviewApprovalService {
     id: string,
     request: ReviewActionRequest,
     reviewedBy: string,
-    options?: ReviewExecutionOptions,
+    options?: AdminWriteOptions,
   ): Promise<ReviewActionResponse> {
-    return runReviewTransaction(this.dataSource, async ({ manager, markWriteStarted }) => {
+    return runAdminWriteTransaction(this.dataSource, async ({ manager, markWriteStarted }) => {
       // 리뷰, 원본, 공개본 잠금 및 조회
       const context = await this.reviews.findReviewForUpdate(manager, id);
       if (!context) throw new NotFoundException({ code: 'REVIEW_NOT_FOUND' });

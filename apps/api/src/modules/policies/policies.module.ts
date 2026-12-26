@@ -1,7 +1,7 @@
 import { DuplicateReviewRepository } from './repositories/duplicate-review.repository';
 import { DuplicateDecisionRepository } from './repositories/duplicate-decision.repository';
-import { DuplicateReadService } from './services/reviews/duplicate-read.service';
-import { DuplicateDecisionService } from './services/reviews/duplicate-decision.service';
+import { DuplicateReadService } from './services/duplicates/duplicate-read.service';
+import { DuplicateDecisionService } from './services/duplicates/duplicate-decision.service';
 import { forwardRef, Module } from '@nestjs/common';
 import { DatabaseModule } from '../../database/database.module';
 import { PolicyRepository } from './repositories/policy.repository';

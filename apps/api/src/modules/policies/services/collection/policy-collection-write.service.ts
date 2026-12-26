@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { IngestionRunResult } from '@youth-kkultong/shared';
-import { QueryFailedError } from 'typeorm';
 import type { EntityManager, QueryRunner } from 'typeorm';
+import { isRetryableConflict } from '../../../../database/postgres-error';
 import { ENVIRONMENT } from '../../../../common/environment';
 import type { Environment } from '../../../../common/environment';
 import type { SourcePolicy } from '../../entities/source-policy.entity';
@@ -21,13 +21,6 @@ import type { PolicyCollectionInput } from '../../types/policy-write.types';
 
 /** 한 번의 정상 전체 수집에서 DB에 확정된 판정과 검수 건수 */
 export type PolicyCollectionSaveResult = IngestionRunResult;
-
-/** PostgreSQL이 해당 트랜잭션의 취소를 확정한 충돌만 한 번 재시도 */
-export function isRetryableCollectionConflict(error: unknown): boolean {
-  if (!(error instanceof QueryFailedError)) return false;
-  const code = error.driverError.code;
-  return code === '40P01' || code === '40001';
-}
 
 const MAX_SAVE_ATTEMPTS = 2;
 
@@ -208,7 +201,7 @@ export class PolicyCollectionWriteService {
     try {
       await runner.commitTransaction();
     } catch (error) {
-      if (isRetryableCollectionConflict(error)) throw error;
+      if (isRetryableConflict(error)) throw error;
       throw new PolicyCollectionCommitError(error);
     }
   }
@@ -224,7 +217,7 @@ export class PolicyCollectionWriteService {
 
     // 롤백을 확인한 DB 충돌만 원래 세션에서 한 번 더 시도
     if (runner.isTransactionActive || runner.isReleased || attempt >= MAX_SAVE_ATTEMPTS
-      || !isRetryableCollectionConflict(error)) throw error;
+      || !isRetryableConflict(error)) throw error;
     try {
       await runner.manager.sql`SELECT 1`;
     } catch (connectionError) {

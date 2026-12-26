@@ -1,4 +1,4 @@
-import { duplicateState, shouldHideFromList, isUnresolved } from '../../../src/modules/policies/rules/reviews/duplicate-display-state';
+import { duplicateState, shouldHideFromList, isUnresolved } from '../../../src/modules/policies/rules/duplicates/duplicate-display-state';
 
 describe('그룹의 미확인 중복과 대표 목록 전환', () => {
   it.each([

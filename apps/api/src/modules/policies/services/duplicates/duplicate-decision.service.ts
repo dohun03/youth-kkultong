@@ -7,9 +7,9 @@ import { DuplicateDecisionRepository } from '../../repositories/duplicate-decisi
 import {
   applyRelationDecision, checkGroupVersions, closeGroup, detachMember, groupSnapshot,
   rejectConflictingDecision, rejectStaleDecision, selectRepresentative, updateActiveGroup,
-} from '../../rules/reviews/duplicate-decision';
+} from '../../rules/duplicates/duplicate-decision';
 import { DuplicateReadService } from './duplicate-read.service';
-import { runReviewTransaction } from './policy-review-transaction';
+import { runAdminWriteTransaction } from '../admin-write-transaction';
 
 /** 수집과 같은 전역 잠금 안에서 관계, 그룹 이력과 목록 노출을 함께 확정 */
 @Injectable()
@@ -22,7 +22,7 @@ export class DuplicateDecisionService {
 
   /** 동일 정책을 확정할 때 두 그룹의 모든 관계를 확인한 뒤 선택한 대표 쪽으로 합류 */
   decidePair(id: string, input: RelationDecision, actor: string) {
-    return runReviewTransaction(
+    return runAdminWriteTransaction(
       this.db,
       async ({ manager, markWriteStarted }) => {
         const { members, relations, groups } = await this.repository.lockMembers(
@@ -80,7 +80,7 @@ export class DuplicateDecisionService {
 
   /** 대표 변경 또는 구성원 해제 시 관련 쌍을 함께 갱신하고 한 건 이하인 그룹 종료 */
   decideGroup(id: string, input: GroupDecision, actor: string) {
-    return runReviewTransaction(this.db, async ({ manager, markWriteStarted }) => {
+    return runAdminWriteTransaction(this.db, async ({ manager, markWriteStarted }) => {
       const { members, relations, groups } = await this.repository.lockMembers(manager, { groupId: id });
       const group = groups[0];
       if (!group) throw new NotFoundException({ code: 'DUPLICATE_NOT_FOUND' });
