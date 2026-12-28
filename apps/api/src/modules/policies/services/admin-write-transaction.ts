@@ -17,8 +17,8 @@ function logFailure(stage: string, timeout: boolean): void {
 }
 
 /**
- * 내용 승인, 거절 또는 중복 판단과 그룹 변경을 실행하고 롤백이 확인된 DB 충돌만 한 번 재시도
- * 개별 검수는 원래 오류를 전달하고 일괄 검수는 후보별 반영 여부까지 전달
+ * 전달받은 콜백 함수를 실행하고 롤백이 확인된 DB 충돌만 한 번 재시도.
+ * 개별 검수는 원래 오류를 전달, 일괄 검수는 후보별 반영 여부까지 전달
  */
 export async function runAdminWriteTransaction<T>(
   source: DataSource,

@@ -6,6 +6,7 @@ import type { DuplicateDetail, DuplicateSummary, DuplicateGroupView } from '@you
 import type { DataSource } from 'typeorm';
 import request from 'supertest';
 import { loadEnvironment } from '../../src/common/environment';
+import * as protection from '../../src/common/request-protection';
 import * as database from '../../src/database/data-source';
 import { createApplication } from '../../src/main';
 import { PolicyRepository } from '../../src/modules/policies/repositories/policy.repository';
@@ -30,6 +31,7 @@ describe('관리자 중복 관계와 공개 대표', () => {
   const schema = 'test_duplicates_' + randomUUID().replaceAll('-', '');
   const env = loadEnvironment();
   const writer = createCollectionWriter(env);
+  let requestTime = Date.now();
   let host: DataSource, db: DataSource, app: INestApplication, cookie: string;
 
   beforeAll(async () => {
@@ -37,13 +39,21 @@ describe('관리자 중복 관계와 공개 대표', () => {
     await host.query(`CREATE SCHEMA "${schema}"`);
     db = database.createDataSource(env).setOptions({ schema, extra: { options: `-c search_path=${schema}` } });
     const factory = jest.spyOn(database, 'createDataSource').mockReturnValue(db);
-    try { app = await createApplication(testAdminValues); } finally { factory.mockRestore(); }
+    // 요청 제한 미들웨어에만 테스트 시계를 연결해 각 사례의 호출 횟수를 독립적으로 집계
+    const limiter = protection.createRequestProtection(() => requestTime);
+    const requestFactory = jest.spyOn(protection, 'createRequestProtection').mockReturnValue(limiter);
+    try { app = await createApplication(testAdminValues); } finally {
+      requestFactory.mockRestore();
+      factory.mockRestore();
+    }
     await db.runMigrations();
     await app.listen(0, '127.0.0.1');
     const login = await http().post('/api/v1/admin/auth/login').set('Origin', origin)
       .send({ username: testAdminValues.ADMIN_USERNAME, password: 'test-only-password' }).expect(200);
     cookie = login.headers['set-cookie'][0].split(';')[0];
   });
+
+  beforeEach(() => { requestTime += 60_001; });
 
   afterEach(async () => {
     await db.query(`TRUNCATE "${schema}".source_policies, "${schema}".policies,
@@ -184,18 +194,21 @@ describe('관리자 중복 관계와 공개 대표', () => {
     expect(await list('?state=SAME_GROUP')).toMatchObject([{ id: bc.id, decision: 'UNDECIDED' }]);
     await decide(base + '/' + bc.id, { action: 'MARK_DISTINCT', revision: 1 }).expect(409);
     const path = base + '/' + ab.id;
-    await decide(path, { action: 'REOPEN', revision: ab.revision }).expect(200);
-    expect(await detail(ab.id)).toMatchObject({ state: 'REVIEW_REQUIRED', decision: 'SAME', left: { groupId: ab.left.groupId } });
-    expect(await list('?state=PENDING&sourcePolicyId=' + side(ac, 'C').sourcePolicyId)).toMatchObject([{ id: bc.id }]);
-    await decide(path, { action: 'CONFIRM_SAME', revision: 3 }).expect(200);
-    expect((await detail(bc.id)).state).toBe('SAME_GROUP');
+    await decide(path, { action: 'REOPEN', revision: ab.revision }).expect(400);
+    expect((await detail(ab.id)).revision).toBe(ab.revision);
+
+    // 재수집으로 A-B의 근거가 바뀌면 C로 필터링한 목록에서도 같은 그룹의 B-C가 대기로 표시
     await collect('youthcenter', [youth('A'), youth('B', { addAplyQlfcCndCn: '거주 제한' }), youth('C')]);
-    expect(await detail(ab.id)).toMatchObject({ state: 'REVIEW_REQUIRED', left: { groupId: ab.left.groupId } });
-    expect((await detail(bc.id)).state).toBe('PENDING');
+    const recheck = await detail(ab.id);
+    expect(recheck).toMatchObject({ state: 'REVIEW_REQUIRED', decision: 'SAME', left: { groupId: ab.left.groupId } });
+    expect(recheck.history.at(-1)).toMatchObject({ action: 'EVIDENCE_CHANGED', actor: null });
+    expect(await list('?state=PENDING&sourcePolicyId=' + side(ac, 'C').sourcePolicyId)).toMatchObject([{ id: bc.id }]);
+    await decide(path, { action: 'CONFIRM_SAME', revision: recheck.revision }).expect(200);
+    expect((await detail(bc.id)).state).toBe('SAME_GROUP');
     expect(await visible()).toEqual(['지원사업 A']);
   });
 
-  it('두 그룹의 모순과 구버전을 거부하고 합치면 선택 대표의 그룹만 유지한다', async () => {
+  it('두 그룹을 합치면 기존 별개 판정의 이력을 보존하고 선택한 대표의 그룹만 유지한다', async () => {
     const rows = await setup('ABCD');
     const ab = await confirm(pair(rows, 'A', 'B'), 'B');
     const cd = await confirm(pair(rows, 'C', 'D'), 'D');
@@ -204,14 +217,33 @@ describe('관리자 중복 관계와 공개 대표', () => {
     expect(side(ac, 'C').groupId).toBe(cd.left.groupId);
     const path = base + '/' + ac.id;
     const merge = { ...confirmBody(ac, 'A'), ...rep(cd, 'D') };
-    await decide(path, { ...merge, groupRevisions: [] }).expect(409);
     await decide(path, { ...merge, groupRevisions: merge.groupRevisions.map((g) => ({ ...g, revision: 2 })) }).expect(409);
-    const bd = base + '/' + pair(rows, 'B', 'D').id;
-    await decide(bd, { action: 'MARK_DISTINCT', revision: 1 }).expect(200);
-    await decide(path, merge).expect(409).expect(({ body }) => expect(body.code).toBe('DUPLICATE_CONFLICT'));
-    expect((await group(cd.left.groupId!)).members).toHaveLength(2);
-    await decide(bd, { action: 'REOPEN', revision: 2 }).expect(200);
-    await decide(path, merge).expect(200);
+    const bd = pair(rows, 'B', 'D');
+    const previous = (await decide(base + '/' + bd.id, {
+      action: 'MARK_DISTINCT', revision: bd.revision, reason: '처음에는 별개 모집으로 판단',
+    }).expect(200)).body;
+    // 그룹 버전이 맞지 않으면 이전 판단도 건드리지 않음
+    await decide(path, { ...merge, groupRevisions: [] }).expect(409)
+      .expect(({ body }) => expect(body.code).toBe('DUPLICATE_STALE'));
+    expect(await detail(bd.id)).toEqual(previous);
+
+    const result = (await decide(path, merge).expect(200)).body;
+    expect(result.history).toMatchObject([{ action: 'CONFIRM_SAME' }]);
+    const updated = await detail(bd.id);
+    expect(updated).toMatchObject({ decision: 'SAME', state: 'CONFIRMED', revision: previous.revision + 1 });
+    expect(updated.history.slice(0, -1)).toEqual(previous.history);
+    expect(updated.history.at(-1)).toMatchObject({
+      action: 'GROUP_MERGE', relationId: ac.id, actor: testAdminValues.ADMIN_USERNAME,
+      reason, at: result.history[0].at, evidence: previous.evidence,
+      before: { decision: 'DISTINCT', needsReview: false }, after: { decision: 'SAME', needsReview: false },
+    });
+    // 직접 판정하지 않은 미판정 쌍과 이미 동일한 쌍의 이력은 그대로 유지
+    expect(await detail(pair(rows, 'B', 'C').id)).toMatchObject({
+      decision: 'UNDECIDED', state: 'SAME_GROUP', revision: 1, history: [],
+    });
+    expect((await detail(ab.id)).history).toEqual(ab.history);
+    await decide(base + '/' + bd.id, { action: 'MARK_DISTINCT', revision: previous.revision }).expect(409)
+      .expect(({ body }) => expect(body.code).toBe('DUPLICATE_STALE'));
     const closed = await group(ab.left.groupId!);
     expect(closed).toMatchObject({ status: 'CLOSED', members: [], revision: 2,
       representativeSourcePolicyId: null, pendingRepresentativeContentHash: null });
@@ -224,6 +256,77 @@ describe('관리자 중복 관계와 공개 대표', () => {
     const ids = merged.members.map((member) => member.sourcePolicyId);
     expect(ids).toEqual([...new Set(ids)].sort());
     expect(await visible()).toEqual(['지원사업 D']);
+  });
+
+  it('같은 쌍의 별개 판정과 연결 해제를 각각 동일로 직접 변경하고 한 번씩만 기록한다', async () => {
+    const [row] = await setup('AB');
+    const path = base + '/' + row.id;
+    await decide(path, { action: 'MARK_DISTINCT', revision: row.revision }).expect(200);
+    const ab = await confirm(row, 'A');
+    expect(ab).toMatchObject({ revision: 3, decision: 'SAME', history: [
+      { action: 'MARK_DISTINCT' }, { action: 'CONFIRM_SAME', before: { decision: 'DISTINCT' } },
+    ] });
+    await decide(path, { action: 'CONFIRM_SAME', revision: ab.revision }).expect(409);
+    await decide(groupPath + '/' + ab.left.groupId, {
+      action: 'REMOVE_MEMBER', revision: ab.left.group!.revision, sourcePolicyId: side(ab, 'B').sourcePolicyId,
+    }).expect(200);
+    const restored = await confirm(row, 'B');
+    expect(restored).toMatchObject({ decision: 'SAME', revision: 5 });
+    expect(restored.history).toHaveLength(4);
+    expect(restored.history.at(-1)).toMatchObject({ action: 'CONFIRM_SAME', before: { decision: 'UNLINKED' } });
+  });
+
+  it('재편입할 때 여러 연결 해제를 함께 갱신하고 그룹 밖의 관계와 자동 재검수는 유지한다', async () => {
+    const rows = await setup('ABCDE');
+    const ab = await confirm(pair(rows, 'A', 'B'), 'A');
+    const ac = await confirm(pair(rows, 'A', 'C'), 'A');
+    const ad = await confirm(pair(rows, 'A', 'D'), 'A');
+    await decide(groupPath + '/' + ad.left.groupId, {
+      action: 'REMOVE_MEMBER', revision: ad.left.group!.revision, sourcePolicyId: side(ad, 'D').sourcePolicyId,
+    }).expect(200);
+
+    // A의 변경은 A-B와 A-C의 자동 재검수를 발생시키고 B-D와 C-D의 해제 근거는 유지
+    await collect('youthcenter', [youth('A', { addAplyQlfcCndCn: '자격 변경' }), ...[...'BCDE'].map((id) => youth(id))]);
+    const outside = pair(rows, 'D', 'E');
+    await decide(base + '/' + outside.id, { action: 'MARK_DISTINCT', revision: outside.revision }).expect(200);
+    const before = await detail(outside.id);
+    const recheck = await detail(ab.id);
+    expect(recheck.state).toBe('REVIEW_REQUIRED');
+    const result = await confirm(ad, 'D');
+    expect(result.left.group!.members).toHaveLength(4);
+    expect(result.left.groupId).toBe(ab.left.groupId);
+    for (const name of ['B', 'C']) {
+      const relation = await detail(pair(rows, name, 'D').id);
+      expect(relation).toMatchObject({ revision: 3, decision: 'SAME', history: [
+        { action: 'REMOVE_MEMBER' },
+        { action: 'GROUP_MERGE', relationId: ad.id, before: { decision: 'UNLINKED' }, after: { decision: 'SAME' } },
+      ] });
+    }
+    expect((await detail(ab.id)).history).toEqual(recheck.history);
+    expect((await detail(ac.id)).state).toBe('REVIEW_REQUIRED');
+    const unchanged = await detail(outside.id);
+    expect(unchanged.decision).toBe('DISTINCT');
+    expect(unchanged.history).toEqual(before.history);
+    expect(unchanged.revision).toBe(before.revision);
+  });
+
+  it('병합에 따른 간접 판단 저장이 실패하면 그룹, 직접 판단과 기존 이력을 모두 롤백한다', async () => {
+    const rows = await setup('ABC');
+    await confirm(pair(rows, 'A', 'B'), 'B');
+    const bc = pair(rows, 'B', 'C');
+    await decide(base + '/' + bc.id, { action: 'MARK_DISTINCT', revision: bc.revision }).expect(200);
+    const ac = await detail(pair(rows, 'A', 'C').id);
+    const previous = await detail(bc.id);
+    await db.query(`ALTER TABLE policy_duplicate_relations ADD CONSTRAINT test_merge_rollback
+      CHECK (history->-1->>'action' IS DISTINCT FROM 'GROUP_MERGE')`);
+    try {
+      await decide(base + '/' + ac.id, confirmBody(ac, 'C')).expect(500);
+    } finally {
+      await db.query('ALTER TABLE policy_duplicate_relations DROP CONSTRAINT test_merge_rollback');
+    }
+    expect(await detail(ac.id)).toEqual(ac);
+    expect(await detail(bc.id)).toEqual(previous);
+    expect(await visible()).toEqual(['지원사업 B', '지원사업 C']);
   });
 
   it('별개 판단과 회차 보류를 실제 온통청년과 정부24 표본에서 구분한다', async () => {
@@ -258,8 +361,11 @@ describe('관리자 중복 관계와 공개 대표', () => {
     await collect('youthcenter', [youth('A', { refUrlAddr1: null }), youth('B')]);
     expect(await list()).toHaveLength(0);
     expect(await list('?state=INACTIVE')).toMatchObject([{ id: row.id, revision: 4 }]);
-    await decide(path, { action: 'REOPEN', revision: 4 }).expect(200);
-    expect(await list()).toMatchObject([{ id: row.id, state: 'PENDING' }]);
+    await decide(path, { action: 'REOPEN', revision: 4 }).expect(400);
+    await decide(path, confirmBody(await detail(row.id), 'A')).expect(409);
+    expect((await detail(row.id)).state).toBe('INACTIVE');
+    await collect('youthcenter', [youth('A'), youth('B')]);
+    expect(await list()).toMatchObject([{ id: row.id, state: 'PENDING', revision: 5 }]);
   });
 
   it('다른 두 쌍이 동시에 한 원본을 편입하면 그룹 구성 불일치로 한 요청만 확정한다', async () => {
@@ -371,6 +477,9 @@ describe('관리자 중복 관계와 공개 대표', () => {
       await get(prefix + '/' + randomUUID()).expect(404).expect(({ body }) => expect(body.code).toBe('DUPLICATE_NOT_FOUND'));
     }
     const input = confirmBody(await detail(row.id), 'A');
+    for (const action of ['REOPEN', 'GROUP_MERGE']) {
+      await decide(path, { action, revision: row.revision }).expect(400);
+    }
     for (const invalid of [{ reason: ' ' }, { reason: 'a'.repeat(1001) }, { revision: 0 },
       { representativeContentHash: undefined }, { groupRevisions: undefined }, { actor: '임의 사용자' }]) {
       await decide(path, { ...input, ...invalid }).expect(400);

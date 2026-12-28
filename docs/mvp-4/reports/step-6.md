@@ -6,12 +6,14 @@
 
 ## 0. 한눈에 보기
 
+현재 중복 판단 규칙과 검증 결과는 [12절](#12-최신-판단-우선)을 기준으로 한다. 3~6절과 10~11절의 실행 기록은 수동 재검수를 제거하기 전의 검증 자료다.
+
 | 항목 | 결과 |
 |---|---|
 | SPEC 충족 | Step 6의 조회, 판단과 편집, 공개 연결 3개 항목을 2절에서 대조 |
-| 테스트 | 파일별 최종 결과 107개 파일 3,160건 통과. 첫 회귀의 실패 1건은 수정 후 재검증 |
+| 테스트 | 최신 변경 관련 25개 파일 714건 통과. 최초 구현 당시 전체 시험은 3절 참고 |
 | DB 상태 변화 | 검증용 원본 4건에서 그룹 두 개 생성, 병합, 종료 후 소속과 숨김 모두 해제. 승인본 3건의 공개 ID 유지 |
-| API 호출 | 빌드한 서버의 로그인 후 관리자와 공개 요청 51회. 별도 통합 시험에서 권한과 경합 검증 |
+| API 호출 | 최신 빌드로 로그인 후 관리자와 공개 요청 52회. 별도 통합 시험에서 권한과 경합 검증 |
 | 미검증 범위 | 지정 버전의 실제 내용 승인과 일괄 검수는 Step 7, 관리자 화면은 Step 8, 검색 확장은 Step 9 |
 
 ## 1. 동작 흐름
@@ -21,9 +23,9 @@ flowchart TD
   A["AdminGuard 인증과 출처 확인 → 요청 검증"] --> B{"요청 종류"}
   B -->|조회| C["DuplicateReadService에서 같은 시점의 관계와 그룹 조회"]
   B -->|결정| D["runAdminWriteTransaction 시작 → 전역 잠금 → lockMembers"]
-  D --> E{"버전, 해시, 구성원과 판단이 일치하는가"}
+  D --> E{"버전, 해시, 구성원과 요청이 유효한가"}
   E -->|아니오| F["요청 거부와 롤백"]
-  E -->|예| G["관계 판단 → updateActiveGroup 또는 closeGroup → 이력과 소속 저장"]
+  E -->|예| G["직접 판단 → 편입·병합 시 이전 별개·해제 갱신 → 그룹과 관계 이력 저장"]
   G --> H["현재 트랜잭션에서 상세를 다시 읽고 커밋"]
   G -->|저장 오류| F
   H -->|커밋 성공| I["공개 목록은 숨김 반영, 상세는 기존 공개 ID 유지"]
@@ -32,7 +34,7 @@ flowchart TD
 | 순서 | 파일과 함수 | 입력과 확인할 동작 | 검수 범위 |
 |---|---|---|---|
 | 1 | [AdminDuplicatesController](../../../apps/api/src/modules/admin/controllers/admin-duplicates.controller.ts) `decidePair`, `decideGroup` | 경로 ID, [공용 요청 검증](../../../packages/shared/src/admin-duplicates.schema.ts), 인증한 관리자 이름 전달 | 흐름 확인 |
-| 2 | [DuplicateDecisionService](../../../apps/api/src/modules/policies/services/duplicates/duplicate-decision.service.ts) `decidePair`, `decideGroup` | [runAdminWriteTransaction](../../../apps/api/src/modules/policies/services/admin-write-transaction.ts) 안에서 그룹 버전과 모순 확인, 병합할 그룹 선택, 해제할 쌍 선별 | 상세 리뷰 |
+| 2 | [DuplicateDecisionService](../../../apps/api/src/modules/policies/services/duplicates/duplicate-decision.service.ts) `decidePair`, `decideGroup` | [runAdminWriteTransaction](../../../apps/api/src/modules/policies/services/admin-write-transaction.ts) 안에서 그룹 버전 확인, 직접 판단과 병합으로 변경할 쌍 구분, 유지할 그룹 선택 | 상세 리뷰 |
 | 3 | [DuplicateDecisionRepository](../../../apps/api/src/modules/policies/repositories/duplicate-decision.repository.ts) `lockMembers`, `saveGroups`, `saveRelations` | 원본 → 대기 후보 → 승인본 → 관계 → 그룹을 각각 기본 키 순으로 잠근 후 판단과 이력 저장 | 상세 리뷰 |
 | 4 | [판정 규칙](../../../apps/api/src/modules/policies/rules/duplicates/duplicate-decision.ts) `applyRelationDecision`, `updateActiveGroup`, `closeGroup` 및 [노출 규칙](../../../apps/api/src/modules/policies/rules/duplicates/duplicate-display-state.ts) `shouldHideFromList` | 대표 해시와 승인 해시 비교, 미승인 하위 원본의 숨김, 후임과 종료 조건 | 상세 리뷰 |
 | 5 | [DuplicateReadService](../../../apps/api/src/modules/policies/services/duplicates/duplicate-read.service.ts) `detail`, `list` | 양쪽과 기존 대표의 원문, 그룹 상태와 미확인 우선 정렬 | 흐름 확인 |
@@ -53,7 +55,7 @@ A와 B가 같은 그룹이고 B가 대표일 때 A–C를 열면 양쪽 상세�
 
 | SPEC | 확인 내용 | 결과 |
 |---|---|---|
-| 2.2, 5.2, T4-09 | 그룹 합치기, 후임 필수, 해제된 두 쌍과 그룹 종료 이력 | 통과 |
+| 2.2, 5.2, T4-09 | 편입·병합 시 과거 별개와 해제 판단 변경, 기존 이력 보존, 후임 필수와 그룹 종료 | 통과 |
 | 5.2, T4-08 | [조사 표본](../../api-research/mvp4/COMPARISON-RESULT.md)의 D1 출산장려금은 지역별 별개, U1 문화예술패스는 회차 확인 대기 | 통과 |
 | 5.2, T4-10 | `SAME` 재검수는 그룹 유지. 내부 미판정 쌍은 `SAME_GROUP`일 때 대기 0건, 같은 그룹에 재검수가 생기면 대기 복귀 | 통과 |
 | 6.1, 7.1 | 공개 여부를 검색 전에 적용. 하위 정책만 검색어에 맞아도 목록 미노출, 상세 200 | 통과 |
@@ -216,7 +218,7 @@ export interface DuplicateGroupView {
 
 | SPEC 7.2 항목 | 실제 HTTP 결과 | 일치 |
 |---|---|---|
-| 미해결 모순과 오래된 판단 | 연결 해제 쌍을 포함한 병합 409 `DUPLICATE_CONFLICT`, 위 버전 충돌 409 | 예 |
+| 기존 해제 판단과 오래된 버전 | 최초 검증 당시 병합 거부는 12절에서 병합 성공으로 변경. 구버전 요청은 계속 409 | 변경 후 재검증 |
 | 관계 조회 | 동률 28쌍을 ID 순서로 20건과 8건으로 분리. 비활성은 명시할 때만 반환 | 예 |
 | 보호 | 미인증 401, 출처 403, JSON 형식 415, 크기 초과 413, 입력 400, 누락 ID 404 | 예 |
 | 호출 제한 | 별도 로컬 앱에서 로그인 200, 목록 119회 200 후 다음 요청 429 `TOO_MANY_REQUESTS`. `Cache-Control: no-store`, `Retry-After: 60` | 예 |
@@ -297,3 +299,52 @@ node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand -
 - 수집과 관리자 검수의 경합, 응답 유실, 롤백, 지연된 연결 폐기와 세션 복구를 검증했다. [공통 함수 시험](../../../apps/api/test/database/postgres.spec.ts)에서는 소켓 종료와 후속 정리가 모두 실패해도 연결 풀 제거를 시도하는지 확인했다.
 - 빌드한 서버로 10절 시나리오를 실행했다. 같은 방식으로 ID, 시각과 배열 순서를 정규화한 결과, 상세 조회 개선 후의 기록과 HTTP 응답 51건(200 응답 49건, 409 응답 2건) 및 DB 상태 6단계가 일치했다. 이번 실행에도 상세 조회 SELECT는 그룹이 없으면 3회, 있으면 5회였다.
 - 로컬 실행 기록은 `.local/mvp4-step6/`의 `admin-tests.log`, `admin-postgres.log`, `admin-check/compare.log`에 있다.
+
+## 12. 최신 판단 우선
+
+### 변경과 검수 범위
+
+- [요청 스키마](../../../packages/shared/src/admin-duplicates.schema.ts)의 `relationDecisionSchema`는 `CONFIRM_SAME`과 `MARK_DISTINCT`만 받는다. 보류할 때는 요청을 보내지 않는다. 재수집 시 근거에 따라 자동 재검수하는 규칙은 유지했다.
+- [decidePair](../../../apps/api/src/modules/policies/services/duplicates/duplicate-decision.service.ts)에서 전역 잠금과 행 잠금을 얻은 뒤 요청한 관계, 그룹과 대표의 버전을 검증한다. 관리자가 직접 판단한 한 쌍과 편입·병합에 따라 변경할 쌍을 `changedRelations`에 담고 `saveRelations`로 한 번에 갱신한다. 공개 전환 기준과 잠금 순서는 유지했다.
+- [applyRelationDecision](../../../apps/api/src/modules/policies/rules/duplicates/duplicate-decision.ts)은 바뀐 관계의 변경 번호를 한 번씩 올리고 기존 `history` 끝에 변경 전후 상태, 사유, 작업자, 시각, 해당 쌍의 근거를 추가한다. DB 스키마와 저장된 이력은 이관할 필요가 없다.
+
+### 실제 HTTP와 PostgreSQL 17.11 검증
+
+격리 스키마에서 A·B 그룹에 C를 편입했다가 해제하고 C·D 그룹을 만들었다. B–D를 별개로 판단한 뒤 양쪽 그룹의 구성원을 확인하고 A–C를 동일로 확정했다. 병합 직후 관계 테이블에서 조회한 결과다.
+
+| 관계 | 변경 전 → 후 | 변경 번호 | 마지막 이력 | 누적 이력 수 |
+|---|---|---:|---|---:|
+| A–C | UNLINKED → SAME | 4 | CONFIRM_SAME | 3 |
+| B–C | UNLINKED → SAME | 3 | GROUP_MERGE | 2 |
+| B–D | DISTINCT → SAME | 3 | GROUP_MERGE | 2 |
+| A–D | UNDECIDED 유지 | 1 | 없음 | 0 |
+
+B–C와 B–D의 마지막 이력에 모두 A–C의 ID `819c5c91-50f2-4be8-be23-f0999ea7de52`가 `relationId`로 남았다. 두 쌍의 이전 이력 전체는 변경 전 조회와 일치했다. 변경된 세 쌍의 `needs_review`는 모두 false였다.
+
+| 조회 대상 | 병합 직후 DB 조회 결과 |
+|---|---|
+| 기존 A·B 그룹 | CLOSED, 변경 번호 5, 대표 없음 |
+| 기존 C·D 그룹 | ACTIVE, 변경 번호 2, 대표 D |
+| 원본 A, B, C, D | 네 건 모두 기존 C·D 그룹에 소속. A, B, C 숨김, D 노출 |
+
+로그인 후 HTTP 요청 52회 중 200 응답은 49회였다. 제거된 수동 재검수 요청은 400, 오래된 대표 변경과 실제 그룹 구성이 다른 병합 요청은 각각 409였다. 그룹 종료 후 네 원본의 소속과 숨김이 해제되고 기존 승인본 B, C, D가 목록에 다시 나왔다.
+
+### 테스트와 코드 리뷰
+
+- API 빌드, 전체 작업공간 타입 검사, 관련 회귀 시험 24개 파일 710건과 추가 [판정 단위 시험](../../../apps/api/test/policies/duplicates/duplicate-decision.spec.ts) 4건이 통과했다. 과거 수동 재검수 이력과 후보 여부를 보존하고, 다른 미판정 쌍과 자동 재검수 중인 동일 쌍을 병합으로 변경하지 않는지 확인했다.
+- [관리자 통합 시험](../../../apps/api/test/admin/admin-duplicates.integration.spec.ts)에서 같은 쌍의 직접 번복, 그룹 밖 판단 보존, 권한과 변경 번호 검증을 확인했다. 병합 이력 갱신만 실패하도록 임시 제약을 넣었을 때 그룹, 소속과 노출, 직접 판단과 기존 이력이 함께 롤백됐다.
+- 첫 통합 시험에서 여러 사례의 요청이 누적돼 마지막 두 사례가 429를 받았다. 테스트에서만 요청 제한 미들웨어의 시계를 사례별로 1분 이상 이동해 분리한 뒤 재검증했다. 운영 한도는 유지했다.
+- 코드 리뷰에서 잠긴 구성원끼리만 변경하는지, 직접 판단한 쌍이 중복 저장되지 않는지, 관계 저장 시 변경 건수 검사가 남아 있는지 확인했다. 그룹 전체와 대표를 보여주는 확인 화면은 Step 8 범위다.
+
+```bash
+source .local/mvp4-step6/database.env
+export POLICY_SCHEDULE_ENABLED=false
+export DATABASE_URL="${DATABASE_URL%/*}/mvp4_step6_regression"
+npm run build --workspace apps/api
+npm run typecheck
+node .local/mvp4-step6/latest-decision/verify.cjs
+cd apps/api
+node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand 'test/(admin/(admin-duplicates|admin-public-isolation|admin-review-actions|admin-batch-reviews)|policies/(duplicates/|public/|admin-write-transaction|reviews/policy-review-(concurrency|retry)|collection/policy-collection-write)|common/(request-protection|request-validation))'
+```
+
+현재 시험 경로에는 추가 단위 시험도 포함된다. 로컬 자료는 `.local/mvp4-step6/`의 `merge-regression.log`, `merge-rules.log`, `merge-types.log` 및 `latest-decision/`의 `verification.json`, `verify.log`에 있다.

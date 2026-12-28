@@ -20,7 +20,7 @@ export const duplicateQuerySchema = z.strictObject({
 
 /** 그룹 구성 변경 시 양쪽 그룹 버전과 확인한 대표 원본을 함께 검사 */
 export const relationDecisionSchema = z.union([
-  z.strictObject({ action: z.enum(['REOPEN', 'MARK_DISTINCT']), revision, reason }),
+  z.strictObject({ action: z.literal('MARK_DISTINCT'), revision, reason }),
   z.strictObject({ action: z.literal('CONFIRM_SAME'), revision, reason,
     groupRevisions: z.array(z.strictObject({ id: duplicateIdSchema, revision })).max(2).optional(),
     representativeSourcePolicyId: representative.representativeSourcePolicyId.optional(),
