@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { DataSource, EntityManager } from 'typeorm';
 import { QueryFailedError } from 'typeorm';
-import { runReviewTransaction } from '../../../src/modules/policies/services/reviews/policy-review-transaction';
+import { runAdminWriteTransaction } from '../../src/modules/policies/services/admin-write-transaction';
 
 /** 늦게 응답하거나 영원히 응답하지 않는 DB 작업을 제어 */
 function deferred<T>() {
@@ -38,7 +38,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
     const f = fixture(); const late = deferred<typeof f.client>();
     f.runner.connect.mockReturnValue(late.promise);
     const work = jest.fn();
-    const result = runReviewTransaction(f.source, work, { batch: true }).catch((error) => error);
+    const result = runAdminWriteTransaction(f.source, work, { batch: true }).catch((error) => error);
     await jest.advanceTimersByTimeAsync(5000);
     expect(await result).toMatchObject({ stage: 'CONNECT', commitOutcome: 'NOT_COMMITTED', reason: 'OPERATION_TIMEOUT' });
     late.resolve(f.client);
@@ -52,7 +52,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
     const f = fixture(); const late = deferred<unknown>();
     const actualQuery = f.runner.query;
     actualQuery.mockImplementation(async (sql) => sql === 'UPDATE test' ? late.promise : [{ lock_timeout: '0' }]);
-    const result = runReviewTransaction(f.source, async ({ markWriteStarted }) => {
+    const result = runAdminWriteTransaction(f.source, async ({ markWriteStarted }) => {
       markWriteStarted();
       await f.runner.query('UPDATE test');
       await f.runner.query('UPDATE following');
@@ -72,7 +72,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
   it('읽기 중 무응답은 쓰기 전 실패로 반환한다', async () => {
     const f = fixture();
     f.runner.query.mockImplementation(async (sql) => sql === 'SELECT pending' ? new Promise(() => {}) : [{ lock_timeout: '0' }]);
-    const result = runReviewTransaction(f.source, async () => f.runner.query('SELECT pending'), { batch: true }).catch((e) => e);
+    const result = runAdminWriteTransaction(f.source, async () => f.runner.query('SELECT pending'), { batch: true }).catch((e) => e);
     await jest.advanceTimersByTimeAsync(10000);
     expect(await result).toMatchObject({ stage: 'READ', commitOutcome: 'NOT_COMMITTED', reason: 'OPERATION_TIMEOUT' });
   });
@@ -80,7 +80,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
   it('COMMIT 무응답은 10초 후 UNKNOWN이고 늦은 성공으로 뒤집히지 않는다', async () => {
     const f = fixture(); const late = deferred<void>();
     f.runner.commitTransaction.mockReturnValue(late.promise);
-    const result = runReviewTransaction(f.source, async ({ markWriteStarted }) => { markWriteStarted(); return 'ok'; }, { batch: true }).catch((e) => e);
+    const result = runAdminWriteTransaction(f.source, async ({ markWriteStarted }) => { markWriteStarted(); return 'ok'; }, { batch: true }).catch((e) => e);
     await jest.advanceTimersByTimeAsync(10000);
     expect(await result).toMatchObject({ stage: 'COMMIT', commitOutcome: 'UNKNOWN', reason: 'OPERATION_TIMEOUT' });
     late.resolve(); await jest.advanceTimersByTimeAsync(0);
@@ -91,14 +91,14 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
   it('COMMIT 연결 오류 뒤 ROLLBACK 성공도 UNKNOWN을 바꾸지 않는다', async () => {
     const f = fixture();
     f.runner.commitTransaction.mockRejectedValue(new Error('private COMMIT'));
-    const result = await runReviewTransaction(f.source, async ({ markWriteStarted }) => { markWriteStarted(); }, { batch: true }).catch((e) => e);
+    const result = await runAdminWriteTransaction(f.source, async ({ markWriteStarted }) => { markWriteStarted(); }, { batch: true }).catch((e) => e);
     expect(result).toMatchObject({ stage: 'COMMIT', commitOutcome: 'UNKNOWN', rollbackConfirmed: true });
     expect(f.createQueryRunner).toHaveBeenCalledTimes(1);
   });
 
   it('쓰기 실패 뒤 ROLLBACK도 응답이 없으면 5초 후 연결을 폐기한다', async () => {
     const f = fixture(); f.runner.rollbackTransaction.mockReturnValue(new Promise(() => {}));
-    const result = runReviewTransaction(f.source, async ({ markWriteStarted }) => { markWriteStarted(); throw new Error('private write'); }, { batch: true }).catch((e) => e);
+    const result = runAdminWriteTransaction(f.source, async ({ markWriteStarted }) => { markWriteStarted(); throw new Error('private write'); }, { batch: true }).catch((e) => e);
     await jest.advanceTimersByTimeAsync(5000);
     expect(await result).toMatchObject({ stage: 'WRITE', commitOutcome: 'UNKNOWN', rollbackConfirmed: false });
     expect(f.runner.release).not.toHaveBeenCalled();
@@ -109,7 +109,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
   it.each(['40P01', '40001'])('%s도 ROLLBACK을 확인하지 못하면 재시도하지 않는다', async (code) => {
     const f = fixture();
     f.runner.rollbackTransaction.mockRejectedValue(new Error('private rollback'));
-    const result = await runReviewTransaction(f.source, async ({ markWriteStarted }) => {
+    const result = await runAdminWriteTransaction(f.source, async ({ markWriteStarted }) => {
       markWriteStarted();
       throw new QueryFailedError('private SQL', [], Object.assign(new Error('private conflict'), { code }));
     }, { batch: true }).catch((e) => e);
@@ -124,7 +124,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
     const late = deferred<string>();
     const query = f.runner.query;
     query.mockImplementation(async (sql) => sql === 'SELECT pending' ? late.promise : [{ lock_timeout: '0' }]);
-    const result = runReviewTransaction(f.source, () => f.runner.query('SELECT pending'));
+    const result = runAdminWriteTransaction(f.source, () => f.runner.query('SELECT pending'));
     await jest.advanceTimersByTimeAsync(10001);
     expect(query).toHaveBeenCalledWith("SET LOCAL lock_timeout = '5s'");
     expect(query).not.toHaveBeenCalledWith("SET LOCAL lock_timeout = '2s'");
@@ -137,7 +137,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
     const f = fixture();
     f.runner.rollbackTransaction.mockRejectedValue(new Error('검증용 취소 실패'));
     const conflict = new QueryFailedError('UPDATE', [], Object.assign(new Error('충돌'), { code: '40001' }));
-    await expect(runReviewTransaction(f.source, async ({ markWriteStarted }) => {
+    await expect(runAdminWriteTransaction(f.source, async ({ markWriteStarted }) => {
       markWriteStarted();
       throw conflict;
     })).rejects.toBe(conflict);
@@ -150,7 +150,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
     const first = fixture(); const second = fixture();
     first.runner.commitTransaction.mockRejectedValue(new QueryFailedError('COMMIT', [], Object.assign(new Error('serialization'), { code: '40001' })));
     first.createQueryRunner.mockReturnValueOnce(first.runner).mockReturnValueOnce(second.runner);
-    const result = await runReviewTransaction(first.source, async ({ markWriteStarted }) => { markWriteStarted(); return 'ok'; }, { batch: true });
+    const result = await runAdminWriteTransaction(first.source, async ({ markWriteStarted }) => { markWriteStarted(); return 'ok'; }, { batch: true });
     expect(result).toBe('ok');
     expect(first.runner.rollbackTransaction).toHaveBeenCalledTimes(1);
     expect(first.createQueryRunner).toHaveBeenCalledTimes(2);
@@ -161,7 +161,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
     const f = fixture();
     if (failure === 'reject') f.runner.release.mockRejectedValue(new Error('private release'));
     else f.runner.release.mockReturnValue(new Promise(() => {}));
-    const result = runReviewTransaction(f.source, async ({ markWriteStarted }) => { markWriteStarted(); return 'ok'; }, { batch: true });
+    const result = runAdminWriteTransaction(f.source, async ({ markWriteStarted }) => { markWriteStarted(); return 'ok'; }, { batch: true });
     await jest.advanceTimersByTimeAsync(5000);
     expect(await result).toBe('ok');
     expect(f.client.connection.stream.destroy).toHaveBeenCalledTimes(1);
@@ -174,7 +174,7 @@ describe('일괄 검수의 응답 기한과 연결 폐기', () => {
     f.runner.release.mockRejectedValue(new Error('private release'));
     f.runner.releasePostgresConnection.mockReturnValue(new Promise(() => {}));
     (Logger.prototype.error as jest.Mock).mockImplementation(() => { throw new Error('private log'); });
-    const result = runReviewTransaction(f.source, async () => 'ok', { batch: true });
+    const result = runAdminWriteTransaction(f.source, async () => 'ok', { batch: true });
     await jest.advanceTimersByTimeAsync(5000);
     expect(await result).toBe('ok');
     expect(f.client.connection.stream.destroy).toHaveBeenCalledTimes(1);

@@ -1,7 +1,8 @@
 import { ConflictException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { IngestionRunTrigger, IngestionRunView, IngestionSource } from '@youth-kkultong/shared';
 import type { IngestionRun } from '../entities/ingestion-run.entity';
-import { isRetryableCollectionConflict, PolicyCollectionCommitError, PolicyCollectionWriteService } from '../../policies/services/collection/policy-collection-write.service';
+import { isRetryableConflict } from '../../../database/postgres-error';
+import { PolicyCollectionCommitError, PolicyCollectionWriteService } from '../../policies/services/collection/policy-collection-write.service';
 import type { PolicyCollectionSaveResult } from '../../policies/services/collection/policy-collection-write.service';
 import type { PolicyCollectionInput } from '../../policies/types/policy-write.types';
 import { IngestionError } from '../errors/ingestion-error';
@@ -294,7 +295,7 @@ async function recordRunWrite<T>(write: Promise<T>): Promise<T> {
   try { return await write; }
   catch (error) {
     // 재시도 가능한 에러: 상위에서 처리할 수 있도록 원본 오류를 그대로 반환
-    if (isRetryableCollectionConflict(error)) throw error;
+    if (isRetryableConflict(error)) throw error;
     // 작업 시간 초과와 일반 기록 실패를 구분해 실행 상태 단계 오류로 감쌈
     const timedOut = error instanceof IngestionError && error.reason === 'OPERATION_TIMEOUT';
     throw new IngestionError('RUN_STATE', timedOut ? 'OPERATION_TIMEOUT' : 'RECORD_WRITE_FAILED');

@@ -1,28 +1,14 @@
 import { Logger, ServiceUnavailableException } from '@nestjs/common';
-import { QueryFailedError } from 'typeorm';
 import type { DataSource, QueryRunner } from 'typeorm';
-import { acquirePolicyWriteLock, PolicyWriteBusyError } from '../../repositories/policy-write-lock';
-import { ReviewExecutionError } from '../../types/policy-review-execution.types';
-import type { ReviewExecutionOptions, ReviewTransactionContext } from '../../types/policy-review-execution.types';
+import { CLEANUP_WAIT_MS, discardPostgresConnection, waitForDb, type PostgresClient } from '../../../database/postgres-connection';
+import { isRetryableConflict } from '../../../database/postgres-error';
+import { acquirePolicyWriteLock, PolicyWriteBusyError } from '../repositories/policy-write-lock';
+import { AdminWriteError } from '../types/admin-write.types';
+import type { AdminWriteOptions, AdminWriteContext } from '../types/admin-write.types';
 
-/** PostgreSQL 전용 연결 폐기에 필요한 현재 TypeORM/pg 드라이버의 최소 기능 */
-interface ReviewPostgresRunner extends QueryRunner {
-  releasePostgresConnection(error: Error): Promise<void>;
-}
-/** pg 소켓을 즉시 종료해 재사용과 후속 SQL 전송을 막는 연결 */
-interface ReviewPgClient { connection: { stream: { destroy(): void } } }
-
-const logger = new Logger('PolicyReviewTransaction');
+const logger = new Logger('AdminWriteTransaction');
 const CONNECTION_WAIT_MS = 5000;    // DB 연결 대기: 최대 5초
 const SQL_RESPONSE_WAIT_MS = 10000; // SQL 응답 대기: 최대 10초
-const CLEANUP_WAIT_MS = 5000;       // 롤백/정리 작업 대기: 최대 5초
-
-/** DB가 트랜잭션 취소를 확정한 교착과 직렬화 실패인지 확인 */
-function isRetryableConflict(error: unknown): boolean {
-  if (!(error instanceof QueryFailedError)) return false;
-  const code = error.driverError?.code;
-  return code === '40P01' || code === '40001'; // 40P01: 데드락, 40001: 직렬화 실패
-}
 
 /** 로그 기록 */
 function logFailure(stage: string, timeout: boolean): void {
@@ -31,20 +17,20 @@ function logFailure(stage: string, timeout: boolean): void {
 }
 
 /**
- * 후보 하나의 검수를 실행하고 롤백이 확인된 DB 충돌만 한 번 재시도
- * 개별 검수는 원래 오류를 전달하고 일괄 검수는 후보별 반영 여부까지 전달
+ * 전달받은 콜백 함수를 실행하고 롤백이 확인된 DB 충돌만 한 번 재시도.
+ * 개별 검수는 원래 오류를 전달, 일괄 검수는 후보별 반영 여부까지 전달
  */
-export async function runReviewTransaction<T>(
+export async function runAdminWriteTransaction<T>(
   source: DataSource,
-  work: (context: ReviewTransactionContext) => Promise<T>,
-  options?: ReviewExecutionOptions,
+  work: (context: AdminWriteContext) => Promise<T>,
+  options?: AdminWriteOptions,
 ): Promise<T> {
   const batch = options?.batch === true;
   for (let attempt = 1; ; attempt++) {
     try {
-      return await runReviewOnce(source, work, batch);
+      return await runAdminWriteOnce(source, work, batch);
     } catch (error) {
-      if (!(error instanceof ReviewExecutionError)) throw error;
+      if (!(error instanceof AdminWriteError)) throw error;
       if (attempt === 1 && error.rollbackConfirmed && error.commitOutcome === 'NOT_COMMITTED'
         && isRetryableConflict(error.cause)) continue;
 
@@ -57,18 +43,18 @@ export async function runReviewTransaction<T>(
   }
 }
 
-/** 한 후보의 연결 확보부터 전역 잠금, 쓰기, 확정 또는 취소와 연결 정리까지 실행 */
-async function runReviewOnce<T>(
+/** 관리자 쓰기 한 건의 연결 확보부터 전역 잠금, 쓰기, 확정 또는 취소와 연결 정리까지 실행 */
+async function runAdminWriteOnce<T>(
   source: DataSource,
-  work: (context: ReviewTransactionContext) => Promise<T>,
+  work: (context: AdminWriteContext) => Promise<T>,
   batch: boolean,
 ): Promise<T> {
   // 일괄 요청의 SQL 응답 상한은 개별 요청의 기본 대기 설정과 분리
   const sqlWait = batch ? SQL_RESPONSE_WAIT_MS : undefined;
-  const runner = source.createQueryRunner() as ReviewPostgresRunner;
-  let client: ReviewPgClient | undefined;
+  const runner = source.createQueryRunner();
+  let client: PostgresClient | undefined;
   let stopped = false; // 타임아웃 발생 시 전체 흐름을 강제 중단하는 플래그
-  let stage: ReviewExecutionError['stage'] = 'CONNECT';
+  let stage: AdminWriteError['stage'] = 'CONNECT';
   let cleaning = false;
   let rollbackConfirmed = false;
   let committed = false;
@@ -81,33 +67,22 @@ async function runReviewOnce<T>(
     milliseconds: number | undefined,
   ): Promise<TValue> {
     if (milliseconds === undefined) return operation();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      // 배열에 들어간 Promise 2개 중 먼저 끝나는 것만 성공 처리
-      return await Promise.race([
-        Promise.resolve().then(operation),
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => { stopped = true; reject(timeoutError); }, milliseconds);
-        })
-      ]);
-    } finally {
-      // 작업이 시간안에 끝난 경우 남은 타이머를 정리
-      clearTimeout(timer);
-    }
+    return waitForDb(Promise.resolve().then(operation), milliseconds, () => {
+      stopped = true;
+      return timeoutError;
+    });
   }
 
-  /** 문제가 생긴 물리 소켓을 강제로 끊고, 풀에서 해당 연결을 완전히 제거 */
+  /** 이후 SQL 전송을 차단하고 정리 실패는 원래 작업 오류와 구분해 기록 */
   async function discard(): Promise<void> {
     stopped = true;
     if (!client) return;
-    // 소켓 종료
-    try { client.connection.stream.destroy(); } catch { logFailure('SOCKET_CLOSE', false); }
-    // 풀에서 연결 제거
     try {
-      await bounded(
-        () => runner.releasePostgresConnection(new Error('검수 연결 폐기')),
-        CLEANUP_WAIT_MS
-      );
+      await discardPostgresConnection(runner, client, {
+        reason: new Error('검수 연결 폐기'),
+        timeoutError,
+        onSocketError: () => logFailure('SOCKET_CLOSE', false),
+      });
     } catch (error) { logFailure('DISCARD', error === timeoutError); }
   }
 
@@ -123,7 +98,7 @@ async function runReviewOnce<T>(
   try {
     // [1단계] 제한 시간 내에 DB 커넥션 확보
     await bounded(async () => {
-      const acquired: ReviewPgClient = await runner.connect();
+      const acquired: PostgresClient = await runner.connect();
       client = acquired;
       if (stopped) { await discard(); throw timeoutError; }
     }, CONNECTION_WAIT_MS);
@@ -174,7 +149,7 @@ async function runReviewOnce<T>(
         await discard();
       }
     }
-    let commitOutcome: ReviewExecutionError['commitOutcome'] = 'UNKNOWN';
+    let commitOutcome: AdminWriteError['commitOutcome'] = 'UNKNOWN';
     if (!writesStarted) {
       // 저장을 시작하기 전에 실패한 경우
       commitOutcome = 'NOT_COMMITTED';
@@ -187,7 +162,7 @@ async function runReviewOnce<T>(
     }
     // COMMIT 응답 유실 뒤 ROLLBACK 성공만으로는 미반영을 확정할 수 없음
     if (commitOutcome === 'UNKNOWN' && !stopped) await discard();
-    throw new ReviewExecutionError(failedStage, commitOutcome,
+    throw new AdminWriteError(failedStage, commitOutcome,
       error === timeoutError ? 'OPERATION_TIMEOUT' : 'OPERATION_FAILED', rollbackConfirmed, error);
   } finally {
     // 성공 확정 뒤 반환 실패는 결과를 바꾸지 않고 안전한 로그와 연결 폐기로 처리

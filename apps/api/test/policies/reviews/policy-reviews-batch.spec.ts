@@ -3,11 +3,11 @@ import type { BatchReviewItem, ReviewActionResponse } from '@youth-kkultong/shar
 import { PolicyReviewsBatchService } from '../../../src/modules/policies/services/reviews/policy-reviews-batch.service';
 import type { PolicyReviewApprovalService } from '../../../src/modules/policies/services/reviews/policy-review-approval.service';
 import type { PolicyReviewRejectionService } from '../../../src/modules/policies/services/reviews/policy-review-rejection.service';
-import { ReviewExecutionError } from '../../../src/modules/policies/types/policy-review-execution.types';
+import { AdminWriteError } from '../../../src/modules/policies/types/admin-write.types';
 
 /** 공개 결과에 내부 SQL 원문이 섞이지 않는지 확인할 오류 준비 */
 function failure(cause: unknown, outcome: 'NOT_COMMITTED' | 'UNKNOWN' = 'NOT_COMMITTED') {
-  return new ReviewExecutionError('WRITE', outcome, 'OPERATION_FAILED', outcome === 'NOT_COMMITTED', cause);
+  return new AdminWriteError('WRITE', outcome, 'OPERATION_FAILED', outcome === 'NOT_COMMITTED', cause);
 }
 /** 후보별 성공 응답 준비 */
 function success(id: string): ReviewActionResponse {

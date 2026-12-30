@@ -21,7 +21,7 @@ describe('정책 읽기의 실제 PostgreSQL 검증', () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
     dataSource = createDataSource(environment).setOptions({
-      schema, entities: [Policy],
+      schema,
       extra: { options: `-c timezone=${environment.TZ} -c search_path=${schema}` },
     });
     await dataSource.initialize();
@@ -131,7 +131,7 @@ describe('정책 읽기의 실제 PostgreSQL 검증', () => {
     });
     await seed({ externalId: policy.externalId, source: 'gov24' });
     const query = jest.spyOn(runner, 'query');
-    expect(await repository.findById(runner.manager, policy.id)).toEqual(policy);
+    expect(await repository.findById(runner.manager, policy.id)).toEqual({ ...policy, representativePolicyId: null });
     expect(query).toHaveBeenCalledTimes(1);
     const [sql, parameters] = query.mock.calls[0];
     expect(sql).not.toContain(policy.id);

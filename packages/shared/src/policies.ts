@@ -66,6 +66,7 @@ export interface PolicySearchResponse {
 }
 
 export interface PolicyDetail extends PolicyCard {
+  representativePolicyId: string | null;
   source: string;
   externalId: string;
   description: string | null;

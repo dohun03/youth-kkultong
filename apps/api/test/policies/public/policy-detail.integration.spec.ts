@@ -67,7 +67,7 @@ describe('정책 상세 API 통합', () => {
   it('정상 상세는 긴 설명·조건·신청기간·링크를 공용 계약으로 반환한다', async () => {
     const row = await seed();
     await request(app.getHttpServer()).get(`/api/v1/policies/${row.id}`).expect(200).expect({
-      id: row.id, title: '상세 정책', category: '주거', subcategory: '주거지원',
+      id: row.id, representativePolicyId: null, title: '상세 정책', category: '주거', subcategory: '주거지원',
       benefitPreview: row.benefitText, descriptionPreview: row.description, applicationStatus: 'OPEN', applicationPeriodText: '20261001 ~ 20261031',
       applicationEndDate: '2026-10-31', viewCount: 12, score: 0, tags: [], source: 'youthcenter', externalId: '000001',
       description: row.description, benefitText: row.benefitText, ageRangeText: '19~34세',

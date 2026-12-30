@@ -1,3 +1,4 @@
+import { AdminDuplicatesController } from './controllers/admin-duplicates.controller';
 import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
@@ -21,7 +22,7 @@ export class AdminModule {
     return {
       module: AdminModule,
       imports: [PoliciesModule, IngestionModule],
-      controllers: [AdminReviewsController, AdminSourcePoliciesController, AdminIngestionController],
+      controllers: [AdminDuplicatesController, AdminReviewsController, AdminSourcePoliciesController, AdminIngestionController],
       providers: [
         { provide: AdminCredentialsService, useValue: new AdminCredentialsService(credentials) },
         { provide: AdminCookieService, useValue: new AdminCookieService(credentials.username, cookie) },

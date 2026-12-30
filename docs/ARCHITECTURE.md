@@ -140,7 +140,9 @@ flowchart LR
 | `apps/api/src/database/` · `common/` | DB 연결·Migration·지역 시드와 공통 설정·오류·로깅 |
 | `packages/shared/` | API 요청·응답 타입, Zod 검증과 공용 함수 |
 
-엔티티와 Repository는 소유 모듈에 둔다. `shared`에는 DB 엔티티 대신 API 요청·응답 타입을 둔다. Policies는 `services/`와 `rules/`에서 `public/`·`collection/`·`reviews/`로 업무를 나누고, 응답 조립은 `responses/`, 내부 모델은 `types/`에 둔다. 기존 파일명·클래스·함수 이름을 유지한다.
+엔티티와 Repository는 소유 모듈에 둔다. `shared`에는 DB 엔티티 대신 API 요청·응답 타입을 둔다. Policies는 `services/`와 `rules/`에서 공개 조회(`public/`), 수집(`collection/`), 내용 검수(`reviews/`), 중복 판단과 그룹 편집(`duplicates/`)으로 업무를 나눈다. 수집 시 중복 근거를 계산하는 규칙은 `rules/collection/`에 둔다. 응답 조립은 `responses/`, 내부 모델은 `types/`에 둔다. 기존 파일명·클래스·함수 이름을 유지한다.
+
+내용 승인과 거절, 중복 판단과 그룹 편집은 `policies/services/admin-write-transaction.ts`에서 관리자 쓰기 트랜잭션을 공유한다. 수집은 출처별 세션을 유지하며 별도 트랜잭션으로 저장한다. 두 경로는 `database/postgres-error.ts`의 충돌 판별과 `database/postgres-connection.ts`의 대기 시간 제한 및 연결 폐기를 공유한다.
 
 ## 7. 실행·배포와 보안
 
