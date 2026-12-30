@@ -87,13 +87,11 @@ export function groupSnapshot(group: PolicyDuplicateGroup, members: DuplicateMem
 }
 
 /** 활성 그룹의 대표 버전과 구성원별 목록 노출을 결정 */
-export function updateActiveGroup(
-  group: PolicyDuplicateGroup, members: DuplicateMember[], representative?: DuplicateMember,
-) {
+export function updateActiveGroup(group: PolicyDuplicateGroup, members: DuplicateMember[], representative?: DuplicateMember) {
   // 다른 구성원만 해제하면 수집으로 최신 해시가 바뀌어도 기존에 지정한 대표 버전을 보존
   if (representative) {
     group.representativeSourcePolicyId = representative.id;
-    // 선택한 원본 버전이 이미 승인됐으면 즉시 노출을 전환하고, 아니면 승인 대기
+    // 해당 대표가 이미 승인됐으면 즉시 노출, 아니면 승인 대기 (기존 노출 유지)
     group.pendingRepresentativeContentHash = representative.publishedHash === representative.contentHash
       ? null : representative.contentHash;
   }
@@ -117,7 +115,7 @@ export function closeGroup(group: PolicyDuplicateGroup) {
   group.pendingRepresentativeContentHash = null;
 }
 
-/** 그룹을 떠난 원본의 독립 노출 복구 */
+/** 해당 구성원의 그룹 소속을 제거하고 목록 숨김을 해제 */
 export function detachMember(member: DuplicateMember) {
   member.duplicateGroupId = null;
   member.duplicateHidden = false;
