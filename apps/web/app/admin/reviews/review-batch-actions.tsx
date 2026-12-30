@@ -169,10 +169,11 @@ export function ReviewBatchActions({ selectedItems, onComplete }: {
   }
 
   /** 확인한 대상을 한 번 전송하고 30초 뒤에도 응답이 없으면 확인 필요 결과로 보존 */
-  async function submit(): Promise<void> {
+  async function submit(form: HTMLFormElement): Promise<void> {
     if (!confirmation || pending.current || Date.now() < retryAt) return;
     const items = confirmation.targets.map(({ id, contentHash, baseContentHash }) => ({ id, contentHash, baseContentHash }));
-    const parsed = confirmation.action === 'reject' ? batchRejectSchema.safeParse({ items, reason }) : batchReviewSchema.safeParse({ items });
+    const confirmYouthRelevance = new FormData(form).has('confirmYouthRelevance');
+    const parsed = confirmation.action === 'reject' ? batchRejectSchema.safeParse({ items, reason }) : batchReviewSchema.safeParse({ items, confirmYouthRelevance });
     if (!parsed.success) {
       setError(confirmation.action === 'reject' && !batchRejectSchema.shape.reason.safeParse(reason).success
         ? '거절 사유를 앞뒤 공백 제외 1~1000자로 입력해 주세요.' : '선택한 후보 정보를 확인하지 못했습니다. 취소 후 목록을 새로고침해 주세요.');
@@ -243,9 +244,11 @@ export function ReviewBatchActions({ selectedItems, onComplete }: {
       <h3 id="batch-confirm-title">선택 {confirmation.targets.length.toLocaleString('ko-KR')}건 {confirmation.action === 'approve' ? '승인' : '거절'} 확인</h3>
       <p id="batch-confirm-impact">{confirmation.action === 'approve' ? '선택한 후보를 승인하면 검수한 내용이 공개에 반영됩니다.' : '선택한 후보 모두에 같은 거절 사유가 저장되며 현재 공개본을 유지합니다.'}</p>
       {confirmation.action === 'reject' && <p className="review-warning">거절한 내용과 같은 해시가 다시 수집돼도 자동으로 검수 대기에 등록되지 않습니다. 다른 내용으로 변경되면 새 검수 대상이 될 수 있습니다.</p>}
-      <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <form onSubmit={(event) => { event.preventDefault(); void submit(event.currentTarget); }}>
         <fieldset disabled={submitting}>
           <legend className="admin-table-caption">일괄 검수 확인</legend>
+          {confirmation.action === 'approve' && <label><input type="checkbox" name="confirmYouthRelevance" required />
+            선택한 모든 정책에서 청년이 신청하거나 직접 혜택을 받을 수 있음을 확인했습니다.</label>}
           {confirmation.action === 'reject' && <>
             <label htmlFor="batch-reason">공통 거절 사유 (필수, 1~1000자)</label>
             <textarea ref={reasonRef} id="batch-reason" rows={5} value={reason} aria-invalid={Boolean(error)}

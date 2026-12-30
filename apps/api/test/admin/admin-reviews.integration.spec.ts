@@ -122,6 +122,7 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
       id: row.id, sourcePolicyId: row.sourcePolicyId, source: 'youthcenter', externalId: row.rawSnapshot.plcyNo,
       title: '검수 제목', kind: 'NEW', status: 'PENDING', contentHash: row.contentHash, baseContentHash: null,
       createdAt: createdAt.toISOString(), closedAt: null, reviewedBy: null, rejectionReason: null, supersededReason: null,
+      categories: [], qualityWarningCount: 3, duplicateSummary: { unresolvedCount: 0, relatedCount: 0 },
       importance: null, unclassifiedFields: [], classificationWarning: null,
     }], pagination: { page: 1, limit: 20, total: 1, totalPages: 1 } });
     expect(response.headers['cache-control']).toBe('no-store');
@@ -247,8 +248,15 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     const response = await detail(row.id).expect(200);
     expect(response.body).toEqual({
       review: (await list().expect(200)).body.items[0], base: null,
+      canApprove: true, approvalBlockedReason: null, duplicateRelations: [],
+      qualityWarnings: [
+        { code: 'APPLICATION_PERIOD_REVIEW', fields: ['aplyPrdSeCd', 'aplyYmd'], message: '신청기간을 원문에서 확인하세요.' },
+        { code: 'MISSING_VALUE', fields: ['addAplyQlfcCndCn', 'plcyExplnCn', 'plcySprtCn'], message: '표시에 필요한 원본 값이 비어 있습니다.' },
+        { code: 'NO_LINK', fields: ['aplyUrlAddr', 'refUrlAddr1', 'refUrlAddr2'], message: '표시할 신청 또는 출처 링크가 없습니다.' },
+      ],
+      latestSourceWarnings: response.body.qualityWarnings,
       target: { contentHash: row.contentHash, raw: row.rawSnapshot }, currentPublished: null,
-      latestSource: { contentHash: row.contentHash, viewCount: 10, lastCollectedAt: createdAt.toISOString(), missingCount: 0 },
+      latestSource: { contentHash: row.contentHash, lastCollectedAt: createdAt.toISOString(), missingCount: 0 },
       latestPendingReviewId: row.id, canReview: true,
       changedFields: ['plcyNm', 'plcyNo', 'unknown'].map((key) => ({
         key, beforeExists: false, afterExists: true, before: null, after: row.rawSnapshot[key],
@@ -261,12 +269,15 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     const row = await seed({ kind: 'CHANGED' });
     await connection.getRepository(SourcePolicy).update(row.sourcePolicyId, { viewCount: 999, missingCount: 3, lastCollectedAt: null });
     await connection.getRepository(Policy).update(row.basePolicyId!, { viewCount: 999 });
+    const { body } = await detail(row.id).expect(200);
+    expect(body.currentPublished).not.toHaveProperty('viewCount');
+    expect(body.latestSource).not.toHaveProperty('viewCount');
     const response = await detail(row.id).expect(200);
     expect(response.body).toMatchObject({
       base: { contentHash: row.baseContentHash, raw: row.baseRawSnapshot },
       target: { contentHash: row.contentHash, raw: row.rawSnapshot },
-      currentPublished: { id: row.basePolicyId, contentHash: row.baseContentHash, raw: row.baseRawSnapshot, viewCount: 999 },
-      latestSource: { contentHash: row.contentHash, viewCount: 999, missingCount: 3, lastCollectedAt: null },
+      currentPublished: { id: row.basePolicyId, contentHash: row.baseContentHash, raw: row.baseRawSnapshot },
+      latestSource: { contentHash: row.contentHash, missingCount: 3, lastCollectedAt: null },
       latestPendingReviewId: row.id, canReview: true,
       changedFields: [{ key: 'plcyNm', beforeExists: true, afterExists: true, before: '공개 기준 제목', after: '검수 제목' }],
     });
@@ -312,7 +323,7 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
       const afterResponse: AdminReviewDetail = (await detail(before.id).expect(200)).body;
       expect(afterResponse).toMatchObject({ review: { title: '당시 B', status: 'SUPERSEDED' },
         base: beforeResponse.base, target: beforeResponse.target, changedFields: beforeResponse.changedFields,
-        latestPendingReviewId: latest.id, canReview: false, latestSource: { contentHash: latest.contentHash, viewCount: 99 } });
+        latestPendingReviewId: latest.id, canReview: false, latestSource: { contentHash: latest.contentHash } });
       expect((await list({ status: 'PROCESSED', keyword: '당시 B', sourcePolicyId: before.sourcePolicyId }).expect(200)).body.pagination.total).toBe(1);
       expect((await list({ status: 'PROCESSED', keyword: '최신 C' }).expect(200)).body.items).toEqual([]);
       expect((await detail(latest.id).expect(200)).body).toMatchObject({ canReview: true, review: { title: '최신 C' } });
@@ -375,12 +386,12 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     const response = await detail(row.id).expect(200);
     expect(latestId).toBeDefined();
     expect(response.body).toMatchObject({ review: { status: 'PENDING' },
-      latestSource: { contentHash: row.contentHash, viewCount: 10 },
+      latestSource: { contentHash: row.contentHash },
       currentPublished: { contentHash: row.baseContentHash, raw: row.baseRawSnapshot },
       latestPendingReviewId: row.id, canReview: true });
     const after = await detail(row.id).expect(200);
     expect(after.body).toMatchObject({ review: { status: 'SUPERSEDED' },
-      latestSource: { contentHash: nextHash, viewCount: 99 }, currentPublished: { contentHash: nextHash },
+      latestSource: { contentHash: nextHash }, currentPublished: { contentHash: nextHash },
       latestPendingReviewId: latestId, canReview: false });
   });
 
@@ -461,11 +472,13 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
 
   it('CHANGED의 차이가 없으면 목록과 상세에 같은 HIGH 및 스냅샷 경고를 제공한다', async () => {
     const row = await seed({ kind: 'CHANGED' });
+    expect((await list().expect(200)).body.items[0].classificationWarning).toBeNull();
     await connection.query(`UPDATE "${schema}".policy_reviews SET base_raw_snapshot = raw_snapshot WHERE id = $1`, [row.id]);
     const fromList = (await list().expect(200)).body.items[0];
     const fromDetail = (await detail(row.id).expect(200)).body.review;
     expect(fromList).toEqual(fromDetail);
     expect(fromDetail).toMatchObject({ importance: 'HIGH', unclassifiedFields: [], classificationWarning: 'INVALID_REVIEW_SNAPSHOT' });
+    expect((await detail(row.id).expect(200)).body.canApprove).toBe(false);
   });
 
   it('101건 대기는 20/50/100건으로만 페이지를 나누고 이력도 같은 개수를 사용한다', async () => {

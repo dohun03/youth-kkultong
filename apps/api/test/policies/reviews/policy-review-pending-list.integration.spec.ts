@@ -174,6 +174,7 @@ describe('전체 검수 대기 조회 (T3-09~11)', () => {
       title: '후보 당시 제목', kind: 'CHANGED', status: 'PENDING', contentHash: row.contentHash,
       baseContentHash: row.baseContentHash, createdAt: at(0).toISOString(), closedAt: null,
       reviewedBy: null, rejectionReason: null, supersededReason: null,
+      categories: [], duplicateSummary: { unresolvedCount: 0, relatedCount: 0 }, qualityWarningCount: 3,
       importance: 'HIGH', unclassifiedFields: ['unknownField'], classificationWarning: null,
     });
   });

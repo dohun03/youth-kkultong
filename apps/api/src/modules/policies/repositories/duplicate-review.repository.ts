@@ -52,6 +52,17 @@ export class DuplicateReviewRepository {
     return query.orderBy('pair.updatedAt', 'DESC').addOrderBy('pair.id', 'ASC').getMany();
   }
 
+  /** 내용 검수 대상에 연결된 관계를 한 번에 조회하고 승인할 때는 ID 순서로 잠금 */
+  async reviewPairs(manager: EntityManager, ids: string[], lock: boolean) {
+    if (!ids.length) return [];
+    const query = manager.createQueryBuilder(PolicyDuplicateRelation, 'pair')
+      .select(['pair.id', 'pair.leftSourcePolicyId', 'pair.rightSourcePolicyId', 'pair.revision',
+        'pair.decision', 'pair.needsReview', 'pair.isCandidate', 'pair.evidence', 'pair.updatedAt'])
+      .where('pair.leftSourcePolicyId = ANY(:ids) OR pair.rightSourcePolicyId = ANY(:ids)', { ids });
+    if (lock) return query.orderBy('pair.id', 'ASC').setLock('pessimistic_write').getMany();
+    return query.orderBy('pair.updatedAt', 'DESC').addOrderBy('pair.id', 'ASC').getMany();
+  }
+
   /** 동일 정책으로 확정한 관계를 다시 검토해야 하는 그룹의 ID만 조회 */
   async findRecheckGroupIds(manager: EntityManager) {
     // 같은 그룹의 A-B가 재검수 중이면 미판정 후보 B-C도 대기(PENDING)로 표시

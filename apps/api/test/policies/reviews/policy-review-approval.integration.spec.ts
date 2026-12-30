@@ -84,7 +84,7 @@ describe('검수 승인과 공개 반영 트랜잭션', () => {
     if (kind === 'CHANGED') await seedMigratedPolicies(connection, [raw('이전 공개 내용')]);
     await collect([raw()]);
     const review = await connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
-    const request: ReviewActionRequest = { contentHash: review.contentHash, baseContentHash: review.baseContentHash };
+    const request: ReviewActionRequest = { confirmYouthRelevance: true, contentHash: review.contentHash, baseContentHash: review.baseContentHash };
     return { review, request };
   }
 
@@ -258,7 +258,8 @@ describe('검수 승인과 공개 반영 트랜잭션', () => {
     await service.approve(review.id, request, actor);
     expect(statements.some((sql) => sql === 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED')).toBe(true);
     const locks = statements.filter((sql) => sql.includes('FOR UPDATE'));
-    expect(locks).toHaveLength(3);
+    expect(locks).toHaveLength(4);
+    expect(locks[3]).toContain('"policy_duplicate_relations"');
     expect(locks[0]).toContain('"source_policies"');
     expect(locks[1]).toContain('"policy_reviews"');
     expect(locks[2]).toContain('"policies"');

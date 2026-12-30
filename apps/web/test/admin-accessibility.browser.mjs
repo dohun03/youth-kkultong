@@ -63,9 +63,9 @@ function fixture() {
       contentHash: target.contentHash, baseContentHash: base.contentHash, createdAt: '2026-11-04T05:05:00.000Z',
       closedAt: null, reviewedBy: null, rejectionReason: null, supersededReason: null,
       importance: 'HIGH', unclassifiedFields: ['unknownAdded', 'unknownNested', 'unknownRemoved'], classificationWarning: null },
-    base, target, currentPublished: { ...structuredClone(base), id: publicId, viewCount: 80 },
-    latestSource: { contentHash: target.contentHash, viewCount: 99, lastCollectedAt: '2026-11-04T05:10:00.000Z', missingCount: 0 },
-    changedFields: [], latestPendingReviewId: reviewId, canReview: true,
+    base, target, currentPublished: { ...structuredClone(base), id: publicId },
+    latestSource: { contentHash: target.contentHash, lastCollectedAt: '2026-11-04T05:10:00.000Z', missingCount: 0 },
+    changedFields: [], latestPendingReviewId: reviewId, canReview: true, canApprove: true,
   };
   value.changedFields = ['plcyNm', 'plcyExplnCn', 'unknownAdded', 'unknownRemoved', 'unknownNested'].sort().map((key) => field(value, key));
   return value;
@@ -93,8 +93,8 @@ function closeReview(value, action, reason = null) {
   value.review.reviewedBy = 'fixture-reviewer';
   value.review.rejectionReason = reason;
   value.latestPendingReviewId = null;
-  value.canReview = false;
-  if (action === 'approve') value.currentPublished = { ...structuredClone(value.target), id: publicId, viewCount: 99 };
+  value.canReview = false; value.canApprove = false;
+  if (action === 'approve') value.currentPublished = { ...structuredClone(value.target), id: publicId };
 }
 
 /** 처리 요청과 재조회 순서를 기록하며 응답 유실 등의 실패를 주입 */
@@ -159,6 +159,7 @@ for (const action of ['approve', 'reject']) {
       });
       await page.getByRole('button', { name: action === 'approve' ? '승인' : '거절', exact: true }).click();
       if (action === 'reject') await page.getByLabel('거절 사유 (필수, 1~1000자)', { exact: true }).fill('사유 원문');
+      if (action === 'approve') await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: action === 'approve' ? '승인 확정' : '거절 확정', exact: true }).focus();
       await page.keyboard.press('Enter');
       await page.getByText(`처리가 끝난 검수 이력입니다. 상태: ${action === 'approve' ? '승인됨' : '거절됨'}`, { exact: true }).waitFor();
@@ -182,6 +183,7 @@ test('처리 후 재조회 실패는 오류에 초점을 연결하고 GET 재시
       return false;
     });
     await page.getByRole('button', { name: '승인', exact: true }).click();
+    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     const error = page.getByRole('heading', { name: '상세를 불러오지 못했습니다', exact: true });
     await error.waitFor();
@@ -220,6 +222,7 @@ test('승인 응답 유실 뒤 상세의 401도 로그인으로 이동하고 POS
       return false;
     });
     await page.getByRole('button', { name: '승인', exact: true }).click();
+    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     await page.waitForURL('**/admin/login');
     assert.deepEqual(calls, ['GET', 'POST', 'GET']);
@@ -240,6 +243,7 @@ for (const committed of [false, true]) {
       try {
         await page.clock.install();
         await page.getByRole('button', { name: '승인', exact: true }).click();
+        await page.locator('input[name="confirmYouthRelevance"]').check();
         await page.getByRole('button', { name: '승인 확정', exact: true }).click();
         await page.getByText('처리 중입니다. 완료 후 상세 상태를 다시 확인합니다.', { exact: true }).waitFor();
         await page.clock.fastForward(15010);
@@ -263,10 +267,11 @@ test('409로 대체된 후보를 갱신하고 최신 후보 링크에서 다시 
     await page.route(`**/api/v1/admin/reviews/${nextId}`, (route) => route.fulfill({ json: latest }));
     const { calls } = await processingPage(page, async (route, value) => {
       value.review.status = 'SUPERSEDED'; value.review.closedAt = '2026-11-04T09:00:00Z'; value.review.supersededReason = 'SOURCE_CHANGED';
-      value.latestPendingReviewId = nextId; value.latestSource.contentHash = 'c'.repeat(64); value.canReview = false;
+      value.latestPendingReviewId = nextId; value.latestSource.contentHash = 'c'.repeat(64); value.canReview = false; value.canApprove = false;
       await route.fulfill({ status: 409, json: { code: 'REVIEW_NOT_PENDING' } });
     });
     await page.getByRole('button', { name: '승인', exact: true }).click();
+    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     await page.getByRole('status').filter({ hasText: '후보의 내용 또는 처리 상태가 변경되었습니다.' }).waitFor();
     await expectFocus(page.locator('.admin-review-detail > [role="status"]').filter({ hasText: '후보의 내용 또는 처리 상태가 변경되었습니다.' }));

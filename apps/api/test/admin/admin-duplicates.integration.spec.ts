@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
-import type { DuplicateDetail, DuplicateSummary, DuplicateGroupView } from '@youth-kkultong/shared';
+import type { AdminReviewDetail, ReviewListItem, DuplicateDetail, DuplicateSummary, DuplicateGroupView } from '@youth-kkultong/shared';
 import type { DataSource } from 'typeorm';
 import request from 'supertest';
 import { loadEnvironment } from '../../src/common/environment';
@@ -118,6 +118,177 @@ describe('관리자 중복 관계와 공개 대표', () => {
     expect(result.body).toMatchObject({ id, representativePolicyId });
     expect(result.body).not.toHaveProperty('rawJson');
   }
+
+  const reviews = '/api/v1/admin/reviews';
+  const submit = (path: string, body: object) => http().post(reviews + '/' + path)
+    .set('Origin', origin).set('Cookie', cookie).send(body);
+  const hashes = ({ contentHash, baseContentHash }: ReviewListItem) => ({ contentHash, baseContentHash });
+  const approve = (row: ReviewListItem) => submit(row.id + '/approve', { ...hashes(row), confirmYouthRelevance: true });
+  const inspect = async (id: string): Promise<AdminReviewDetail> => (await get(reviews + '/' + id).expect(200)).body;
+
+  it('미확인 중복은 승인만 제한하며 거절과 다른 후보의 일괄 승인은 허용한다', async () => {
+    await collect('youthcenter', [youth('A'), youth('B'), youth('C', {
+      plcyNm: '독립 주택 임차료', refUrlAddr1: null, lclsfNm: '주거', aplyUrlAddr: 'javascript:void(0)',
+    })]);
+    const blocked = (await get(reviews + '?duplicateState=UNRESOLVED').expect(200)).body;
+    expect(blocked.pagination.total).toBe(2);
+    const [a, b] = blocked.items;
+    const c = (await get(reviews + '?category=HOUSING&quality=HAS_WARNING&duplicateState=NONE').expect(200)).body.items[0];
+    expect((await inspect(c.id)).qualityWarnings.map((item) => item.code)).toContain('INVALID_LINK');
+    expect(await inspect(a.id)).toMatchObject({ canReview: true, canApprove: false, approvalBlockedReason: 'UNRESOLVED_DUPLICATES' });
+    await submit(a.id + '/approve', hashes(a)).expect(400);
+    expect((await approve(a).expect(409)).body.code).toBe('UNRESOLVED_DUPLICATES');
+    const items = [a, c].map((row) => ({ id: row.id, ...hashes(row) }));
+    await submit('batch-approve', { items, confirmYouthRelevance: false }).expect(400);
+    const result = await submit('batch-approve', { items, confirmYouthRelevance: true }).expect(200);
+    expect(result.body.items).toMatchObject([{ outcome: 'CONFLICT', code: 'UNRESOLVED_DUPLICATES' }, { outcome: 'SUCCESS' }]);
+    await submit(b.id + '/reject', { ...hashes(b), reason }).expect(200);
+    expect((await submit('batch-status', { ids: [a.id, b.id, c.id] }).expect(200)).body.items)
+      .toMatchObject([{ status: 'PENDING' }, { status: 'REJECTED' }, { status: 'APPROVED' }]);
+  });
+
+  it('A가 공개된 동안 B를 대표로 지정하고 지정 버전의 승인과 동시에 목록을 전환한다', async () => {
+    const ab = await confirm((await setup('AB', 'A'))[0], 'A');
+    const a = side(ab, 'A');
+    const b = side(ab, 'B');
+    const row = (await inspect(b.pendingReviewId!)).review;
+    expect(await visible()).toEqual(['지원사업 A']);
+    const decision = { action: 'SET_REPRESENTATIVE', revision: a.group!.revision, ...rep(ab, 'B') };
+    const url = groupPath + '/' + a.groupId;
+    const pending = (await decide(url, decision).expect(200)).body;
+    expect(await visible()).toEqual(['지원사업 A']);
+    await decide(url, decision).expect(409);
+    const approved = (await approve(row).expect(200)).body;
+    expect(await visible()).toEqual(['지원사업 B']);
+    expect(await group(a.groupId!)).toMatchObject({ revision: pending.revision + 1, pendingRepresentativeContentHash: null });
+    await published(a.policyId!, approved.policyId);
+    await published(approved.policyId, null);
+  });
+
+  it.each(['거절', '대체'])('대기 대표 B의 지정 버전을 %s하면 A의 노출을 유지한다', async (mode) => {
+    const ab = await confirm((await setup('AB', 'A'))[0], 'B');
+    const row = (await inspect(side(ab, 'B').pendingReviewId!)).review;
+    if (mode === '거절') await submit(row.id + '/reject', { ...hashes(row), reason }).expect(200);
+    else {
+      await collect('youthcenter', [youth('A'), youth('B', { plcyKywdNm: '새 키워드' })]);
+      await approve(row).expect(409);
+      const latest = await inspect((await inspect(row.id)).latestPendingReviewId!);
+      await approve(latest.review).expect(200);
+    }
+    expect(await visible()).toEqual(['지원사업 A']);
+  });
+
+  it('세 후보를 한 줄로 묶고 필터에서 빠진 대표와 내부 미판정 쌍을 구분한다', async () => {
+    const pairs = await setup('ABC', '');
+    await confirm(pair(pairs, 'A', 'B'), 'A');
+    const ac = await confirm(pair(pairs, 'A', 'C'), 'A');
+    const a = side(ac, 'A');
+    expect(await visible()).toEqual([]);
+    const page = (await get(reviews + '?duplicateState=RESOLVED').expect(200)).body;
+    expect(page.pagination.total).toBe(1);
+    expect(page.items[0].duplicateGroup).toEqual({ id: a.groupId, pendingCount: 3,
+      representativeTitle: '지원사업 A', representativeReviewId: a.pendingReviewId });
+    const filtered = (await get(reviews + '?keyword=B').expect(200)).body.items[0];
+    expect(filtered.duplicateGroup).toMatchObject({ pendingCount: 1, representativeReviewId: null });
+    const expanded = (await get(reviews + '?duplicateGroupId=' + a.groupId).expect(200)).body;
+    expect(expanded.items).toHaveLength(3);
+    const b = await inspect(filtered.id);
+    expect(b.canApprove).toBe(true);
+    expect(b.duplicateRelations.map(({ state }) => state)).toContain('SAME_GROUP');
+    await approve(b.review).expect(200);
+    expect(await visible()).toEqual([]);
+    await approve((await inspect(a.pendingReviewId!)).review).expect(200);
+    expect(await visible()).toEqual(['지원사업 A']);
+    await approve((await inspect(side(ac, 'C').pendingReviewId!)).review).expect(200);
+    expect(await visible()).toEqual(['지원사업 A']);
+  });
+
+  it('정부24의 경고, 분야, 공개 UUID, 변경 차이와 거절 후 누락을 확인한다', async () => {
+    const common = { 서비스ID: 'G07', 서비스명: '월세 지원' };
+    const raw = {
+      serviceList: { ...common, 서비스분야: '주거·자립', 조회수: 1, 등록일시: '잘못된 시각' },
+      serviceDetail: { ...common, 지원대상: '청년', 온라인신청사이트URL: '잘못된 주소' },
+      supportConditions: { ...common, JA0110: 39, JA0111: 19 },
+    };
+    await collect('gov24', [transformGov24CollectionPolicy(raw)]);
+    const query = '?source=gov24&category=HOUSING&keyword=월세';
+    const row = (await get(reviews + query + '&quality=HAS_WARNING').expect(200)).body.items[0];
+    const first = await inspect(row.id);
+    expect(first.review).toEqual(row);
+    expect(first.qualityWarnings).toHaveLength(row.qualityWarningCount);
+    expect(first.qualityWarnings.map(({ code }) => code)).toEqual(expect.arrayContaining(['INVALID_LINK', 'INVALID_VALUE']));
+    expect(first.canApprove).toBe(true);
+    const id = (await approve(row).expect(200)).body.policyId;
+    const publicRows = await db.query('SELECT id, categories, target_text, condition_states FROM policies');
+    expect(publicRows).toEqual([{ id, categories: ['HOUSING'], target_text: '청년',
+      condition_states: { age: 'UNKNOWN', region: 'UNKNOWN', job: 'UNKNOWN', school: 'UNKNOWN' } }]);
+    const next = { ...raw, serviceList: { ...raw.serviceList, 조회수: -1 },
+      serviceDetail: { ...raw.serviceDetail, 선정기준: null } };
+    await collect('gov24', [transformGov24CollectionPolicy(next)]);
+    const changed = (await get(reviews + query).expect(200)).body.items[0];
+    const current = await inspect(changed.id);
+    expect(current.review).toEqual(changed);
+    expect(current.review.importance).toBe('HIGH');
+    const previous = await inspect(row.id);
+    expect(previous.qualityWarnings).toEqual(first.qualityWarnings);
+    expect(previous.latestSourceWarnings).toEqual(current.qualityWarnings);
+    expect(previous.latestSourceWarnings).not.toEqual(previous.qualityWarnings);
+    expect(current.changedFields).toEqual([{ key: 'serviceDetail.선정기준', beforeExists: false, afterExists: true, before: null, after: null }]);
+    await submit(changed.id + '/reject', { ...hashes(changed), reason }).expect(200);
+    expect((await inspect(row.id)).currentPublished).toEqual({ id, raw, contentHash: row.contentHash });
+    expect((await get(reviews + query + '&status=PROCESSED').expect(200)).body.pagination.total).toBe(2);
+    await collect('gov24', [transformGov24CollectionPolicy({
+      serviceList: { 서비스명: '대체', 서비스ID: 'G08' }, serviceDetail: { 서비스ID: 'G08' }, supportConditions: { 서비스ID: 'G08' },
+    })]);
+    expect((await get('/api/v1/admin/source-policies/missing?source=gov24').expect(200)).body.items)
+      .toMatchObject([{ externalId: 'G07', policyId: id }]);
+    expect((await get('/api/v1/admin/source-policies/missing?source=youthcenter').expect(200)).body.items).toEqual([]);
+  });
+
+  it('대표 승인 직후 이력 저장이 실패하면 공개본, 그룹 버전과 두 원본의 노출을 함께 되돌린다', async () => {
+    const ab = await confirm((await setup('AB', 'A'))[0], 'B');
+    const b = side(ab, 'B');
+    const row = (await inspect(b.pendingReviewId!)).review;
+    const before = await group(b.groupId!);
+    await db.query("ALTER TABLE policy_reviews ADD CONSTRAINT block_approval CHECK (status <> 'APPROVED')");
+    try {
+      await approve(row).expect(500);
+      expect(await group(b.groupId!)).toEqual(before);
+      expect(await visible()).toEqual(['지원사업 A']);
+      expect(await inspect(row.id)).toMatchObject({ currentPublished: null, canApprove: true });
+    } finally {
+      await db.query('ALTER TABLE policy_reviews DROP CONSTRAINT block_approval');
+    }
+  });
+
+  it('대표 변경과 하위 승인 요청의 순서에 관계없이 승인된 새 대표만 노출한다', async () => {
+    const ab = await confirm((await setup('AB', 'A'))[0], 'A');
+    const b = side(ab, 'B');
+    const row = (await inspect(b.pendingReviewId!)).review;
+    const [approval] = await Promise.all([
+      approve(row).expect(200),
+      decide(groupPath + '/' + b.groupId, { action: 'SET_REPRESENTATIVE', revision: b.group!.revision, ...rep(ab, 'B') }).expect(200),
+    ]);
+    expect(await visible()).toEqual(['지원사업 B']);
+    expect(await group(b.groupId!)).toMatchObject({ pendingRepresentativeContentHash: null, representativePolicyId: approval.body.policyId });
+    await published(side(ab, 'A').policyId!, approval.body.policyId);
+  });
+
+  it('A의 기존 공개 UUID를 유지하며 새 대표 A의 승인으로 B와 C의 목록만 숨긴다', async () => {
+    const pairs = await setup('ABC');
+    await collect('youthcenter', [youth('A', { plcyExplnCn: '새 소개' }), youth('B'), youth('C')]);
+    const ab = await confirm(pair(pairs, 'A', 'B'), 'A');
+    const ac = await confirm(pair(pairs, 'A', 'C'), 'A');
+    const a = side(ac, 'A');
+    const pending = await inspect(a.pendingReviewId!);
+    expect(pending.currentPublished!.id).toBe(a.policyId);
+    expect(await visible()).toEqual(['지원사업 A', '지원사업 B', '지원사업 C']);
+    expect((await approve(pending.review).expect(200)).body.policyId).toBe(a.policyId);
+    expect(await visible()).toEqual(['지원사업 A']);
+    await published(side(ab, 'B').policyId!, a.policyId);
+    await published(side(ac, 'C').policyId!, a.policyId);
+    expect((await inspect(pending.review.id)).currentPublished!.raw.plcyExplnCn).toBe('새 소개');
+  });
 
   it('A의 예전 승인본과 새 대표 대기, 즉시 전환, 후임 지정과 종료를 구분한다', async () => {
     const items = await setup('ABC');

@@ -52,7 +52,7 @@ describe.each(['approve', 'reject'] as const)('일괄 호출용 %s 실행 경계
   /** 같은 공개 메서드의 마지막 옵션만 일괄 모드로 지정 */
   function processReview(review: PolicyReview) {
     const input = { contentHash: review.contentHash, baseContentHash: review.baseContentHash };
-    return action === 'approve' ? approval.approve(review.id, input, 'batch-reviewer', { batch: true })
+    return action === 'approve' ? approval.approve(review.id, { ...input, confirmYouthRelevance: true }, 'batch-reviewer', { batch: true })
       : rejection.reject(review.id, { ...input, reason: ' 공통 사유 ' }, 'batch-reviewer', { batch: true });
   }
   /** 저장 직후 실패를 주입해 앞선 공개 저장까지 롤백하는지 확인 */

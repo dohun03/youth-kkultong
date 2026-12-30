@@ -69,7 +69,7 @@ describe.each(['approve', 'reject'] as const)('검수 %s의 DB 충돌 재시도'
   function processReview(review: PolicyReview) {
     const request = { contentHash: review.contentHash, baseContentHash: review.baseContentHash };
     return action === 'approve'
-      ? approval.approve(review.id, request, 'retry-reviewer')
+      ? approval.approve(review.id, { ...request, confirmYouthRelevance: true }, 'retry-reviewer')
       : rejection.reject(review.id, { ...request, reason: '재시도 검증 사유' }, 'retry-reviewer');
   }
 

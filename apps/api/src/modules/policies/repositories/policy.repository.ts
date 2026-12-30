@@ -125,6 +125,9 @@ export class PolicyRepository {
     // 공개 본문에 저장할 컬럼을 명시 (기존 정책의 식별자와 생성 시각을 보존)
     const values = {
       title: policy.title,
+      categories: policy.categories,
+      targetText: policy.targetText,
+      conditionStates: policy.conditionStates,
       category: policy.category,
       subcategory: policy.subcategory,
       description: policy.description,

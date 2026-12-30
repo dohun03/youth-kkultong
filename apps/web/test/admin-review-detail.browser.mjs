@@ -63,9 +63,9 @@ function fixture() {
       contentHash: target.contentHash, baseContentHash: base.contentHash, createdAt: '2026-11-04T05:05:00.000Z',
       closedAt: null, reviewedBy: null, rejectionReason: null, supersededReason: null,
       importance: 'HIGH', unclassifiedFields: ['unknownAdded', 'unknownNested', 'unknownRemoved'], classificationWarning: null },
-    base, target, currentPublished: { ...structuredClone(base), id: publicId, viewCount: 80 },
-    latestSource: { contentHash: target.contentHash, viewCount: 99, lastCollectedAt: '2026-11-04T05:10:00.000Z', missingCount: 0 },
-    changedFields: [], latestPendingReviewId: reviewId, canReview: true,
+    base, target, currentPublished: { ...structuredClone(base), id: publicId },
+    latestSource: { contentHash: target.contentHash, lastCollectedAt: '2026-11-04T05:10:00.000Z', missingCount: 0 },
+    changedFields: [], latestPendingReviewId: reviewId, canReview: true, canApprove: true,
   };
   value.changedFields = ['plcyNm', 'plcyExplnCn', 'unknownAdded', 'unknownRemoved', 'unknownNested'].sort().map((key) => field(value, key));
   return value;
@@ -81,7 +81,7 @@ async function showDetail(page, value = fixture()) {
   await page.getByRole('heading', { name: value.review.title, exact: true }).waitFor();
 }
 
-test('기준본과 변경본 및 최신 조회수를 분리하고 변경 항목만 한국어 이름으로 표시한다', async () => {
+test('기준본과 변경본을 조회수 없이 구분하고 변경 항목만 한국어 이름으로 표시한다', async () => {
   await withPage(async (page) => {
     const value = fixture();
     await showDetail(page, value);
@@ -89,8 +89,8 @@ test('기준본과 변경본 및 최신 조회수를 분리하고 변경 항목�
     const title = page.locator('[data-field="plcyNm"]');
     assert.ok((await title.locator('h4').textContent()).includes('정책 제목'));
     assert.deepEqual(await title.locator('pre').allTextContents(), ['기준 정책 A', '검수 정책 B']);
-    assert.ok((await page.locator('.review-facts').textContent()).includes('99회'));
-    assert.ok((await page.locator('.review-current').textContent()).includes('80회'));
+    assert.ok(!(await page.locator('.review-facts').textContent()).includes('조회수'));
+    assert.ok(!(await page.locator('.review-current').textContent()).includes('조회수'));
     assert.equal(await page.locator('[data-field="inqCnt"]').count(), 0);
     assert.equal(await page.locator('[data-field="zipCd"]').count(), 0);
     await page.getByLabel('전체 항목 보기', { exact: true }).check();
@@ -186,8 +186,8 @@ test('신규 승인 이력은 당시 기준본 없음과 현재 공개본을 별
     value.review.status = 'APPROVED';
     value.review.closedAt = '2026-11-04T06:00:00.000Z';
     value.review.reviewedBy = 'fixture-reviewer';
-    value.currentPublished = { ...structuredClone(value.target), id: publicId, viewCount: 99 };
-    value.canReview = false;
+    value.currentPublished = { ...structuredClone(value.target), id: publicId };
+    value.canReview = false; value.canApprove = false;
     value.latestPendingReviewId = null;
     value.changedFields = Object.keys(value.target.raw).filter((key) => key !== 'inqCnt').map((key) => field(value, key));
     await showDetail(page, value);
@@ -203,7 +203,7 @@ test('신규 승인 이력은 당시 기준본 없음과 현재 공개본을 별
 test('최신 원본이 달라진 과거 후보는 당시 스냅샷을 유지하고 최신 대기 후보로 연결한다', async () => {
   await withPage(async (page) => {
     const old = fixture();
-    old.canReview = false;
+    old.canReview = false; old.canApprove = false;
     old.latestSource.contentHash = 'c'.repeat(64);
     old.latestPendingReviewId = nextId;
     const latest = fixture();
@@ -226,7 +226,7 @@ test('최신 원본이 달라진 과거 후보는 당시 스냅샷을 유지하�
 test('현재 공개본이 바뀌어도 기준본을 바꾸지 않고 현재 공개 원문과 링크를 별도로 제공한다', async () => {
   await withPage(async (page) => {
     const value = fixture();
-    value.canReview = false;
+    value.canReview = false; value.canApprove = false;
     value.currentPublished.contentHash = 'c'.repeat(64);
     value.currentPublished.raw.plcyNm = '현재 공개 D';
     await showDetail(page, value);
@@ -242,7 +242,7 @@ test('현재 공개본이 바뀌어도 기준본을 바꾸지 않고 현재 공�
 test('공개 해시가 같아도 서버의 canReview=false를 따르고 누락만으로는 검수를 차단하지 않는다', async () => {
   await withPage(async (page) => {
     const value = fixture();
-    value.canReview = false;
+    value.canReview = false; value.canApprove = false;
     value.currentPublished.id = nextId;
     await showDetail(page, value);
     await page.getByText('현재 원본 또는 공개 기준이 이 후보와 일치하지 않습니다. 최신 상태를 다시 확인해 주세요.', { exact: true }).waitFor();
@@ -252,11 +252,10 @@ test('공개 해시가 같아도 서버의 canReview=false를 따르고 누락�
     const value = fixture();
     value.latestSource.missingCount = 3;
     value.latestSource.lastCollectedAt = null;
-    value.latestSource.viewCount = null;
     await showDetail(page, value);
     assert.ok((await page.locator('.review-warning').filter({ hasText: '최근 정상 수집에서 3회 연속' }).textContent()).includes('최근 정상 수집에서 3회 연속 확인되지 않았습니다.'));
     assert.ok((await page.locator('.review-facts').textContent()).includes('아직 실제 수집 기록 없음'));
-    assert.ok((await page.locator('.review-facts').textContent()).includes('확인되지 않음'));
+    assert.ok(!(await page.locator('.review-facts').textContent()).includes('조회수'));
     assert.equal(await page.getByRole('button', { name: '승인', exact: true }).isEnabled(), true);
   });
 });
@@ -270,7 +269,7 @@ for (const [status, label] of [['APPROVED', '승인됨'], ['REJECTED', '거절�
       value.review.reviewedBy = status === 'SUPERSEDED' ? null : 'fixture-reviewer';
       value.review.rejectionReason = status === 'REJECTED' ? '<script>거절 사유</script>\n 사유 원문 ' : null;
       value.review.supersededReason = status === 'SUPERSEDED' ? 'SOURCE_CHANGED' : null;
-      value.canReview = false;
+      value.canReview = false; value.canApprove = false;
       value.latestPendingReviewId = null;
       await showDetail(page, value);
       assert.equal(await page.locator('.review-detail-badges .admin-badge').textContent(), label);
@@ -407,9 +406,9 @@ function closeReview(value, status, reason = null) {
   value.review.reviewedBy = 'fixture-reviewer';
   value.review.closedAt = '2026-11-04T07:00:00.000Z';
   value.review.rejectionReason = reason;
-  value.canReview = false;
+  value.canReview = false; value.canApprove = false;
   value.latestPendingReviewId = null;
-  if (status === 'APPROVED') value.currentPublished = { ...structuredClone(value.target), id: publicId, viewCount: 99 };
+  if (status === 'APPROVED') value.currentPublished = { ...structuredClone(value.target), id: publicId };
 }
 
 for (const kind of ['CHANGED', 'NEW']) {
@@ -423,10 +422,11 @@ for (const kind of ['CHANGED', 'NEW']) {
       });
       await page.getByRole('button', { name: '승인', exact: true }).click();
       assert.equal(calls.length, 1);
+      await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: '승인 확정', exact: true }).click();
       await page.getByText('처리가 끝난 검수 이력입니다. 상태: 승인됨', { exact: true }).waitFor();
       assert.deepEqual(calls.map((call) => call.method), ['GET', 'POST', 'GET']);
-      assert.deepEqual(calls[1].body, { contentHash: 'b'.repeat(64), baseContentHash: kind === 'NEW' ? null : 'a'.repeat(64) });
+      assert.deepEqual(calls[1].body, { confirmYouthRelevance: true, contentHash: 'b'.repeat(64), baseContentHash: kind === 'NEW' ? null : 'a'.repeat(64) });
       assert.ok(calls[1].path.endsWith('/approve'));
       assert.ok((await page.locator('.review-facts').textContent()).includes('fixture-reviewer'));
       assert.ok((await page.locator('.review-facts').textContent()).includes('2026. 11. 04. 16:00'));
@@ -481,6 +481,7 @@ test('처리 중 연속 제출은 한 번만 전송하고 확인 폼과 새로�
     });
     try {
       await page.getByRole('button', { name: '승인', exact: true }).click();
+      await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('form', { name: '승인 확인', exact: true }).evaluate((form) => { form.requestSubmit(); form.requestSubmit(); });
       await page.getByRole('status').filter({ hasText: '처리 중입니다.' }).waitFor();
       for (const name of ['승인', '거절', '승인 확정', '취소', '새로고침']) {
@@ -499,10 +500,11 @@ for (const code of ['REVIEW_NOT_PENDING', 'REVIEW_CONTENT_CONFLICT', 'REVIEW_BAS
     await withPage(async (page) => {
       const calls = await actionScenario(page, fixture(), async (route, value) => {
         if (code === 'REVIEW_NOT_PENDING') closeReview(value, 'REJECTED', '다른 요청에서 처리됨');
-        else { value.canReview = false; value.latestSource.contentHash = 'c'.repeat(64); }
+        else { value.canReview = false; value.canApprove = false; value.latestSource.contentHash = 'c'.repeat(64); }
         await route.fulfill({ status: 409, json: { code, message: '내부 원문을 노출하지 않음' } });
       });
       await page.getByRole('button', { name: '승인', exact: true }).click();
+      await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: '승인 확정', exact: true }).click();
       await page.getByRole('status').filter({ hasText: '후보의 내용 또는 처리 상태가 변경되었습니다.' }).waitFor();
       await page.getByRole('heading', { name: fixture().review.title, exact: true }).waitFor();
@@ -522,6 +524,7 @@ for (const failure of ['500', '503', '연결 끊김', '승인 후 연결 끊김'
         else await route.fulfill({ status: Number(failure), json: { private: 'DB 내부 오류' } });
       });
       await page.getByRole('button', { name: '승인', exact: true }).click();
+      await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: '승인 확정', exact: true }).click();
       await page.getByRole('status').filter({ hasText: '상태와 처리 정보를 먼저 확인해 주세요.' }).waitFor();
       await page.getByRole('heading', { name: fixture().review.title, exact: true }).waitFor();
@@ -546,6 +549,7 @@ test('처리 후 상세 조회까지 실패하면 오류와 GET 재시도만 제
       return route.fulfill(recovered ? { json: value } : { status: 503, json: {} });
     });
     await page.getByRole('button', { name: '승인', exact: true }).click();
+    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     await page.getByRole('heading', { name: '상세를 불러오지 못했습니다', exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: '승인', exact: true }).count(), 0);
@@ -609,6 +613,7 @@ for (const status of [400, 403, 404, 429]) {
     await withPage(async (page) => {
       const calls = await actionScenario(page, fixture(), (route) => route.fulfill({ status, json: { message: '노출하면 안 되는 오류 원문' } }));
       await page.getByRole('button', { name: '승인', exact: true }).click();
+      await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: '승인 확정', exact: true }).click();
       await page.getByRole('heading', { name: fixture().review.title, exact: true }).waitFor();
       await page.getByRole('status').filter({ hasText: status === 429 ? '요청이 많아' : status === 403 ? '요청 출처를' : status === 404 ? '검수 후보를 찾을 수 없습니다.' : '입력값을 확인' }).waitFor();

@@ -24,6 +24,7 @@ const adminErrors: Record<string, { status: number; message: string }> = {
   ADMIN_ORIGIN_FORBIDDEN: { status: 403, message: '허용되지 않은 관리자 요청 출처입니다.' },
   SERVICE_UNAVAILABLE: { status: 503, message: '잠금 대기 시간을 초과해 검수가 반영되지 않았습니다.' },
   DUPLICATE_NOT_FOUND: { status: 404, message: '중복 관계나 그룹을 찾을 수 없습니다.' },
+  UNRESOLVED_DUPLICATES: { status: 409, message: '중복 여부를 먼저 확인해 주세요.' },
   DUPLICATE_STALE: { status: 409, message: '중복 관계나 그룹이 변경되었습니다. 다시 조회해 주세요.' },
   DUPLICATE_CONFLICT: { status: 409, message: '현재 판단이나 그룹 구성에서는 처리할 수 없습니다.' },
   REVIEW_NOT_FOUND: { status: 404, message: '검수 후보를 찾을 수 없습니다.' },

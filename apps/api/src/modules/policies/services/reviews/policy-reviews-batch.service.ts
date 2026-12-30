@@ -10,6 +10,7 @@ import { PolicyReviewRejectionService } from './policy-review-rejection.service'
 
 /** 기존 개별 검수에서 허용한 오류 코드와 공개 안내만 유지 */
 const conflictMessages = {
+  UNRESOLVED_DUPLICATES: '중복 여부를 먼저 확인해 주세요.',
   REVIEW_NOT_PENDING: '이미 처리되었거나 대체된 검수 후보입니다.',
   REVIEW_CONTENT_CONFLICT: '검수 대상의 내용이 변경되었습니다.',
   REVIEW_BASE_CONFLICT: '검수 기준이 되는 공개 정책이 변경되었습니다.',
@@ -57,7 +58,7 @@ export class PolicyReviewsBatchService {
       request.items,
       (item) => this.approval.approve(
         item.id,
-        { contentHash: item.contentHash, baseContentHash: item.baseContentHash },
+        { contentHash: item.contentHash, baseContentHash: item.baseContentHash, confirmYouthRelevance: request.confirmYouthRelevance },
         reviewedBy,
         { batch: true }
       )

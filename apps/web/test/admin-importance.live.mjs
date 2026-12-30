@@ -591,6 +591,7 @@ test('Step 15 실제 대기 조회 후 다른 요청이 거절해도 원래 요�
     await page.route('**/api/v1/admin/reviews/batch-approve', (route) => { writes++; return route.abort('failed'); });
     await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
     await page.getByRole('button', { name: '선택 승인', exact: true }).click();
+    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     await page.getByRole('button', { name: '결과 보기', exact: true }).click();
     await page.getByText('현재 DB 상태: 아직 대기', { exact: true }).waitFor();
@@ -627,6 +628,7 @@ test('Step 14 실제 일괄 승인에서 성공, 다른 요청의 처리 충돌�
     await page.getByRole('checkbox', { name: '현재 페이지 전체 선택', exact: true }).check();
     await page.getByRole('button', { name: '선택 승인', exact: true }).click();
     const response = page.waitForResponse('**/api/v1/admin/reviews/batch-approve');
+    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     const http = await response;
     assert.equal(http.status(), 200);

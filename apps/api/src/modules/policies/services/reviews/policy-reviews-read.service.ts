@@ -1,11 +1,42 @@
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { AdminReviewDetail, AdminReviewQuery, BatchReviewStatusResponse, PolicySnapshot, ReviewListItem, ReviewListResponse } from '@youth-kkultong/shared';
+import { RegionRepository } from '../../../meta/repositories/region.repository';
+import { DuplicateReviewRepository } from '../../repositories/duplicate-review.repository';
+import { summarizePairs } from '../duplicates/duplicate-read.service';
+import { duplicateState, isUnresolved } from '../../rules/duplicates/duplicate-display-state';
+import { inspectSnapshot } from '../../rules/reviews/review-snapshot';
+import type { ReviewClassification } from '@youth-kkultong/shared';
+import type { PolicyReviewListRow, PolicyReviewSnapshotListRow } from '../../repositories/policy-review.repository';
+import type { CommonRegion } from '../../../ingestion/normalization/policy-common-v1';
 import { DataSource } from 'typeorm';
 import { CLEANUP_WAIT_MS, discardPostgresConnection, waitForDb, type PostgresClient } from '../../../../database/postgres-connection';
 import { PolicyReviewRepository } from '../../repositories/policy-review.repository';
 import { calculatePolicyFieldDiff } from '../../rules/reviews/policy-field-diff';
 import { getPolicyReviewConflict } from '../../rules/reviews/policy-review-eligibility';
 import { calculatePolicyReviewImportance } from '../../rules/reviews/policy-review-importance';
+
+type ClassifiedRow = PolicyReviewListRow & ReviewClassification & Pick<ReviewListItem, 'duplicateSummary' | 'qualityWarningCount'>;
+
+/** 필터를 통과한 첫 후보의 위치를 유지하며 같은 그룹의 대기 수와 대표 후보를 기록 */
+function groupPending(rows: ClassifiedRow[]) {
+  const groups = new Map<string, NonNullable<ReviewListItem['duplicateGroup']>>();
+  const visible: ClassifiedRow[] = [];
+  for (const row of rows) {
+    if (!row.groupId) {
+      visible.push(row);
+      continue;
+    }
+    let group = groups.get(row.groupId);
+    if (!group) {
+      group = { id: row.groupId, representativeTitle: row.representativeTitle!, representativeReviewId: null, pendingCount: 0 };
+      groups.set(row.groupId, group);
+      visible.push({ ...row, duplicateGroup: group });
+    }
+    group.pendingCount++;
+    if (row.sourcePolicyId === row.representativeId) group.representativeReviewId = row.id;
+  }
+  return visible;
+}
 
 // 상태 재조회에 사용하는 응답 대기 상한
 const STATUS_CONNECTION_WAIT_MS = 5000;
@@ -14,9 +45,17 @@ const STATUS_QUERY_WAIT_MS = 30000;
 /** 관리자 검수 목록과 당시 스냅샷 및 현재 상태를 비교하는 상세 응답 조립 */
 @Injectable()
 export class PolicyReviewsReadService {
+  // 같은 대기열을 다시 정렬할 때 원문 두 건의 변환을 반복하지 않도록 요약만 최대 5천 건 보관
+  private readonly snapshotSummaries = new Map<string, {
+    version: string; classification: ReviewClassification; qualityWarningCount: number;
+  }>();
+  private regionSignature = '';
+
   constructor(
     @Inject(DataSource) private readonly dataSource: DataSource,
     @Inject(PolicyReviewRepository) private readonly reviews: PolicyReviewRepository,
+    @Inject(DuplicateReviewRepository) private readonly duplicates = new DuplicateReviewRepository(),
+    @Inject(RegionRepository) private readonly regions = new RegionRepository(),
   ) {}
 
   /** 후보들의 현재 상태를 요청 ID 순서대로 조회 및 반환 */
@@ -130,20 +169,68 @@ export class PolicyReviewsReadService {
     }
   }
 
-  /** 필터를 적용한 검수 목록과 페이지 정보 반환 */
+  /** 처리 이력은 기존 DB 정렬을 적용하고 대기는 전체 후보를 분류한 뒤 페이지 분리 */
   async findList(query: AdminReviewQuery): Promise<ReviewListResponse> {
-    // 대기 목록은 별도 분기처리
-    if (query.status === undefined || query.status === 'PENDING') {
-      return this.findPendingList(query);
-    }
-
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
+    if (!query.status || query.status === 'PENDING') return this.findPendingList(query);
     const { rows, total } = await this.reviews.findReviewList(this.dataSource.manager, query);
+    return this.page(this.classify(rows), query, total);
+  }
+
+  /** 검수 당시의 두 원문에서 경고와 중요도를 계산 */
+  private describe(
+    row: Pick<PolicyReviewSnapshotListRow, 'rawSnapshot' | 'baseRawSnapshot' | 'source' | 'externalId'
+      | 'kind' | 'contentHash' | 'baseContentHash'>,
+    regions: ReadonlyMap<string, CommonRegion>,
+  ) {
+    const { rawSnapshot, baseRawSnapshot, source, kind } = row;
+    const candidate = inspectSnapshot(row, rawSnapshot, row.contentHash, regions);
+    const classification = calculatePolicyReviewImportance(kind, baseRawSnapshot, rawSnapshot, source);
+    if (kind === 'CHANGED' && (!candidate.valid || !baseRawSnapshot || !row.baseContentHash
+      || !inspectSnapshot(row, baseRawSnapshot, row.baseContentHash, regions).valid)) {
+      classification.importance = 'HIGH';
+      classification.classificationWarning = 'INVALID_REVIEW_SNAPSHOT';
+    }
+    return { classification, qualityWarnings: candidate.warnings, valid: candidate.valid && !classification.classificationWarning };
+  }
+
+  /** 목록은 원문과 중복 판정 자료를 제외하고 요약만 반환 */
+  private classify(rows: PolicyReviewSnapshotListRow[]) {
+    const active = rows.find((row) => row.regions)?.regions ?? [];
+    const regions = new Map(active.map((region) => [region.code, region]));
+    const signature = JSON.stringify(active);
+    if (this.regionSignature !== signature) {
+      this.snapshotSummaries.clear();
+      this.regionSignature = signature;
+    }
+    return rows.map((row) => {
+      const { rawSnapshot, baseRawSnapshot, regions: regionData, pairs, version, ...metadata } = row;
+      // PostgreSQL의 xmin은 행이 갱신되면 바뀌므로 같은 후보 ID의 원문이 손상돼도 새로 검사
+      const key = JSON.stringify([row.id, row.source, row.externalId]);
+      let summary = this.snapshotSummaries.get(key);
+      if (!summary || summary.version !== version) {
+        const { classification, qualityWarnings } = this.describe(row, regions);
+        summary = { version, classification, qualityWarningCount: qualityWarnings.length };
+        if (this.snapshotSummaries.size >= 5000) {
+          const oldest = this.snapshotSummaries.keys().next().value;
+          if (oldest !== undefined) this.snapshotSummaries.delete(oldest);
+        }
+        this.snapshotSummaries.set(key, summary);
+      }
+      // 중복 판단과 그룹 소속은 검수 후보 행을 변경하지 않아 매번 최신 값으로 판정
+      const states = (pairs ?? []).map((pair) => duplicateState(pair, pair.sameGroup, pair.groupNeedsReview))
+        .filter((state) => state !== 'INACTIVE');
+      return {
+        ...metadata, ...summary.classification, qualityWarningCount: summary.qualityWarningCount,
+        duplicateSummary: { unresolvedCount: states.filter(isUnresolved).length, relatedCount: states.length },
+      };
+    });
+  }
+
+  /** 페이지에 선택된 행에서 내부 그룹 정보와 DB 시각을 응답 형식으로 변환 */
+  private page(rows: ClassifiedRow[], { page = 1, limit = 20 }: AdminReviewQuery, total: number): ReviewListResponse {
     return {
-      items: rows.map(({ rawSnapshot, baseRawSnapshot, ...row }) => ({
-        ...row, ...calculatePolicyReviewImportance(row.kind, baseRawSnapshot, rawSnapshot),
-        createdAt: row.createdAt.toISOString(), closedAt: row.closedAt?.toISOString() ?? null,
+      items: rows.map(({ groupId, representativeId, representativeTitle, ...row }) => ({
+        ...row, createdAt: row.createdAt.toISOString(), closedAt: row.closedAt?.toISOString() ?? null,
       })),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
@@ -151,21 +238,16 @@ export class PolicyReviewsReadService {
 
   /** 전체 대기의 중요도와 정렬 및 건수를 계산한 뒤 마지막에 페이지 분리 */
   async findPendingList(query: Omit<AdminReviewQuery, 'status'>): Promise<ReviewListResponse> {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
-    const sort = query.sort ?? 'IMPORTANCE';
-
-    // DB에서 조건에 맞는 대기 후보의 메타정보와 검수 당시 기준본 및 변경본을 전체 조회
+    const { page = 1, limit = 20, sort = 'IMPORTANCE' } = query;
     const rows = await this.reviews.findPendingReviewList(this.dataSource.manager, query);
-
-    // 후보별 중요도 계산
-    const classified = rows.map(({ rawSnapshot, baseRawSnapshot, ...row }) => ({
-      ...row,
-      ...calculatePolicyReviewImportance(row.kind, baseRawSnapshot, rawSnapshot),
-    }));
-    // 중요도 필터 적용
-    const filtered = query.importance
-      ? classified.filter((row) => row.importance === query.importance) : classified;
+    const classified = this.classify(rows);
+    const filtered = classified.filter((row) => {
+      if (query.importance && row.importance !== query.importance) return false;
+      if (query.quality && (query.quality === 'HAS_WARNING') !== (row.qualityWarningCount > 0)) return false;
+      const { unresolvedCount, relatedCount } = row.duplicateSummary;
+      const state = unresolvedCount ? 'UNRESOLVED' : relatedCount ? 'RESOLVED' : 'NONE';
+      return !query.duplicateState || state === query.duplicateState;
+    });
 
     // 정렬 진행
     const importanceOrder = { HIGH: 0, NORMAL: 2, LOW: 3 };
@@ -186,19 +268,8 @@ export class PolicyReviewsReadService {
       return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
     });
 
-    // 전체 건수 계산
-    const total = filtered.length;
-
-    // 해당 페이지만 계산 후 반환
-    return {
-      items: filtered.slice((page - 1) * limit, page * limit)
-        .map((row) => ({
-          ...row,
-          createdAt: row.createdAt.toISOString(),
-          closedAt: row.closedAt?.toISOString() ?? null,
-        })),
-      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
-    };
+    const visible = query.duplicateGroupId ? filtered : groupPending(filtered);
+    return this.page(visible.slice((page - 1) * limit, page * limit), query, visible.length);
   }
 
   /** 같은 읽기 시점의 데이터로 보관된 스냅샷, 최신 상태, 검수 가능 여부 반환 */
@@ -210,13 +281,28 @@ export class PolicyReviewsReadService {
       if (!detail) throw new NotFoundException({ code: 'REVIEW_NOT_FOUND' });
       const { review, sourcePolicy, publicPolicy, latestPendingReviewId } = detail;
 
+      const active = sourcePolicy.source === 'youthcenter' ? await this.regions.findActive(manager) : [];
+      const regions = new Map(active.map((region) => [region.code, { ...region, isActive: true }]));
+      const pairs = await this.duplicates.reviewPairs(manager, [sourcePolicy.id], false);
+      const duplicateRelations = (await summarizePairs(manager, this.duplicates, pairs)).filter((pair) => pair.state !== 'INACTIVE');
+      const unresolvedCount = duplicateRelations.filter(({ state }) => isUnresolved(state)).length;
+      const { source, externalId } = sourcePolicy;
+      const raw = review.rawSnapshot;
+      const title = source === 'gov24'
+        ? String((raw?.serviceList as PolicySnapshot['raw'])?.['서비스명'] ?? '').trim()
+        : String(raw?.plcyNm ?? '');
+      const { classification, qualityWarnings, valid } = this.describe({ ...review, source, externalId }, regions);
+      const latest = inspectSnapshot(sourcePolicy, sourcePolicy.rawJson as PolicySnapshot['raw'], sourcePolicy.contentHash, regions);
+      const canReview = valid && getPolicyReviewConflict({ review, sourcePolicy, publicPolicy }) === null;
+      const blocked = unresolvedCount > 0;
+
       // 목록과 상세 모두 보관 당시의 제목을 제공
       const item: ReviewListItem = {
         id: review.id,
         sourcePolicyId: review.sourcePolicyId,
         source: sourcePolicy.source,
         externalId: sourcePolicy.externalId,
-        title: review.rawSnapshot.plcyNm as string,
+        title, categories: review.categories,
         kind: review.kind,
         status: review.status,
         contentHash: review.contentHash,
@@ -226,7 +312,8 @@ export class PolicyReviewsReadService {
         reviewedBy: review.reviewedBy,
         rejectionReason: review.rejectionReason,
         supersededReason: review.supersededReason,
-        ...calculatePolicyReviewImportance(review.kind, review.baseRawSnapshot, review.rawSnapshot),
+        ...classification, qualityWarningCount: qualityWarnings.length,
+        duplicateSummary: { unresolvedCount, relatedCount: duplicateRelations.length },
       };
 
       return {
@@ -247,21 +334,21 @@ export class PolicyReviewsReadService {
           id: publicPolicy.id,
           contentHash: publicPolicy.contentHash,
           raw: publicPolicy.rawJson as PolicySnapshot['raw'],
-          viewCount: publicPolicy.viewCount,
         },
-        // 가장 최근 수집 원본의 해시·조회수·누락 정보
+        // 가장 최근 수집 원본의 해시와 누락 정보
         latestSource: {
           contentHash: sourcePolicy.contentHash,
-          viewCount: sourcePolicy.viewCount,
           lastCollectedAt: sourcePolicy.lastCollectedAt?.toISOString() ?? null,
           missingCount: sourcePolicy.missingCount,
         },
         // base와 target 사이의 필드 차이
-        changedFields: calculatePolicyFieldDiff(review.baseRawSnapshot, review.rawSnapshot),
+        changedFields: calculatePolicyFieldDiff(review.baseRawSnapshot, review.rawSnapshot, source),
         // 같은 정책의 최신 대기 후보 ID
         latestPendingReviewId,
         // 지금 승인·거절할 수 있는 상태인지
-        canReview: getPolicyReviewConflict({ review, sourcePolicy, publicPolicy }) === null,
+        qualityWarnings, latestSourceWarnings: latest.warnings, duplicateRelations,
+        canReview, canApprove: canReview && !blocked,
+        approvalBlockedReason: blocked ? 'UNRESOLVED_DUPLICATES' : null,
       };
     });
   }

@@ -1,3 +1,5 @@
+import { collectWarnings, httpUrl } from '../../normalization/policy-quality';
+import type { QualityWarning } from '@youth-kkultong/shared';
 import { isValidCalendarDate } from '../../normalization/policy-calendar';
 import { commonTextV1, normalizeCategoriesV1, normalizePolicyTitleV1 } from '../../normalization/policy-common-v1';
 import type { ConditionStates } from '../../normalization/policy-common-v1';
@@ -6,17 +8,7 @@ import { gov24ConditionLabels, gov24TextFields } from './gov24-fields';
 import { gov24Endpoints } from './gov24-page';
 import type { Gov24RawPolicy, Gov24Row } from './gov24-page';
 
-// 품질 경고에는 고정 코드, 검수용 안내 문구와 문제가 있는 원본 필드 경로를 함께 반환
-const warningMessages = {
-  APPLICATION_PERIOD_REVIEW: '신청기간을 원문에서 확인하세요.',
-  CONFLICTING_VALUE: '출처 응답의 값이 서로 다릅니다.',
-  INVALID_LINK: '올바른 링크 주소를 확인하세요.',
-  INVALID_VALUE: '원본 값의 형식이나 범위를 확인하세요.',
-  MISSING_VALUE: '표시에 필요한 원본 값이 비어 있습니다.',
-  NO_LINK: '표시할 신청 또는 출처 링크가 없습니다.',
-  UNMAPPED_CATEGORY: '공통 분야에 없는 원분류입니다.',
-};
-type WarningCode = keyof typeof warningMessages;
+type WarningCode = QualityWarning['code'];
 type ReportWarning = (code: WarningCode, ...fields: string[]) => void;
 const periodTypes = new Set(['상시신청', '직접입력', '접수기관별상이', '기간설정']);
 const explicitAgeRange = /만\s*(\d{1,3})\s*세\s*(?:이상\s*(?:만\s*)?(\d{1,3})\s*세\s*이하|[~～]\s*(?:만\s*)?(\d{1,3})\s*세)/gu;
@@ -48,24 +40,6 @@ function localTimestamp(value: string | null): string | null {
     || Number(parts[4]) > 23 || Number(parts[5]) > 59 || Number(parts[6]) > 59) return null;
   // 시간대 변환 없이 숫자 사이에 구분자만 넣어 원래 현지 시각 유지
   return `${parts[1]}-${parts[2]}-${parts[3]} ${parts[4]}:${parts[5]}:${parts[6]}`;
-}
-
-/** 브라우저가 보정하거나 인증 정보가 포함된 주소를 거부하고 단일 절대 링크만 사용 */
-function httpUrl(raw: unknown): URL | null {
-  const text = commonTextV1(raw);
-  // 원문에서 제어문자를 막고, 정리한 문자열에는 프로토콜과 주소가 모두 있는지 검사
-  if (!text || typeof raw !== 'string' || /[\p{Cc}]/u.test(raw)
-    || !/^https?:\/\/[^/]/i.test(text) || /[\s\\<>"|`]/u.test(text) || /%(?![0-9a-f]{2})/i.test(text)) return null;
-  try {
-    const url = new URL(text);
-    // 프로토콜 뒤부터 경로 앞까지가 호스트와 인증 정보가 올 수 있는 구간. 이 구간의 @ 표기 차단
-    const authority = text.slice(text.indexOf('//') + 2).split(/[/?#]/, 1)[0];
-    if (authority.includes('@') || !url.hostname) return null;
-    // 일반 호스트는 점으로 구분한 이름 조각을 검사. 대괄호로 둘러싼 IPv6 주소는 URL 파서에서 검사
-    const host = url.hostname.replace(/\.$/, '');
-    if (!host.startsWith('[') && !host.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return null;
-    return url;
-  } catch { return null; }
 }
 
 /** 신뢰할 수 있는 단일 연령 구간과 지원 대상·선정 문장을 대조 */
@@ -283,13 +257,7 @@ function tokens(value: unknown) {
 /** 우선순위에 따라 공통 필드와 상세 표시 자료를 만들고 옵션 오류를 원문 경로로 반환 */
 export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
   const { serviceList: list, serviceDetail: detail, supportConditions: conditions } = raw;
-  const warnByCode = new Map<WarningCode, Set<string>>();
-  /** 같은 종류의 경고에 serviceDetail.지원대상처럼 엔드포인트 이름과 필드명을 묶어 중복 없이 기록 */
-  const warn = (code: WarningCode, ...fields: string[]) => {
-    const paths = warnByCode.get(code) ?? new Set<string>();
-    for (const field of fields) paths.add(field);
-    warnByCode.set(code, paths);
-  };
+  const { warn, sorted } = collectWarnings();
 
   checkTextFields(raw, warn);
   const conditionFlags = readConditionFlags(conditions, warn);
@@ -324,9 +292,7 @@ export function transformGov24CollectionPolicy(raw: Gov24RawPolicy) {
     ageMin, ageMax, jobCodes: null, schoolCodes: null, regionCodes: null, extraQualification: null, participationRestriction: null,
     conditionStates, conditionFlags,
     // 동일한 원본을 다시 검수해도 경고를 같은 순서로 볼 수 있도록 코드와 필드 경로를 정렬
-    warnings: [...warnByCode.keys()].sort().map((code) => ({
-      code, fields: [...warnByCode.get(code)!].sort(), message: warningMessages[code],
-    })),
+    warnings: sorted(),
     viewCount, rawJson: raw, contentHash: createGov24PolicyContentHash(raw),
   };
 }

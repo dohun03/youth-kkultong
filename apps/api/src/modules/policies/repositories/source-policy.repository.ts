@@ -31,6 +31,7 @@ export class SourcePolicyRepository {
     const { page = 1, limit = 20, minMissingCount = 1, keyword } = input;
     const query = manager.getRepository(SourcePolicy).createQueryBuilder('original')
       .where('original.missingCount >= :minMissingCount', { minMissingCount });
+    if (input.source) query.andWhere('original.source = :source', { source: input.source });
     if (keyword) {
       // 검색어의 특수 문자를 보호해 최신 원본 제목에서 문자 그대로 부분 검색
       const escaped = keyword.replace(/[\\%_]/g, '\\$&');

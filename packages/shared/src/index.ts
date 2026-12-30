@@ -5,13 +5,13 @@ export type {
   BatchReviewStatusRequest, BatchReviewStatusResponse,
   CollectionResult, JsonValue, MissingPolicyItem, MissingPolicyQuery, MissingPolicyResponse,
   Pagination, PolicyFieldDiff, PolicySnapshot, RejectReviewRequest,
-  ReviewActionRequest, ReviewActionResponse, ReviewClassification, ReviewImportance, ReviewKind, ReviewListItem,
+  CategoryCode, QualityWarning, ReviewHashes, ReviewActionRequest, ReviewActionResponse, ReviewClassification, ReviewImportance, ReviewKind, ReviewListItem,
   ReviewListResponse, ReviewSort, ReviewStatus, SupersededReason,
 } from './admin.js';
 export {
   adminLoginSchema, adminLogoutSchema, adminReviewIdSchema, adminReviewQuerySchema,
   batchRejectSchema, batchReviewSchema, batchReviewStatusSchema,
-  missingPolicyQuerySchema, rejectReviewSchema, reviewActionSchema,
+  missingPolicyQuerySchema, rejectReviewSchema, reviewHashesSchema, reviewActionSchema,
 } from './admin.schema.js';
 export { gov24Endpoints } from './admin-ingestion.js';
 export type {

@@ -43,10 +43,11 @@ export function ReviewActions({ detail, onProcessing, onRefresh }: {
   }, []);
 
   /** 화면에서 확인한 두 해시와 검증된 사유를 한 번 전송하고 처리 상태를 다시 확인 */
-  async function submit(): Promise<void> {
+  async function submit(form: HTMLFormElement): Promise<void> {
     if (!action || !detail.canReview || pending.current) return;
     const hashes = { contentHash: detail.review.contentHash, baseContentHash: detail.review.baseContentHash };
-    const parsed = action === 'reject' ? rejectReviewSchema.safeParse({ ...hashes, reason }) : reviewActionSchema.safeParse(hashes);
+    const confirmYouthRelevance = new FormData(form).has('confirmYouthRelevance');
+    const parsed = action === 'reject' ? rejectReviewSchema.safeParse({ ...hashes, reason }) : reviewActionSchema.safeParse({ ...hashes, confirmYouthRelevance });
     if (!parsed.success) {
       setError('거절 사유를 앞뒤 공백 제외 1~1000자로 입력해 주세요.');
       reasonInput.current?.focus();
@@ -89,7 +90,8 @@ export function ReviewActions({ detail, onProcessing, onRefresh }: {
 
   return <section className="review-actions" aria-label="검수 처리" aria-busy={submitting}>
     <p className="admin-description" id="review-actions-notice">승인하면 검수한 변경본이 공개됩니다. 거절하면 현재 공개본을 유지합니다.</p>
-    <div><button ref={approveButton} type="button" className="admin-search-button" disabled={!detail.canReview || submitting}
+    {detail.canReview && !detail.canApprove && <p className="review-warning">중복 여부를 확인한 뒤 승인할 수 있습니다.</p>}
+    <div><button ref={approveButton} type="button" className="admin-search-button" disabled={!detail.canApprove || submitting}
       aria-describedby="review-actions-notice" onClick={() => { setAction('approve'); setError(''); }}>승인</button>
       <button ref={rejectButton} type="button" className="admin-secondary admin-batch-reject" disabled={!detail.canReview || submitting}
         aria-describedby="review-actions-notice" onClick={() => { setAction('reject'); setError(''); }}>거절</button></div>
@@ -97,9 +99,11 @@ export function ReviewActions({ detail, onProcessing, onRefresh }: {
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !pending.current) { event.preventDefault(); setAction(null); setError(''); }
       }}
-      onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      onSubmit={(event) => { event.preventDefault(); void submit(event.currentTarget); }}>
       <fieldset disabled={submitting}><legend>{action === 'approve' ? '승인 확인' : '거절 확인'}</legend>
         <p>{action === 'approve' ? `“${detail.review.title}”의 변경본을 공개하시겠습니까?` : '거절 사유를 입력한 뒤 확인해 주세요.'}</p>
+        {action === 'approve' && <label><input type="checkbox" name="confirmYouthRelevance" required />
+            청년이 신청하거나 직접 혜택을 받을 수 있음을 확인했습니다.</label>}
         {action === 'reject' && <><label htmlFor="review-reason">거절 사유 (필수, 1~1000자)</label>
           <textarea ref={reasonInput} id="review-reason" rows={5} value={reason}
             aria-describedby={`review-reason-count${error ? ' review-action-error' : ''}`}

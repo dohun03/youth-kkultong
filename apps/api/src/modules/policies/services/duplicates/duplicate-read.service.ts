@@ -32,6 +32,26 @@ function buildSummary(
   };
 }
 
+/** 중복 목록과 내용 검수에 같은 그룹 재검수 상태를 적용 */
+export async function summarizePairs(
+  manager: EntityManager, repository: DuplicateReviewRepository, pairs: PolicyDuplicateRelation[],
+): Promise<DuplicateSummary[]> {
+  if (!pairs.length) return [];
+  // 각 관계의 양쪽 ID들의 관련 원본을 조회 (관계마다 원본 루프 조회 방지 (N+1))
+  const ids = new Set(pairs.flatMap((pair) => [pair.leftSourcePolicyId, pair.rightSourcePolicyId]));
+  const policyById = await repository.findPolicySummaries(manager, [...ids]);
+
+  // 재검수 해야하는 그룹의 ID들 조회
+  const recheckGroupIds = await repository.findRecheckGroupIds(manager);
+
+  return pairs.map((pair) => buildSummary(
+    pair,
+    policyById.get(pair.leftSourcePolicyId)!,
+    policyById.get(pair.rightSourcePolicyId)!,
+    recheckGroupIds,
+  ));
+}
+
 /** 쌍과 대표를 같은 시점의 자료로 조립하고 결정 직후에는 쓰기 트랜잭션을 재사용 */
 @Injectable()
 export class DuplicateReadService {
@@ -46,19 +66,7 @@ export class DuplicateReadService {
     return this.db.transaction('REPEATABLE READ', async (manager) => {
       // 지정한 조건에 맞는 관계들을 조회
       const pairs = await this.repository.pairs(manager, query);
-      // 각 관계의 양쪽 ID들의 관련 원본을 조회 (관계마다 원본 루프 조회 방지 (N+1))
-      const ids = new Set(pairs.flatMap((pair) => [pair.leftSourcePolicyId, pair.rightSourcePolicyId]));
-      const policyById = await this.repository.findPolicySummaries(manager, [...ids]);
-
-      // 재검수 해야하는 그룹의 ID들 조회
-      const recheckGroupIds = await this.repository.findRecheckGroupIds(manager);
-
-      const summaries = pairs.map((pair) => buildSummary(
-        pair,
-        policyById.get(pair.leftSourcePolicyId)!,
-        policyById.get(pair.rightSourcePolicyId)!,
-        recheckGroupIds,
-      ));
+      const summaries = await summarizePairs(manager, this.repository, pairs);
       // 상태를 지정하면 해당 상태만 남기고, 기본 목록에서는 비활성 관계를 제외
       const filteredPairs = summaries.filter((summary) => {
         if (query.state) return summary.state === query.state;

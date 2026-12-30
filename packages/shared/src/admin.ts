@@ -1,3 +1,20 @@
+import type { DuplicateSummary } from './admin-duplicates.js';
+import type { IngestionSource } from './admin-ingestion.js';
+
+export const categoryCodes = [
+  'EMPLOYMENT', 'HOUSING', 'EDUCATION', 'WELFARE', 'CULTURE_ENVIRONMENT',
+  'HEALTH', 'PARTICIPATION', 'ADMIN_SAFETY', 'AGRICULTURE', 'OTHER',
+] as const;
+export type CategoryCode = typeof categoryCodes[number];
+
+/** 출처 원문에서 관리자가 확인할 항목 */
+export interface QualityWarning {
+  code: 'APPLICATION_PERIOD_REVIEW' | 'CONFLICTING_VALUE' | 'INVALID_LINK' | 'INVALID_VALUE'
+    | 'MISSING_VALUE' | 'NO_LINK' | 'UNMAPPED_CATEGORY';
+  fields: string[];
+  message: string;
+}
+
 /** 지난 수집 원본 VS 이번 수집을 비교한 결과 */
 export type CollectionResult = 'NEW' | 'CHANGED' | 'UNCHANGED' | 'MISSING';
 
@@ -51,6 +68,11 @@ export interface AdminReviewQuery {
   sourcePolicyId?: string;
   importance?: ReviewImportance;
   sort?: ReviewSort;
+  source?: IngestionSource;
+  category?: CategoryCode;
+  duplicateState?: 'UNRESOLVED' | 'RESOLVED' | 'NONE';
+  duplicateGroupId?: string;
+  quality?: 'HAS_WARNING' | 'NO_WARNING';
 }
 
 /** 전체 조건 적용 후의 페이지 위치와 결과 건수다. */
@@ -60,6 +82,12 @@ export interface Pagination {
 
 /** 스냅샷 원문을 제외한 검수 목록 한 행이다. 제목은 해당 후보 생성 당시 값이다. */
 export interface ReviewListItem extends ReviewClassification {
+  categories: CategoryCode[];
+  duplicateSummary: { unresolvedCount: number; relatedCount: number };
+  qualityWarningCount: number;
+  duplicateGroup?: {
+    id: string; representativeTitle: string; representativeReviewId: string | null; pendingCount: number;
+  };
   id: string; sourcePolicyId: string; source: string; externalId: string;
   title: string; kind: ReviewKind; status: ReviewStatus;
   contentHash: string; baseContentHash: string | null;
@@ -74,7 +102,7 @@ export interface ReviewListResponse {
   pagination: Pagination;
 }
 
-/** 없는 필드와 명시적 NULL을 구분하는 최상위 원본 필드 차이다. */
+/** 없는 필드와 명시적 NULL을 구분하는 출처별 원본 필드 차이다. */
 export interface PolicyFieldDiff {
   key: string;
   beforeExists: boolean; afterExists: boolean;
@@ -86,24 +114,32 @@ export interface AdminReviewDetail {
   review: ReviewListItem;
   base: PolicySnapshot | null;
   target: PolicySnapshot;
-  currentPublished: (PolicySnapshot & { id: string; viewCount: number | null }) | null;
+  currentPublished: (PolicySnapshot & { id: string }) | null;
   latestSource: {
-    contentHash: string; viewCount: number | null;
+    contentHash: string;
     lastCollectedAt: string | null; missingCount: number;
   };
   changedFields: PolicyFieldDiff[];
   latestPendingReviewId: string | null;
+  qualityWarnings: QualityWarning[];
+  latestSourceWarnings: QualityWarning[];
+  duplicateRelations: DuplicateSummary[];
   canReview: boolean;
+  canApprove: boolean;
+  approvalBlockedReason: 'UNRESOLVED_DUPLICATES' | null;
 }
 
 /** 화면에서 확인한 변경본·공개 기준본의 해시를 승인 요청에 보낸다. */
-export interface ReviewActionRequest {
+export interface ReviewHashes {
   contentHash: string;
   baseContentHash: string | null;
 }
 
+/** 관리자가 청년 신청 또는 수혜 가능성을 확인한 승인 요청 */
+export interface ReviewActionRequest extends ReviewHashes { confirmYouthRelevance: true }
+
 /** 거절 요청은 같은 검수 해시와 필수 거절 사유를 보낸다. */
-export interface RejectReviewRequest extends ReviewActionRequest { reason: string }
+export interface RejectReviewRequest extends ReviewHashes { reason: string }
 
 /** 정상 승인·거절의 최종 상태와 공개 UUID·종료 시각이다. 신규 거절은 공개 UUID가 NULL이다. */
 export interface ReviewActionResponse {
@@ -112,13 +148,13 @@ export interface ReviewActionResponse {
 }
 
 /** 일괄 검수에서 후보와 화면에 표시된 두 해시를 함께 전달 */
-export interface BatchReviewItem extends ReviewActionRequest { id: string }
+export interface BatchReviewItem extends ReviewHashes { id: string }
 
 /** 요청 순서대로 처리할 검수 후보 1~100건 */
-export interface BatchReviewRequest { items: BatchReviewItem[] }
+export interface BatchReviewRequest { confirmYouthRelevance: true; items: BatchReviewItem[] }
 
 /** 일괄 거절의 모든 후보에 적용할 공통 사유 */
-export interface BatchRejectRequest extends BatchReviewRequest { reason: string }
+export interface BatchRejectRequest { items: BatchReviewItem[]; reason: string }
 
 /** 응답 유실 후 현재 상태를 확인할 후보 ID 1~100개 */
 export interface BatchReviewStatusRequest { ids: string[] }
@@ -159,6 +195,7 @@ export interface BatchReviewStatusResponse {
 
 /** 누락 목록에서 페이지·최신 제목·최소 연속 누락 횟수를 선택한다. */
 export interface MissingPolicyQuery {
+  source?: IngestionSource;
   page?: number; limit?: number; keyword?: string; minMissingCount?: number;
 }
 

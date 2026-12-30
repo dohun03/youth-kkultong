@@ -55,7 +55,7 @@ describe.each(['approve', 'reject'] as const)('후보별 일괄 %s 실제 저장
   }
   /** 승인과 거절의 같은 입력 순서 및 인증 처리자로 일괄 실행 */
   function process(items: { id: string; contentHash: string; baseContentHash: string | null }[]) {
-    return action === 'approve' ? batch.approve({ items }, 'batch-reviewer')
+    return action === 'approve' ? batch.approve({ items, confirmYouthRelevance: true }, 'batch-reviewer')
       : batch.reject({ items, reason: ' 공통 거절 사유 ' }, 'batch-reviewer');
   }
 

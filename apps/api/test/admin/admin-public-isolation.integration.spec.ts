@@ -99,7 +99,7 @@ describe('공개 데이터 분리와 관리자 API 전체 경로 계약', () => 
     return request(app.getHttpServer()).post(`/api/v1/admin/reviews/${review.id}/${kind}`)
       .set('Cookie', cookie).set('Origin', origin).send({
         contentHash: screen.review.contentHash, baseContentHash: screen.review.baseContentHash,
-        ...(kind === 'reject' ? { reason: privateReason } : {}),
+        ...(kind === 'reject' ? { reason: privateReason } : { confirmYouthRelevance: true }),
       }).expect(200);
   }
 
@@ -130,7 +130,7 @@ describe('공개 데이터 분리와 관리자 API 전체 경로 계약', () => 
     const post = route === 'approve' || route === 'reject';
     const http = request(app.getHttpServer());
     const pending = post ? http.post(`/api/v1${paths[route]}`).set('Origin', origin).send({
-      contentHash: 'a'.repeat(64), baseContentHash: null, ...(route === 'reject' ? { reason: privateReason } : {}),
+      contentHash: 'a'.repeat(64), baseContentHash: null, ...(route === 'reject' ? { reason: privateReason } : { confirmYouthRelevance: true }),
     }) : http.get(`/api/v1${paths[route]}`);
     if (auth !== null) pending.set('Cookie', auth);
     return pending;

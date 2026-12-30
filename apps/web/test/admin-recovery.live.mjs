@@ -128,6 +128,7 @@ for (const action of ['approve', 'reject']) {
       await page.getByRole('button', { name: action === 'approve' ? '승인' : '거절', exact: true }).click();
       const reason = '<script>텍스트 거절 사유</script>\n지원 조건 확인 필요';
       if (action === 'reject') await page.getByLabel('거절 사유 (필수, 1~1000자)', { exact: true }).fill(reason);
+      if (action === 'approve') await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: action === 'approve' ? '승인 확정' : '거절 확정', exact: true }).click();
       await page.getByText(`처리가 끝난 검수 이력입니다. 상태: ${action === 'approve' ? '승인됨' : '거절됨'}`, { exact: true }).waitFor();
       const notice = page.locator('.admin-review-detail > [role="status"]');

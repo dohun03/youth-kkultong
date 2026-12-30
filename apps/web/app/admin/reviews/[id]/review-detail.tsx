@@ -37,8 +37,6 @@ function isSnapshot(value: unknown): value is PolicySnapshot {
 function isDate(value: unknown): value is string { return typeof value === 'string' && Number.isFinite(Date.parse(value)); }
 /** 공개 및 검수 링크에 사용하는 UUID 형식을 확인 */
 function isUuid(value: unknown): value is string { return adminReviewIdSchema.safeParse(value).success; }
-/** 미확인 조회수와 정상 정수 조회수를 구분 */
-function isViewCount(value: unknown): boolean { return value === null || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0); }
 
 /** 잘못된 후보나 손상된 응답을 정상 상세로 표시하지 않도록 사용 필드를 검사 */
 function isReviewDetail(value: unknown, id: string): value is AdminReviewDetail {
@@ -55,11 +53,11 @@ function isReviewDetail(value: unknown, id: string): value is AdminReviewDetail 
     && (review.supersededReason === null || (typeof review.supersededReason === 'string' && Object.hasOwn(supersededLabels, review.supersededReason)))
     && review.contentHash === value.target.contentHash
     && (value.base === null ? review.baseContentHash === null : isSnapshot(value.base) && value.base.contentHash === review.baseContentHash)
-    && (published === null || (isRecord(published) && isSnapshot(published) && isUuid(published.id) && isViewCount(published.viewCount)))
-    && typeof source.contentHash === 'string' && /^[a-f0-9]{64}$/.test(source.contentHash) && isViewCount(source.viewCount)
+    && (published === null || (isRecord(published) && isSnapshot(published) && isUuid(published.id)))
+    && typeof source.contentHash === 'string' && /^[a-f0-9]{64}$/.test(source.contentHash)
     && (source.lastCollectedAt === null || isDate(source.lastCollectedAt))
     && typeof source.missingCount === 'number' && Number.isSafeInteger(source.missingCount) && source.missingCount >= 0
-    && (value.latestPendingReviewId === null || isUuid(value.latestPendingReviewId)) && typeof value.canReview === 'boolean'
+    && (value.latestPendingReviewId === null || isUuid(value.latestPendingReviewId)) && typeof value.canReview === 'boolean' && typeof value.canApprove === 'boolean'
     && Array.isArray(value.changedFields) && value.changedFields.every((field) => isRecord(field) && typeof field.key === 'string'
       && typeof field.beforeExists === 'boolean' && typeof field.afterExists === 'boolean' && Object.hasOwn(field, 'before') && Object.hasOwn(field, 'after'));
 }
@@ -138,7 +136,6 @@ export function ReviewDetail({ id }: { id: string }) {
         <span className="admin-badge">{statusLabels[detail.review.status]}</span><span className={`review-eligibility${detail.canReview ? ' can-review' : ''}`}>{detail.canReview ? '검수 가능' : '검수 불가'}</span></div>
         <h3>{detail.review.title}</h3><dl className="review-facts"><div><dt>외부 ID</dt><dd>{detail.review.externalId}</dd></div>
           <div><dt>후보 등록 시각 (한국)</dt><dd><time dateTime={detail.review.createdAt}>{dateTime.format(new Date(detail.review.createdAt))}</time></dd></div>
-          <div><dt>최신 수집 조회수</dt><dd>{detail.latestSource.viewCount === null ? '확인되지 않음' : `${detail.latestSource.viewCount.toLocaleString('ko-KR')}회`}</dd></div>
           <div><dt>마지막 실제 수집 (한국)</dt><dd>{detail.latestSource.lastCollectedAt === null ? '아직 실제 수집 기록 없음'
             : <time dateTime={detail.latestSource.lastCollectedAt}>{dateTime.format(new Date(detail.latestSource.lastCollectedAt))}</time>}</dd></div>
           {detail.review.closedAt && <div><dt>처리 시각 (한국)</dt><dd>{dateTime.format(new Date(detail.review.closedAt))}</dd></div>}
@@ -167,7 +164,6 @@ export function ReviewDetail({ id }: { id: string }) {
       <ReviewComparison base={detail.base} target={detail.target} changedFields={detail.changedFields} />
       <section className="review-current" aria-labelledby="review-current-title"><h3 id="review-current-title">현재 공개본</h3>
         {detail.currentPublished === null ? <p className="admin-description">현재 공개된 정책이 없습니다.</p> : <>
-          <p>현재 공개 조회수: {detail.currentPublished.viewCount === null ? '확인되지 않음' : `${detail.currentPublished.viewCount.toLocaleString('ko-KR')}회`}</p>
           <Link className="review-latest-link" href={`/policies/${detail.currentPublished.id}`} prefetch={false}>현재 공개 정책 보기 →</Link>
           <CurrentPublishedSnapshot snapshot={detail.currentPublished} />
         </>}

@@ -32,7 +32,7 @@ describe.each(['approve', 'reject'] as const)('후보별 일괄 %s 서비스', (
     );
   });
   function run(items = candidates.slice(0, 3)) {
-    return action === 'approve' ? service.approve({ items }, 'reviewer')
+    return action === 'approve' ? service.approve({ items, confirmYouthRelevance: true }, 'reviewer')
       : service.reject({ items, reason: '공통 거절 사유' }, 'reviewer');
   }
 
@@ -42,7 +42,7 @@ describe.each(['approve', 'reject'] as const)('후보별 일괄 %s 서비스', (
     expect(result.summary).toEqual({ total: 100, success: 100, conflict: 0, failed: 0, unknown: 0 });
     candidates.forEach((item, index) => expect(process).toHaveBeenNthCalledWith(index + 1,
       item.id, { contentHash: item.contentHash, baseContentHash: null,
-        ...(action === 'reject' ? { reason: '공통 거절 사유' } : {}) }, 'reviewer', { batch: true }));
+        ...(action === 'reject' ? { reason: '공통 거절 사유' } : { confirmYouthRelevance: true }) }, 'reviewer', { batch: true }));
   });
 
   it('앞 후보가 끝나기 전에는 다음 후보를 시작하지 않는다', async () => {
