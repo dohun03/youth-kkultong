@@ -1,3 +1,4 @@
+import { transformGov24CollectionPolicy } from '../../src/modules/ingestion/sources/gov24/gov24-policy.transform';
 import { normalizePolicyTitleV1 } from '../../src/modules/ingestion/normalization/policy-common-v1';
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
@@ -246,9 +247,11 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     const row = await seed();
     const response = await detail(row.id).expect(200);
     expect(response.body).toEqual({
+      conditionLabels: {}, fieldImportance: { plcyNm: 'NORMAL', plcyNo: 'HIGH', unknown: 'HIGH' },
+      qualityWarnings: expect.any(Array), latestSourceWarnings: expect.any(Array), latestSourceRaw: row.rawSnapshot,
       review: (await list().expect(200)).body.items[0], base: null,
       target: { contentHash: row.contentHash, raw: row.rawSnapshot }, currentPublished: null,
-      latestSource: { contentHash: row.contentHash, viewCount: 10, lastCollectedAt: createdAt.toISOString(), missingCount: 0 },
+      latestSource: { contentHash: row.contentHash, lastCollectedAt: createdAt.toISOString(), missingCount: 0 },
       latestPendingReviewId: row.id, canReview: true,
       changedFields: ['plcyNm', 'plcyNo', 'unknown'].map((key) => ({
         key, beforeExists: false, afterExists: true, before: null, after: row.rawSnapshot[key],
@@ -262,11 +265,13 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     await connection.getRepository(SourcePolicy).update(row.sourcePolicyId, { viewCount: 999, missingCount: 3, lastCollectedAt: null });
     await connection.getRepository(Policy).update(row.basePolicyId!, { viewCount: 999 });
     const response = await detail(row.id).expect(200);
+    expect(response.body.currentPublished).not.toHaveProperty('viewCount');
+    expect(response.body.latestSource).not.toHaveProperty('viewCount');
     expect(response.body).toMatchObject({
       base: { contentHash: row.baseContentHash, raw: row.baseRawSnapshot },
       target: { contentHash: row.contentHash, raw: row.rawSnapshot },
-      currentPublished: { id: row.basePolicyId, contentHash: row.baseContentHash, raw: row.baseRawSnapshot, viewCount: 999 },
-      latestSource: { contentHash: row.contentHash, viewCount: 999, missingCount: 3, lastCollectedAt: null },
+      currentPublished: { id: row.basePolicyId, contentHash: row.baseContentHash, raw: row.baseRawSnapshot },
+      latestSource: { contentHash: row.contentHash, missingCount: 3, lastCollectedAt: null },
       latestPendingReviewId: row.id, canReview: true,
       changedFields: [{ key: 'plcyNm', beforeExists: true, afterExists: true, before: '공개 기준 제목', after: '검수 제목' }],
     });
@@ -312,7 +317,7 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
       const afterResponse: AdminReviewDetail = (await detail(before.id).expect(200)).body;
       expect(afterResponse).toMatchObject({ review: { title: '당시 B', status: 'SUPERSEDED' },
         base: beforeResponse.base, target: beforeResponse.target, changedFields: beforeResponse.changedFields,
-        latestPendingReviewId: latest.id, canReview: false, latestSource: { contentHash: latest.contentHash, viewCount: 99 } });
+        latestPendingReviewId: latest.id, canReview: false, latestSource: { contentHash: latest.contentHash } });
       expect((await list({ status: 'PROCESSED', keyword: '당시 B', sourcePolicyId: before.sourcePolicyId }).expect(200)).body.pagination.total).toBe(1);
       expect((await list({ status: 'PROCESSED', keyword: '최신 C' }).expect(200)).body.items).toEqual([]);
       expect((await detail(latest.id).expect(200)).body).toMatchObject({ canReview: true, review: { title: '최신 C' } });
@@ -375,12 +380,12 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     const response = await detail(row.id).expect(200);
     expect(latestId).toBeDefined();
     expect(response.body).toMatchObject({ review: { status: 'PENDING' },
-      latestSource: { contentHash: row.contentHash, viewCount: 10 },
+      latestSource: { contentHash: row.contentHash },
       currentPublished: { contentHash: row.baseContentHash, raw: row.baseRawSnapshot },
       latestPendingReviewId: row.id, canReview: true });
     const after = await detail(row.id).expect(200);
     expect(after.body).toMatchObject({ review: { status: 'SUPERSEDED' },
-      latestSource: { contentHash: nextHash, viewCount: 99 }, currentPublished: { contentHash: nextHash },
+      latestSource: { contentHash: nextHash }, currentPublished: { contentHash: nextHash },
       latestPendingReviewId: latestId, canReview: false });
   });
 
@@ -457,6 +462,63 @@ describe('관리자 검수 목록과 상세 및 이력 조회 API', () => {
     expect(after.target).toEqual(before.target);
     expect(after.changedFields).toEqual(before.changedFields);
     expect(after.canReview).toBe(false);
+  });
+
+  it('정부24의 원문 행별 추가와 NULL, 충돌 및 최신 수집 경고를 구분한다', async () => {
+    const common = { 서비스ID: 'GOV7', 서비스명: '정부24 검수 제목' };
+    const base = {
+      serviceList: { ...common, 지원대상: '만 19세 이상', 조회수: 1 },
+      serviceDetail: { ...common, 지원대상: '만 19세 이상' },
+      supportConditions: { ...common, JA0110: 19, JA0111: 34 },
+    };
+    const target = {
+      serviceList: { ...base.serviceList, 지원대상: '만 20세 이상', 등록일시: '20260231000000', 조회수: 2 },
+      serviceDetail: { ...base.serviceDetail, 신설항목: null, 온라인신청사이트URL: 'javascript:invalid' },
+      supportConditions: { ...base.supportConditions, JA0110: -1 },
+    };
+    const before = transformGov24CollectionPolicy(base);
+    const candidate = transformGov24CollectionPolicy(target);
+    await new PolicyRepository().upsertPolicies(connection.manager, [before]);
+    const published = await connection.getRepository(Policy).findOneByOrFail({ source: 'gov24', externalId: common.서비스ID });
+    const source = await connection.getRepository(SourcePolicy).save({
+      source: before.source, externalId: before.externalId, title: before.title, normalizedTitle: before.normalizedTitle,
+      rawJson: before.rawJson, contentHash: before.contentHash, firstCollectedAt: createdAt, lastCollectedAt: createdAt,
+      lastCollectionResult: 'CHANGED', missingCount: 0,
+    });
+    const row = await connection.getRepository(PolicyReview).save({
+      sourcePolicyId: source.id, kind: 'CHANGED', status: 'PENDING', basePolicyId: published.id,
+      baseRawSnapshot: base, baseContentHash: before.contentHash, rawSnapshot: target, contentHash: candidate.contentHash,
+    });
+    const body: AdminReviewDetail = (await detail(row.id).expect(200)).body;
+    expect(body.review).toMatchObject({ title: common.서비스명, importance: 'HIGH',
+      unclassifiedFields: ['serviceDetail.신설항목'], classificationWarning: null });
+    expect(body.changedFields).toContainEqual({ key: 'serviceDetail.신설항목',
+      beforeExists: false, afterExists: true, before: null, after: null });
+    expect(body.fieldImportance).toMatchObject({
+      'serviceDetail.신설항목': 'HIGH', 'serviceList.등록일시': 'LOW', 'supportConditions.JA0110': 'HIGH',
+    });
+    expect(body.changedFields.map(({ key }) => key)).not.toContain('serviceList.조회수');
+    expect(body.qualityWarnings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'INVALID_LINK', fields: ['serviceDetail.온라인신청사이트URL'] }),
+      expect.objectContaining({ code: 'INVALID_VALUE', fields: ['serviceList.등록일시', 'supportConditions.JA0110'] }),
+      expect.objectContaining({ code: 'CONFLICTING_VALUE', fields: expect.arrayContaining(['serviceList.지원대상', 'serviceDetail.지원대상']) }),
+    ]));
+    expect(body.latestSourceWarnings).toEqual(before.warnings);
+    expect(body.canReview).toBe(false);
+  });
+
+  it('온통청년 키 삭제와 해시 손상을 별도로 판정한다', async () => {
+    const row = await seed({ kind: 'CHANGED' });
+    const base = { ...raw(String(row.rawSnapshot.plcyNo), '공개 기준 제목'), plcyKywdNm: '월세' };
+    await connection.query(`UPDATE "${schema}".policy_reviews SET base_raw_snapshot = $1, base_content_hash = $2 WHERE id = $3`,
+      [base, createYouthCenterPolicyContentHash(base), row.id]);
+    const body: AdminReviewDetail = (await detail(row.id).expect(200)).body;
+    expect(body.review.classificationWarning).toBeNull();
+    expect(body.changedFields).toContainEqual({ key: 'plcyKywdNm', beforeExists: true, afterExists: false, before: '월세', after: null });
+    await connection.query(`UPDATE "${schema}".policy_reviews SET content_hash = $1 WHERE id = $2`, ['0'.repeat(64), row.id]);
+    expect((await detail(row.id).expect(200)).body).toMatchObject({
+      review: { importance: 'HIGH', classificationWarning: 'INVALID_REVIEW_SNAPSHOT' }, canReview: false,
+    });
   });
 
   it('CHANGED의 차이가 없으면 목록과 상세에 같은 HIGH 및 스냅샷 경고를 제공한다', async () => {

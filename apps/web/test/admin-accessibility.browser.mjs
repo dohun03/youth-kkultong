@@ -63,8 +63,9 @@ function fixture() {
       contentHash: target.contentHash, baseContentHash: base.contentHash, createdAt: '2026-11-04T05:05:00.000Z',
       closedAt: null, reviewedBy: null, rejectionReason: null, supersededReason: null,
       importance: 'HIGH', unclassifiedFields: ['unknownAdded', 'unknownNested', 'unknownRemoved'], classificationWarning: null },
-    base, target, currentPublished: { ...structuredClone(base), id: publicId, viewCount: 80 },
-    latestSource: { contentHash: target.contentHash, viewCount: 99, lastCollectedAt: '2026-11-04T05:10:00.000Z', missingCount: 0 },
+    base, target, currentPublished: { ...structuredClone(base), id: publicId },
+    latestSource: { contentHash: target.contentHash, lastCollectedAt: '2026-11-04T05:10:00.000Z', missingCount: 0 },
+    conditionLabels: {}, fieldImportance: {}, qualityWarnings: [], latestSourceWarnings: [], latestSourceRaw: target.raw,
     changedFields: [], latestPendingReviewId: reviewId, canReview: true,
   };
   value.changedFields = ['plcyNm', 'plcyExplnCn', 'unknownAdded', 'unknownRemoved', 'unknownNested'].sort().map((key) => field(value, key));
@@ -94,7 +95,7 @@ function closeReview(value, action, reason = null) {
   value.review.rejectionReason = reason;
   value.latestPendingReviewId = null;
   value.canReview = false;
-  if (action === 'approve') value.currentPublished = { ...structuredClone(value.target), id: publicId, viewCount: 99 };
+  if (action === 'approve') value.currentPublished = { ...structuredClone(value.target), id: publicId };
 }
 
 /** 처리 요청과 재조회 순서를 기록하며 응답 유실 등의 실패를 주입 */

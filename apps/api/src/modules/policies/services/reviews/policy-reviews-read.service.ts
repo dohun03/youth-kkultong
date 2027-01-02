@@ -1,3 +1,6 @@
+import { gov24ConditionLabels } from '../../../ingestion/sources/gov24/gov24-fields';
+import { RegionRepository } from '../../../meta/repositories/region.repository';
+import { inspectSnapshot } from '../../rules/reviews/review-snapshot';
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { AdminReviewDetail, AdminReviewQuery, BatchReviewStatusResponse, PolicySnapshot, ReviewListItem, ReviewListResponse } from '@youth-kkultong/shared';
 import { DataSource } from 'typeorm';
@@ -5,7 +8,7 @@ import { CLEANUP_WAIT_MS, discardPostgresConnection, waitForDb, type PostgresCli
 import { PolicyReviewRepository } from '../../repositories/policy-review.repository';
 import { calculatePolicyFieldDiff } from '../../rules/reviews/policy-field-diff';
 import { getPolicyReviewConflict } from '../../rules/reviews/policy-review-eligibility';
-import { calculatePolicyReviewImportance } from '../../rules/reviews/policy-review-importance';
+import { calculatePolicyReviewImportance, reviewFieldGrade } from '../../rules/reviews/policy-review-importance';
 
 // 상태 재조회에 사용하는 응답 대기 상한
 const STATUS_CONNECTION_WAIT_MS = 5000;
@@ -17,6 +20,7 @@ export class PolicyReviewsReadService {
   constructor(
     @Inject(DataSource) private readonly dataSource: DataSource,
     @Inject(PolicyReviewRepository) private readonly reviews: PolicyReviewRepository,
+    @Inject(RegionRepository) private readonly regions = new RegionRepository(),
   ) {}
 
   /** 후보들의 현재 상태를 요청 ID 순서대로 조회 및 반환 */
@@ -142,7 +146,7 @@ export class PolicyReviewsReadService {
     const { rows, total } = await this.reviews.findReviewList(this.dataSource.manager, query);
     return {
       items: rows.map(({ rawSnapshot, baseRawSnapshot, ...row }) => ({
-        ...row, ...calculatePolicyReviewImportance(row.kind, baseRawSnapshot, rawSnapshot),
+        ...row, ...calculatePolicyReviewImportance(row.kind, baseRawSnapshot, rawSnapshot, row.source),
         createdAt: row.createdAt.toISOString(), closedAt: row.closedAt?.toISOString() ?? null,
       })),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
@@ -161,7 +165,7 @@ export class PolicyReviewsReadService {
     // 후보별 중요도 계산
     const classified = rows.map(({ rawSnapshot, baseRawSnapshot, ...row }) => ({
       ...row,
-      ...calculatePolicyReviewImportance(row.kind, baseRawSnapshot, rawSnapshot),
+      ...calculatePolicyReviewImportance(row.kind, baseRawSnapshot, rawSnapshot, row.source),
     }));
     // 중요도 필터 적용
     const filtered = query.importance
@@ -210,13 +214,30 @@ export class PolicyReviewsReadService {
       if (!detail) throw new NotFoundException({ code: 'REVIEW_NOT_FOUND' });
       const { review, sourcePolicy, publicPolicy, latestPendingReviewId } = detail;
 
+      const { source, externalId } = sourcePolicy;
+      const active = source === 'youthcenter' ? await this.regions.findActive(manager) : [];
+      const regions = new Map(active.map((region) => [region.code, { ...region, isActive: true }]));
+      const raw = review.rawSnapshot;
+      const title = source === 'gov24' ? (raw?.serviceList as PolicySnapshot['raw'])?.['서비스명'] : raw?.plcyNm;
+      const candidate = inspectSnapshot(sourcePolicy, raw, review.contentHash, regions);
+      const latestSourceRaw = sourcePolicy.rawJson as PolicySnapshot['raw'];
+      const latest = inspectSnapshot(sourcePolicy, latestSourceRaw, sourcePolicy.contentHash, regions);
+      const changedFields = calculatePolicyFieldDiff(review.baseRawSnapshot, raw, source);
+      const classification = calculatePolicyReviewImportance(review.kind, review.baseRawSnapshot, raw, source, changedFields);
+      // 기준본과 변경본은 각각 보관 당시 해시로 확인. 이후 수집한 원문은 경고만 따로 계산
+      if (review.kind === 'CHANGED' && (!candidate.valid || !review.baseRawSnapshot || !review.baseContentHash
+        || !inspectSnapshot(sourcePolicy, review.baseRawSnapshot, review.baseContentHash, regions).valid)) {
+        classification.importance = 'HIGH';
+        classification.classificationWarning = 'INVALID_REVIEW_SNAPSHOT';
+      }
+
       // 목록과 상세 모두 보관 당시의 제목을 제공
       const item: ReviewListItem = {
         id: review.id,
         sourcePolicyId: review.sourcePolicyId,
         source: sourcePolicy.source,
         externalId: sourcePolicy.externalId,
-        title: review.rawSnapshot.plcyNm as string,
+        title: typeof title === 'string' && title.trim() ? title : externalId,
         kind: review.kind,
         status: review.status,
         contentHash: review.contentHash,
@@ -226,7 +247,7 @@ export class PolicyReviewsReadService {
         reviewedBy: review.reviewedBy,
         rejectionReason: review.rejectionReason,
         supersededReason: review.supersededReason,
-        ...calculatePolicyReviewImportance(review.kind, review.baseRawSnapshot, review.rawSnapshot),
+        ...classification,
       };
 
       return {
@@ -247,21 +268,25 @@ export class PolicyReviewsReadService {
           id: publicPolicy.id,
           contentHash: publicPolicy.contentHash,
           raw: publicPolicy.rawJson as PolicySnapshot['raw'],
-          viewCount: publicPolicy.viewCount,
         },
-        // 가장 최근 수집 원본의 해시·조회수·누락 정보
+        // 가장 최근 수집 원본의 해시와 누락 정보
         latestSource: {
           contentHash: sourcePolicy.contentHash,
-          viewCount: sourcePolicy.viewCount,
           lastCollectedAt: sourcePolicy.lastCollectedAt?.toISOString() ?? null,
           missingCount: sourcePolicy.missingCount,
         },
         // base와 target 사이의 필드 차이
-        changedFields: calculatePolicyFieldDiff(review.baseRawSnapshot, review.rawSnapshot),
+        changedFields,
+        conditionLabels: source === 'gov24' ? gov24ConditionLabels : {},
+        fieldImportance: Object.fromEntries(changedFields.map(({ key }) => [key, reviewFieldGrade(source, key) ?? 'HIGH'])),
         // 같은 정책의 최신 대기 후보 ID
         latestPendingReviewId,
-        // 지금 승인·거절할 수 있는 상태인지
-        canReview: getPolicyReviewConflict({ review, sourcePolicy, publicPolicy }) === null,
+        qualityWarnings: candidate.warnings,
+        latestSourceWarnings: latest.warnings,
+        latestSourceRaw,
+        // 해시와 신원이 일치해도 기준본과 실질적인 차이가 없으면 검수 불가
+        canReview: candidate.valid && latest.valid && !classification.classificationWarning
+          && getPolicyReviewConflict({ review, sourcePolicy, publicPolicy }) === null,
       };
     });
   }

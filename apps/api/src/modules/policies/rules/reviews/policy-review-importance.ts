@@ -1,3 +1,4 @@
+import { gov24ConditionLabels, gov24TextFields } from '../../../ingestion/sources/gov24/gov24-fields';
 import type { JsonValue, ReviewClassification, ReviewImportance, ReviewKind } from '@youth-kkultong/shared';
 import { calculatePolicyFieldDiff } from './policy-field-diff';
 
@@ -65,11 +66,39 @@ export const POLICY_REVIEW_FIELD_IMPORTANCE = Object.freeze({
   sbizCd: 'HIGH',
 } satisfies Record<string, ReviewImportance | null>);
 
+/** 정부24의 알려진 원문만 분류하고 새 경로는 미분류로 남김 */
+function gov24Grades() {
+  const grades = new Map<string, ReviewImportance>();
+  const normal = new Set(['서비스명', '서비스목적요약', '서비스분야', '상세조회URL', '소관기관명',
+    '소관기관유형', '소관기관코드', '부서명', '전화문의', '서비스목적', '문의처']);
+  for (const [endpoint, names] of Object.entries(gov24TextFields)) {
+    grades.set(`${endpoint}.서비스ID`, 'HIGH');
+    for (const name of names) {
+      const date = name === '등록일시' || name === '수정일시';
+      grades.set(`${endpoint}.${name}`, date ? 'LOW' : normal.has(name) ? 'NORMAL' : 'HIGH');
+    }
+  }
+  for (const code of ['JA0110', 'JA0111', ...Object.keys(gov24ConditionLabels)]) {
+    grades.set(`supportConditions.${code}`, 'HIGH');
+  }
+  return grades;
+}
+
+const gov24 = gov24Grades();
+const youth = new Map(Object.entries(POLICY_REVIEW_FIELD_IMPORTANCE));
+
+/** 출처별 등급표에 없는 필드는 미분류로 반환 */
+export function reviewFieldGrade(source: string, key: string): ReviewImportance | null {
+  return (source === 'gov24' ? gov24 : youth).get(key) ?? null;
+}
+
 /** 검수 기준본과 변경본의 필드 차이에서 최고 중요도와 미분류 키를 계산 */
 export function calculatePolicyReviewImportance(
   kind: ReviewKind,
   baseRawSnapshot: JsonValue | undefined,
   rawSnapshot: JsonValue | undefined,
+  source = 'youthcenter',
+  changedFields?: ReturnType<typeof calculatePolicyFieldDiff>,
 ): ReviewClassification {
   // 신규(NEW)는 제외
   if (kind === 'NEW') return { importance: null, unclassifiedFields: [], classificationWarning: null };
@@ -81,7 +110,7 @@ export function calculatePolicyReviewImportance(
   }
 
   // 변경(CHANGED)인데 비교 결과가 없다면 이상한 상태이므로 경고함
-  const differences = calculatePolicyFieldDiff(baseRawSnapshot, rawSnapshot);
+  const differences = changedFields ?? calculatePolicyFieldDiff(baseRawSnapshot, rawSnapshot, source);
   if (differences.length === 0) {
     return { importance: 'HIGH', unclassifiedFields: [], classificationWarning: 'INVALID_REVIEW_SNAPSHOT' };
   }
@@ -92,8 +121,7 @@ export function calculatePolicyReviewImportance(
   // 중요도 + 미분류 필드 추출
   for (const { key } of differences) {
     // 등급표에 해당 키가 있으면 표에서 해당 등급을 꺼내서 사용, 없다면 null을 저장
-    const grade = Object.hasOwn(POLICY_REVIEW_FIELD_IMPORTANCE, key)
-      ? POLICY_REVIEW_FIELD_IMPORTANCE[key as keyof typeof POLICY_REVIEW_FIELD_IMPORTANCE] : null;
+    const grade = reviewFieldGrade(source, key);
 
     // 존재하지 않는 키(null)는 별도 배열로 저장
     if (grade === null) unclassifiedFields.push(key);

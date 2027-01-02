@@ -145,7 +145,7 @@ body:has(.admin-page) .header-content { min-height: 64px; width: min(100% - 40px
 .review-field.is-different { border-color: #93c5fd; }
 .review-field h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; margin: 0; background: #f8fafc; font-size: 15px; overflow-wrap: anywhere; }
 .review-field.is-different h4 { background: var(--tint); }
-.review-field code, .review-current-snapshot dt code { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.review-field code, :is(.review-current-snapshot, .review-quality) dt code { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .review-change-kind { margin-left: auto; color: var(--primary-strong); font-size: 12px; }
 .review-value-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .review-value-columns > section { min-width: 0; padding: 16px; }
@@ -160,12 +160,12 @@ body:has(.admin-page) .header-content { min-height: 64px; width: min(100% - 40px
 .review-current { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--border); }
 .review-current h3 { margin: 0 0 16px; font-size: 20px; }
 .review-current > p { font-size: 14px; }
-.review-current-snapshot { margin-top: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 4px; }
-.review-current-snapshot summary { cursor: pointer; font-size: 14px; font-weight: 650; }
-.review-current-snapshot dl { margin-bottom: 0; }
-.review-current-snapshot dl > div { padding: 16px 0; border-top: 1px solid var(--border); }
-.review-current-snapshot dt { display: flex; flex-wrap: wrap; gap: 8px; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
-.review-current-snapshot dd { margin: 8px 0 0; }
+:is(.review-current-snapshot, .review-quality) { margin-top: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 4px; }
+:is(.review-current-snapshot, .review-quality) summary { cursor: pointer; font-size: 14px; font-weight: 650; }
+:is(.review-current-snapshot, .review-quality) dl { margin-bottom: 0; }
+:is(.review-current-snapshot, .review-quality) dl > div { padding: 16px 0; border-top: 1px solid var(--border); }
+:is(.review-current-snapshot, .review-quality) dt { display: flex; flex-wrap: wrap; gap: 8px; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+:is(.review-current-snapshot, .review-quality) dd { margin: 8px 0 0; }
 .review-actions { margin-top: 32px; padding-top: 20px; border-top: 1px solid var(--border); }
 .review-actions > div { display: flex; flex-wrap: wrap; gap: 12px; }
 .review-actions button:disabled { opacity: .5; cursor: not-allowed; }

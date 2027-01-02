@@ -12,27 +12,43 @@ function serializeFieldValue(value: JsonValue): string {
     `${JSON.stringify(key)}:${serializeFieldValue(value[key])}`).join(',')}}`;
 }
 
-/** 기존 공개 기준본 vs 검수 변경본의 최상위 필드 차이를 계산 (조회수 제외) */
+/** 정부24의 세 원본 행만 한 단계 펼치고 그 외 최상위 키는 원래 이름을 유지 */
+function fields(raw: Record<string, JsonValue>, source: string) {
+  const values = new Map<string, JsonValue>();
+  for (const [key, value] of Object.entries(raw)) {
+    if (source === 'gov24' && ['serviceList', 'serviceDetail', 'supportConditions'].includes(key)
+      && value && typeof value === 'object' && !Array.isArray(value)) {
+      for (const [name, field] of Object.entries(value)) {
+        if (key !== 'serviceList' || name !== '조회수') values.set(`${key}.${name}`, field);
+      }
+    } else if (source !== 'youthcenter' || key !== 'inqCnt') values.set(key, value);
+  }
+  return values;
+}
+
+/** 기존 공개 기준본 vs 검수 변경본의 출처별 필드 차이를 계산 (조회수 제외) */
 export function calculatePolicyFieldDiff(
   base: Record<string, JsonValue> | null,
   target: Record<string, JsonValue>,
+  source = 'youthcenter',
 ): PolicyFieldDiff[] {
   // 신규 후보는 빈 기준본과 비교해 변경본에 있는 모든 필드를 추가로 표시
-  const beforeRaw = base ?? {};
-  // base, target의 필드 이름들 배열로 전부 뽑기 -> new Set으로 중복 제거 -> 다시 [...]을 사용해 배열로 만들기 -> inqCnt 키 제외 -> 오름차순 정렬
-  const keys = [...new Set([...Object.keys(beforeRaw), ...Object.keys(target)])]
-    .filter((key) => key !== 'inqCnt').sort();
+  const beforeRaw = fields(base ?? {}, source);
+  const afterRaw = fields(target ?? {}, source);
+  const keys = [...new Set([...beforeRaw.keys(), ...afterRaw.keys()])].sort();
   const differences: PolicyFieldDiff[] = [];
 
   for (const key of keys) {
     // 양쪽에 해당 필드(key)가 실제로 존재하는가?
-    const beforeExists = Object.hasOwn(beforeRaw, key);
-    const afterExists = Object.hasOwn(target, key);
-    const before = beforeExists ? beforeRaw[key] : null;
-    const after = afterExists ? target[key] : null;
+    const beforeExists = beforeRaw.has(key);
+    const afterExists = afterRaw.has(key);
+    const before = beforeRaw.get(key) ?? null;
+    const after = afterRaw.get(key) ?? null;
 
     // 양쪽에 존재한다면 값의 내용이 같은가? (직렬화한 내용을 비교해 동일 필드를 제외)
-    if (beforeExists === afterExists && serializeFieldValue(before) === serializeFieldValue(after)) continue;
+    if (beforeExists === afterExists && (before === after
+      || (typeof before === 'object' && typeof after === 'object'
+        && serializeFieldValue(before) === serializeFieldValue(after)))) continue;
 
     // 다른 경우 differences에 저장
     differences.push({ key, beforeExists, afterExists, before, after });

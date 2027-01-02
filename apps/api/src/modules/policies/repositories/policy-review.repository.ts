@@ -86,17 +86,19 @@ export class PolicyReviewRepository {
     }
     if (kind) query.andWhere('review.kind = :kind', { kind });
     if (sourcePolicyId) query.andWhere('review.sourcePolicyId = :sourcePolicyId', { sourcePolicyId });
+    // 손상된 후보도 상세 경고로 진입할 수 있도록 제목이 없으면 외부 ID를 표시
+    const title = `COALESCE(NULLIF(CASE WHEN source.source = 'gov24' THEN review.rawSnapshot #>> '{serviceList,서비스명}' ELSE review.rawSnapshot ->> 'plcyNm' END, ''), source.externalId)`;
     if (keyword) {
       // LIKE의 와일드카드와 이스케이프 문자를 먼저 보호해 검색어 자체를 부분 검색
       const escaped = keyword.replace(/[\\%_]/g, '\\$&');
-      query.andWhere(`review.rawSnapshot ->> 'plcyNm' ILIKE :keyword ESCAPE '\\'`, { keyword: `%${escaped}%` });
+      query.andWhere(`${title} ILIKE :keyword ESCAPE '\\'`, { keyword: `%${escaped}%` });
     }
 
     // 분류용 스냅샷은 각 조회 경로에서 추가하고 여기서는 공통 목록 메타정보를 선택
     return query.select('review.id', 'id')
       .addSelect('review.sourcePolicyId', 'sourcePolicyId')
       .addSelect('source.source', 'source').addSelect('source.externalId', 'externalId')
-      .addSelect(`review.rawSnapshot ->> 'plcyNm'`, 'title')
+      .addSelect(title, 'title')
       .addSelect('review.kind', 'kind').addSelect('review.status', 'status')
       .addSelect('review.contentHash', 'contentHash').addSelect('review.baseContentHash', 'baseContentHash')
       .addSelect('review.createdAt', 'createdAt').addSelect('review.closedAt', 'closedAt')
@@ -112,11 +114,11 @@ export class PolicyReviewRepository {
     if (!review) return null;
 
     const sourcePolicy = await manager.getRepository(SourcePolicy).findOneOrFail({
-      select: { id: true, source: true, externalId: true, contentHash: true, viewCount: true, lastCollectedAt: true, missingCount: true },
+      select: { id: true, source: true, externalId: true, contentHash: true, rawJson: true, lastCollectedAt: true, missingCount: true },
       where: { id: review.sourcePolicyId },
     });
     const publicPolicy = await manager.getRepository(Policy).findOne({
-      select: { id: true, contentHash: true, rawJson: true, viewCount: true },
+      select: { id: true, contentHash: true, rawJson: true },
       where: { source: sourcePolicy.source, externalId: sourcePolicy.externalId },
     });
     const latestPending = await manager.getRepository(PolicyReview).findOne({

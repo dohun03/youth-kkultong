@@ -1,3 +1,4 @@
+import { transformGov24CollectionPolicy } from '../../../src/modules/ingestion/sources/gov24/gov24-policy.transform';
 import { seedMigratedPolicies } from '../../helpers/policy-collection';
 import type { YouthCenterRawPolicy } from '../../../src/modules/ingestion/sources/youth-center/youth-center-response.schema';
 import { randomUUID } from 'node:crypto';
@@ -102,6 +103,22 @@ describe('전체 수집분의 원본과 검수 저장', () => {
   async function save(values: readonly PolicyCollectionInput[], collectedAt = firstAt) {
     return service.runCollectionTransaction(runner, { source: 'youthcenter', policies: values, collectedAt });
   }
+
+  it('정부24 목록 조회수만 달라지면 원문만 갱신하고 기존 검수 대기를 보존한다', async () => {
+    const row = { 서비스ID: 'STEP7', 서비스명: '정부24 조회수 비교' };
+    const collect = (views: number, collectedAt: Date) => service.runCollectionTransaction(runner, {
+      source: 'gov24', collectedAt, policies: [transformGov24CollectionPolicy({
+        serviceList: { ...row, 조회수: views }, serviceDetail: row, supportConditions: row,
+      })],
+    });
+    expect(await collect(1, firstAt)).toMatchObject({ reviewCreatedCount: 1 });
+    const before = await state();
+    expect(await collect(2, nextAt)).toMatchObject({ counts: { UNCHANGED: 1 }, reviewCreatedCount: 0, reviewSupersededCount: 0 });
+    const after = await state();
+    expect(after.sources[0].rawJson).toMatchObject({ serviceList: { 조회수: 2 } });
+    expect(after.reviews).toEqual(before.reviews);
+    expect(after.reviews[0].rawSnapshot).toMatchObject({ serviceList: { 조회수: 1 } });
+  });
 
   it('신규 수집은 원본과 NEW 대기를 생성하고 공개 정책을 만들지 않는다', async () => {
     const values = [incoming('new')];

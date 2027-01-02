@@ -6,6 +6,20 @@ import { createYouthCenterPolicyContentHash } from '../../../src/modules/ingesti
 
 /** 중요도 계산을 SPEC의 전체 매핑과 JSON 비교 및 보수적 경고 기준으로 검증 */
 describe('검수 변경 중요도 (T3-01~06)', () => {
+  it('정부24에서 목록 조회수만 제외하고 삭제와 미분류 필드를 구분한다', () => {
+    const base = { serviceList: { 조회수: 1 }, serviceDetail: { 수정일시: '2026-10-30' }, supportConditions: {} };
+    const target = { ...base, serviceList: { 조회수: 2 }, serviceDetail: {} };
+    expect(calculatePolicyReviewImportance('CHANGED', base, target, 'gov24'))
+      .toEqual({ importance: 'LOW', unclassifiedFields: [], classificationWarning: null });
+    expect(calculatePolicyReviewImportance('CHANGED', target, {
+      ...target, serviceList: { 서비스명: '지원' },
+    }, 'gov24').importance).toBe('NORMAL');
+    expect(calculatePolicyReviewImportance('CHANGED', target, {
+      ...target, inqCnt: 0, serviceDetail: { 조회수: null }, supportConditions: { JA9999: 'Y' },
+    }, 'gov24')).toEqual({ importance: 'HIGH', classificationWarning: null,
+      unclassifiedFields: ['inqCnt', 'serviceDetail.조회수', 'supportConditions.JA9999'] });
+  });
+
   it('SPEC의 60개 필드를 각각 한 번 정의하고 등급과 조회수 제외가 일치한다', () => {
     const spec = readFileSync(resolve(__dirname, '../../../../../docs/mvp-3/SPEC.md'), 'utf8');
     const section = spec.split('### 2.2 ')[1].split('### 2.3 ')[0];

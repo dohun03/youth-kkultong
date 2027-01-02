@@ -4,7 +4,7 @@ export type {
   BatchRejectRequest, BatchReviewItem, BatchReviewRequest, BatchReviewResponse, BatchReviewResult,
   BatchReviewStatusRequest, BatchReviewStatusResponse,
   CollectionResult, JsonValue, MissingPolicyItem, MissingPolicyQuery, MissingPolicyResponse,
-  Pagination, PolicyFieldDiff, PolicySnapshot, RejectReviewRequest,
+  QualityWarning, Pagination, PolicyFieldDiff, PolicySnapshot, RejectReviewRequest,
   ReviewActionRequest, ReviewActionResponse, ReviewClassification, ReviewImportance, ReviewKind, ReviewListItem,
   ReviewListResponse, ReviewSort, ReviewStatus, SupersededReason,
 } from './admin.js';

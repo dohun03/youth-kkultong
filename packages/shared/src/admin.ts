@@ -1,3 +1,11 @@
+/** 출처 원문에서 관리자가 확인할 항목 */
+export interface QualityWarning {
+  code: 'APPLICATION_PERIOD_REVIEW' | 'CONFLICTING_VALUE' | 'INVALID_LINK' | 'INVALID_VALUE'
+    | 'MISSING_VALUE' | 'NO_LINK' | 'UNMAPPED_CATEGORY';
+  fields: string[];
+  message: string;
+}
+
 /** 지난 수집 원본 VS 이번 수집을 비교한 결과 */
 export type CollectionResult = 'NEW' | 'CHANGED' | 'UNCHANGED' | 'MISSING';
 
@@ -86,12 +94,17 @@ export interface AdminReviewDetail {
   review: ReviewListItem;
   base: PolicySnapshot | null;
   target: PolicySnapshot;
-  currentPublished: (PolicySnapshot & { id: string; viewCount: number | null }) | null;
+  currentPublished: (PolicySnapshot & { id: string }) | null;
   latestSource: {
-    contentHash: string; viewCount: number | null;
+    contentHash: string;
     lastCollectedAt: string | null; missingCount: number;
   };
+  qualityWarnings: QualityWarning[];
+  latestSourceWarnings: QualityWarning[];
+  latestSourceRaw: PolicySnapshot['raw'];
   changedFields: PolicyFieldDiff[];
+  conditionLabels: Record<string, string>;
+  fieldImportance: Record<string, ReviewImportance>;
   latestPendingReviewId: string | null;
   canReview: boolean;
 }

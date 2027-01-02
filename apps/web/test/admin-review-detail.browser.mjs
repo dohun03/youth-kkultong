@@ -63,8 +63,9 @@ function fixture() {
       contentHash: target.contentHash, baseContentHash: base.contentHash, createdAt: '2026-11-04T05:05:00.000Z',
       closedAt: null, reviewedBy: null, rejectionReason: null, supersededReason: null,
       importance: 'HIGH', unclassifiedFields: ['unknownAdded', 'unknownNested', 'unknownRemoved'], classificationWarning: null },
-    base, target, currentPublished: { ...structuredClone(base), id: publicId, viewCount: 80 },
-    latestSource: { contentHash: target.contentHash, viewCount: 99, lastCollectedAt: '2026-11-04T05:10:00.000Z', missingCount: 0 },
+    base, target, currentPublished: { ...structuredClone(base), id: publicId },
+    latestSource: { contentHash: target.contentHash, lastCollectedAt: '2026-11-04T05:10:00.000Z', missingCount: 0 },
+    conditionLabels: {}, fieldImportance: {}, qualityWarnings: [], latestSourceWarnings: [], latestSourceRaw: target.raw,
     changedFields: [], latestPendingReviewId: reviewId, canReview: true,
   };
   value.changedFields = ['plcyNm', 'plcyExplnCn', 'unknownAdded', 'unknownRemoved', 'unknownNested'].sort().map((key) => field(value, key));
@@ -81,7 +82,7 @@ async function showDetail(page, value = fixture()) {
   await page.getByRole('heading', { name: value.review.title, exact: true }).waitFor();
 }
 
-test('기준본과 변경본 및 최신 조회수를 분리하고 변경 항목만 한국어 이름으로 표시한다', async () => {
+test('기준본과 변경본에서 조회수를 제외하고 변경 항목만 한국어 이름으로 표시한다', async () => {
   await withPage(async (page) => {
     const value = fixture();
     await showDetail(page, value);
@@ -89,8 +90,8 @@ test('기준본과 변경본 및 최신 조회수를 분리하고 변경 항목�
     const title = page.locator('[data-field="plcyNm"]');
     assert.ok((await title.locator('h4').textContent()).includes('정책 제목'));
     assert.deepEqual(await title.locator('pre').allTextContents(), ['기준 정책 A', '검수 정책 B']);
-    assert.ok((await page.locator('.review-facts').textContent()).includes('99회'));
-    assert.ok((await page.locator('.review-current').textContent()).includes('80회'));
+    assert.equal(await page.getByText(/조회수/).count(), 0);
+    assert.equal(await page.getByText(/80회|99회/).count(), 0);
     assert.equal(await page.locator('[data-field="inqCnt"]').count(), 0);
     assert.equal(await page.locator('[data-field="zipCd"]').count(), 0);
     await page.getByLabel('전체 항목 보기', { exact: true }).check();
@@ -186,7 +187,7 @@ test('신규 승인 이력은 당시 기준본 없음과 현재 공개본을 별
     value.review.status = 'APPROVED';
     value.review.closedAt = '2026-11-04T06:00:00.000Z';
     value.review.reviewedBy = 'fixture-reviewer';
-    value.currentPublished = { ...structuredClone(value.target), id: publicId, viewCount: 99 };
+    value.currentPublished = { ...structuredClone(value.target), id: publicId };
     value.canReview = false;
     value.latestPendingReviewId = null;
     value.changedFields = Object.keys(value.target.raw).filter((key) => key !== 'inqCnt').map((key) => field(value, key));
@@ -252,11 +253,10 @@ test('공개 해시가 같아도 서버의 canReview=false를 따르고 누락�
     const value = fixture();
     value.latestSource.missingCount = 3;
     value.latestSource.lastCollectedAt = null;
-    value.latestSource.viewCount = null;
     await showDetail(page, value);
     assert.ok((await page.locator('.review-warning').filter({ hasText: '최근 정상 수집에서 3회 연속' }).textContent()).includes('최근 정상 수집에서 3회 연속 확인되지 않았습니다.'));
     assert.ok((await page.locator('.review-facts').textContent()).includes('아직 실제 수집 기록 없음'));
-    assert.ok((await page.locator('.review-facts').textContent()).includes('확인되지 않음'));
+    assert.equal(await page.locator('.review-facts').getByText('최신 수집 조회수').count(), 0);
     assert.equal(await page.getByRole('button', { name: '승인', exact: true }).isEnabled(), true);
   });
 });
@@ -409,7 +409,7 @@ function closeReview(value, status, reason = null) {
   value.review.rejectionReason = reason;
   value.canReview = false;
   value.latestPendingReviewId = null;
-  if (status === 'APPROVED') value.currentPublished = { ...structuredClone(value.target), id: publicId, viewCount: 99 };
+  if (status === 'APPROVED') value.currentPublished = { ...structuredClone(value.target), id: publicId };
 }
 
 for (const kind of ['CHANGED', 'NEW']) {
