@@ -123,7 +123,7 @@ describe('관리자 중복 관계와 공개 대표', () => {
   const submit = (path: string, body: object) => http().post(reviews + '/' + path)
     .set('Origin', origin).set('Cookie', cookie).send(body);
   const hashes = ({ contentHash, baseContentHash }: ReviewListItem) => ({ contentHash, baseContentHash });
-  const approve = (row: ReviewListItem) => submit(row.id + '/approve', { ...hashes(row), confirmYouthRelevance: true });
+  const approve = (row: ReviewListItem) => submit(row.id + '/approve', hashes(row));
   const inspect = async (id: string): Promise<AdminReviewDetail> => (await get(reviews + '/' + id).expect(200)).body;
 
   it('미확인 중복은 승인만 제한하며 거절과 다른 후보의 일괄 승인은 허용한다', async () => {
@@ -136,11 +136,11 @@ describe('관리자 중복 관계와 공개 대표', () => {
     const c = (await get(reviews + '?category=HOUSING&quality=HAS_WARNING&duplicateState=NONE').expect(200)).body.items[0];
     expect((await inspect(c.id)).qualityWarnings.map((item) => item.code)).toContain('INVALID_LINK');
     expect(await inspect(a.id)).toMatchObject({ canReview: true, canApprove: false, approvalBlockedReason: 'UNRESOLVED_DUPLICATES' });
-    await submit(a.id + '/approve', hashes(a)).expect(400);
+    await submit(a.id + '/approve', { ...hashes(a), confirmYouthRelevance: true }).expect(400);
     expect((await approve(a).expect(409)).body.code).toBe('UNRESOLVED_DUPLICATES');
     const items = [a, c].map((row) => ({ id: row.id, ...hashes(row) }));
-    await submit('batch-approve', { items, confirmYouthRelevance: false }).expect(400);
-    const result = await submit('batch-approve', { items, confirmYouthRelevance: true }).expect(200);
+    await submit('batch-approve', { items, confirmYouthRelevance: true }).expect(400);
+    const result = await submit('batch-approve', { items }).expect(200);
     expect(result.body.items).toMatchObject([{ outcome: 'CONFLICT', code: 'UNRESOLVED_DUPLICATES' }, { outcome: 'SUCCESS' }]);
     await submit(b.id + '/reject', { ...hashes(b), reason }).expect(200);
     expect((await submit('batch-status', { ids: [a.id, b.id, c.id] }).expect(200)).body.items)

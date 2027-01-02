@@ -26,18 +26,14 @@ export const adminLogoutSchema = z.strictObject({});
 /** 상세·승인·거절 경로의 검수 ID는 기존 공개 API와 같은 UUID 형식으로 검사한다. */
 export const adminReviewIdSchema = z.uuid();
 
-/** 개별 처리와 일괄 항목에서 두 해시를 검사한다. 신규 후보의 기준 해시도 생략하지 않고 명시적 NULL로 받는다. */
-export const reviewHashesSchema = z.strictObject({
+/** 승인에는 두 해시만 받는다. 신규 후보의 기준 해시도 생략하지 않고 명시적 NULL로 받는다. */
+export const reviewActionSchema = z.strictObject({
   contentHash: contentHashSchema,
   baseContentHash: contentHashSchema.nullable(),
-});
-
-export const reviewActionSchema = reviewHashesSchema.extend({
-  confirmYouthRelevance: z.literal(true),
 }) satisfies z.ZodType<ReviewActionRequest>;
 
 /** 거절 사유는 앞뒤 공백만 제거하고 원문을 텍스트로 보존한다. */
-export const rejectReviewSchema = reviewHashesSchema.extend({
+export const rejectReviewSchema = reviewActionSchema.extend({
   reason: z.string().trim().min(1).max(1000),
 }) satisfies z.ZodType<RejectReviewRequest>;
 
@@ -55,18 +51,16 @@ function checkDuplicateReviewIds(ids: string[], context: z.RefinementCtx, idFiel
   });
 }
 
-const batchReviewItemsSchema = z.array(reviewHashesSchema.extend({ id: batchReviewIdSchema }))
+const batchReviewItemsSchema = z.array(reviewActionSchema.extend({ id: batchReviewIdSchema }))
   .min(1).max(100).superRefine((items, context) => checkDuplicateReviewIds(items.map((item) => item.id), context, 'id'));
 
 /** 일괄 승인은 후보 ID와 기존 검수 해시 계약을 1~100건 검증 */
 export const batchReviewSchema = z.strictObject({
   items: batchReviewItemsSchema,
-  confirmYouthRelevance: z.literal(true),
 }) satisfies z.ZodType<BatchReviewRequest>;
 
 /** 일괄 거절은 기존 거절 사유의 trim과 길이 규칙을 공통 사유에 재사용 */
-export const batchRejectSchema = z.strictObject({
-  items: batchReviewItemsSchema,
+export const batchRejectSchema = batchReviewSchema.extend({
   reason: rejectReviewSchema.shape.reason,
 }) satisfies z.ZodType<BatchRejectRequest>;
 

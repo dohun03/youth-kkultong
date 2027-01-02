@@ -1,4 +1,4 @@
-import type { ReviewHashes } from '@youth-kkultong/shared';
+import type { ReviewActionRequest } from '@youth-kkultong/shared';
 import { getPolicyReviewConflict } from '../../../src/modules/policies/rules/reviews/policy-review-eligibility';
 import type { PolicyReviewEligibilityContext } from '../../../src/modules/policies/rules/reviews/policy-review-eligibility';
 
@@ -13,7 +13,7 @@ function context(isNew = false): PolicyReviewEligibilityContext {
 }
 
 /** 화면이 후보 상세에서 확인한 두 해시를 처리 요청으로 준비 */
-function requestFor(input: PolicyReviewEligibilityContext): ReviewHashes {
+function requestFor(input: PolicyReviewEligibilityContext): ReviewActionRequest {
   return { contentHash: input.review.contentHash, baseContentHash: input.review.baseContentHash };
 }
 

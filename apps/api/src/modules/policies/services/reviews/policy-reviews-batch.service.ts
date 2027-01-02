@@ -58,7 +58,7 @@ export class PolicyReviewsBatchService {
       request.items,
       (item) => this.approval.approve(
         item.id,
-        { contentHash: item.contentHash, baseContentHash: item.baseContentHash, confirmYouthRelevance: request.confirmYouthRelevance },
+        { contentHash: item.contentHash, baseContentHash: item.baseContentHash },
         reviewedBy,
         { batch: true }
       )

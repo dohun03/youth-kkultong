@@ -47,7 +47,7 @@ describe('관리자 로그인·로그아웃 입력', () => {
 describe('관리자 승인·거절 입력', () => {
   it('기존 공개본의 두 해시와 신규 후보의 명시적 NULL 기준 해시를 허용한다', () => {
     for (const baseContentHash of [baseHash, null]) {
-      const request: ReviewActionRequest = { confirmYouthRelevance: true, contentHash: targetHash, baseContentHash };
+      const request: ReviewActionRequest = { contentHash: targetHash, baseContentHash };
       expect(reviewActionSchema.parse(request)).toEqual(request);
     }
   });
@@ -57,17 +57,15 @@ describe('관리자 승인·거절 입력', () => {
       undefined, '', 'a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 'g'.repeat(64),
       ` ${targetHash}`, `${targetHash}\n`, 1, [targetHash], { hash: targetHash },
     ])(`${field}의 잘못된 해시를 거부한다: %j`, (hash) => {
-      expect(reviewActionSchema.safeParse({ ...action, confirmYouthRelevance: true, [field]: hash }).success).toBe(false);
+      expect(reviewActionSchema.safeParse({ ...action, [field]: hash }).success).toBe(false);
       expect(rejectReviewSchema.safeParse({ ...action, [field]: hash, reason: '사유' }).success).toBe(false);
     });
   }
 
   it.each([
-    action, { ...action, confirmYouthRelevance: false },
     undefined, null, [], {}, { contentHash: targetHash }, { baseContentHash: null },
-    { ...action, confirmYouthRelevance: true, contentHash: null },
-    { ...action, confirmYouthRelevance: true, reason: '승인에는 없는 사유' },
-    { ...action, confirmYouthRelevance: true, raw: { plcyNm: '화면에서 바꾼 본문' } },
+    { ...action, contentHash: null }, { ...action, reason: '승인에는 없는 사유' },
+    { ...action, raw: { plcyNm: '화면에서 바꾼 본문' } },
   ])('필드 누락·NULL 대상 해시·추가 필드가 있는 승인을 거부한다: %j', (request) => {
     expect(reviewActionSchema.safeParse(request).success).toBe(false);
   });

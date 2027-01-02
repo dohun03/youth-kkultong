@@ -1,4 +1,4 @@
-import type { ReviewHashes } from '@youth-kkultong/shared';
+import type { ReviewActionRequest } from '@youth-kkultong/shared';
 import type { PolicyReview } from '../../entities/policy-review.entity';
 import type { SourcePolicy } from '../../entities/source-policy.entity';
 import type { Policy } from '../../entities/policy.entity';
@@ -20,7 +20,7 @@ export type PolicyReviewConflict = 'REVIEW_NOT_PENDING' | 'REVIEW_CONTENT_CONFLI
  */
 export function getPolicyReviewConflict(
   context: PolicyReviewEligibilityContext,
-  request?: ReviewHashes,
+  request?: ReviewActionRequest,
 ): PolicyReviewConflict | null {
   const { review, sourcePolicy, publicPolicy } = context;
 

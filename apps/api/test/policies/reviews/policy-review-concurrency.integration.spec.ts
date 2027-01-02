@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DataSource, QueryRunner } from 'typeorm';
-import type { BatchReviewResponse, ReviewHashes } from '@youth-kkultong/shared';
+import type { BatchReviewResponse, ReviewActionRequest } from '@youth-kkultong/shared';
 import { loadEnvironment } from '../../../src/common/environment';
 import { createDataSource } from '../../../src/database/data-source';
 import { createYouthCenterPolicyContentHash } from '../../../src/modules/ingestion/sources/youth-center/youth-center-policy.hash';
@@ -78,7 +78,7 @@ describe('동시 검수와 수집 저장의 전역 잠금과 원본 우선 잠�
   });
 
   /** 화면에서 확인한 후보의 변경본과 공개 기준본 해시를 추출 */
-  function request(review: PolicyReview): ReviewHashes {
+  function request(review: PolicyReview): ReviewActionRequest {
     return { contentHash: review.contentHash, baseContentHash: review.baseContentHash };
   }
 
@@ -129,12 +129,12 @@ describe('동시 검수와 수집 저장의 전역 잠금과 원본 우선 잠�
       );
       const items = [action.review, ...(action.tail ? [action.tail] : [])]
         .map((review) => ({ id: review.id, ...request(review) }));
-      return action.kind === 'approve' ? batch.approve({ items, confirmYouthRelevance: true }, `reviewer-${index}`)
+      return action.kind === 'approve' ? batch.approve({ items }, `reviewer-${index}`)
         : batch.reject({ items, reason: '검수 거절 사유' }, `reviewer-${index}`);
     }
     if (action.kind === 'approve') {
       return new PolicyReviewApprovalService(worker, reviews, new PolicyRepository())
-        .approve(action.review.id, { ...request(action.review), confirmYouthRelevance: true }, `reviewer-${index}`);
+        .approve(action.review.id, request(action.review), `reviewer-${index}`);
     }
     return new PolicyReviewRejectionService(worker, reviews)
       .reject(action.review.id, { ...request(action.review), reason: '검수 거절 사유' }, `reviewer-${index}`);
@@ -231,7 +231,7 @@ describe('동시 검수와 수집 저장의 전역 잠금과 원본 우선 잠�
     const before = await state();
     const reviews = new PolicyReviewRepository(loadEnvironment());
     await expect(new PolicyReviewApprovalService(observer, reviews, new PolicyRepository())
-      .approve(review.id, { ...request(review), confirmYouthRelevance: true }, 'retry-reviewer'))
+      .approve(review.id, request(review), 'retry-reviewer'))
       .rejects.toMatchObject({ status: 409, response: { code: 'REVIEW_NOT_PENDING' } });
     await expect(new PolicyReviewRejectionService(observer, reviews)
       .reject(review.id, { ...request(review), reason: '재요청 사유' }, 'retry-reviewer'))
@@ -435,7 +435,7 @@ describe('동시 검수와 수집 저장의 전역 잠금과 원본 우선 잠�
       }
       const service = new PolicyReviewApprovalService(observer, new PolicyReviewRepository(loadEnvironment()), policies);
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        await expect(service.approve(review.id, { ...request(review), confirmYouthRelevance: true }, 'stale-reviewer'))
+        await expect(service.approve(review.id, request(review), 'stale-reviewer'))
           .rejects.toMatchObject({ status: 409, response: { code: 'REVIEW_BASE_CONFLICT' } });
         expect(await state()).toEqual(before);
       }
@@ -455,7 +455,7 @@ describe('동시 검수와 수집 저장의 전역 잠금과 원본 우선 잠�
       await collect(raw(undefined, '100'));
       expect((await state()).reviews).toEqual(after.reviews);
       if (!matchesPublic) {
-        await service.approve(pendingReviews[0].id, { ...request(pendingReviews[0]), confirmYouthRelevance: true }, 'fresh-reviewer');
+        await service.approve(pendingReviews[0].id, request(pendingReviews[0]), 'fresh-reviewer');
         expect((await state()).policies.find(({ id }) => id === currentPublic.id)).toMatchObject({ id: currentPublic.id,
           contentHash: review.contentHash, viewCount: 100 });
       }

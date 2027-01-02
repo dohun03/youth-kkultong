@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import Link from 'next/link';
-import { adminReviewIdSchema, reviewHashesSchema } from '@youth-kkultong/shared';
+import { adminReviewIdSchema, reviewActionSchema } from '@youth-kkultong/shared';
 import type { ReviewImportance, ReviewKind, ReviewListResponse, ReviewSort } from '@youth-kkultong/shared';
 import { useAdminSession } from '../admin-session';
 import { AdminListActions, AdminListIcon } from '../admin-list-actions';
@@ -40,7 +40,7 @@ function isReviewList(value: unknown, query: ReviewQuery): value is ReviewListRe
     && Number.isSafeInteger(pagination.totalPages) && pagination.totalPages >= 0
     && pagination.totalPages === Math.ceil(pagination.total / query.limit)
     && result.items.every((item) => item && adminReviewIdSchema.safeParse(item.id).success
-      && reviewHashesSchema.safeParse({ contentHash: item.contentHash, baseContentHash: item.baseContentHash }).success
+      && reviewActionSchema.safeParse({ contentHash: item.contentHash, baseContentHash: item.baseContentHash }).success
       && item.status === 'PENDING' && ['NEW', 'CHANGED'].includes(item.kind)
       && isReviewClassification(item)
       && typeof item.title === 'string' && typeof item.externalId === 'string'

@@ -107,7 +107,7 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
   /** 세 경로의 정상 요청 본문 구성 */
   function bodyFor(route: Route, items: Awaited<ReturnType<typeof seed>>) {
     if (route === 'batch-status') return { ids: items.map((item) => item.id) };
-    return { items, ...(route === 'batch-reject' ? { reason: ' 공통 거절 사유 ' } : { confirmYouthRelevance: true }) };
+    return { items, ...(route === 'batch-reject' ? { reason: ' 공통 거절 사유 ' } : {}) };
   }
   /** 인증과 Origin을 지정한 실제 HTTP POST */
   function post(route: Route, body: unknown, auth: string | null = cookie, source: string | null = origin) {
@@ -136,7 +136,7 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
       const batch = post('batch-reject', bodyFor('batch-reject', [first, next])).then((response) => response);
       const individual = await request(app.getHttpServer()).post(`/api/v1/admin/reviews/${single.id}/approve`)
         .set('Cookie', cookie).set('Origin', origin)
-        .send({ confirmYouthRelevance: true, contentHash: single.contentHash, baseContentHash: single.baseContentHash });
+        .send({ contentHash: single.contentHash, baseContentHash: single.baseContentHash });
       expect(individual.status).toBe(503);
       expect(individual.body).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: expect.stringContaining('반영되지') });
       expect(performance.now() - start).toBeGreaterThanOrEqual(4900);
@@ -221,7 +221,7 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
   it.each(['batch-approve', 'batch-reject'] as const)('%s는 유효한 100건을 정규화하고 처리자와 공통 사유를 저장한다', async (route) => {
     const items = await seed(100, true);
     const input = items.map((item) => ({ ...item, id: item.id.toUpperCase() }));
-    const body = { items: input, ...(route === 'batch-reject' ? { reason: '가'.repeat(1000) } : { confirmYouthRelevance: true }) };
+    const body = { items: input, ...(route === 'batch-reject' ? { reason: '가'.repeat(1000) } : {}) };
     expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(16384);
     const response = await post(route, body).expect(200);
     expect(response.body.summary).toEqual({ total: 100, success: 100, conflict: 0, failed: 0, unknown: 0 });
@@ -243,7 +243,7 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
 
   it('상태 재조회는 한 SELECT로 모든 상태와 없는 ID를 요청 순서로 반환하고 자료를 보존한다', async () => {
     const items = await seed(4);
-    await post('batch-approve', { confirmYouthRelevance: true, items: [items[0]] }).expect(200);
+    await post('batch-approve', { items: [items[0]] }).expect(200);
     await post('batch-reject', { items: [items[1]], reason: ' 사유 ' }).expect(200);
     const old = await connection.getRepository(PolicyReview).findOneByOrFail({ id: items[2].id });
     const source = await connection.getRepository(SourcePolicy).findOneByOrFail({ id: old.sourcePolicyId });
@@ -312,7 +312,7 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
     const commit = runner.commitTransaction.bind(runner);
     jest.spyOn(runner, 'commitTransaction').mockImplementationOnce(async () => { await commit(); throw new Error('private COMMIT'); });
     const create = jest.spyOn(connection, 'createQueryRunner').mockReturnValueOnce(runner);
-    const response = await post('batch-approve', { confirmYouthRelevance: true, items }).expect(200); create.mockRestore();
+    const response = await post('batch-approve', { items }).expect(200); create.mockRestore();
     expect(response.body.summary).toEqual({ total: 2, success: 1, conflict: 0, failed: 0, unknown: 1 });
     expect(response.body.items[0]).toMatchObject({ outcome: 'UNKNOWN', code: 'REVIEW_OUTCOME_UNKNOWN' });
     expect(JSON.stringify(response.body)).not.toContain('private');
@@ -337,7 +337,7 @@ describe('관리자 일괄 검수와 상태 재조회 HTTP API', () => {
       path: '/api/v1/admin/reviews/batch-approve', method: 'POST',
       headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' } });
     connectionRequest.on('error', () => {});
-    connectionRequest.end(JSON.stringify({ items, confirmYouthRelevance: true }));
+    connectionRequest.end(JSON.stringify({ items }));
     try {
       await started;
       const status = await post('batch-status', { ids: items.map((item) => item.id) }).expect(200);

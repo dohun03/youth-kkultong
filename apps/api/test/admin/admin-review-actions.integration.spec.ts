@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { Logger } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
-import type { ReviewHashes, ReviewKind } from '@youth-kkultong/shared';
+import type { ReviewActionRequest, ReviewKind } from '@youth-kkultong/shared';
 import type { DataSource } from 'typeorm';
 import request from 'supertest';
 import { loadEnvironment } from '../../src/common/environment';
@@ -98,13 +98,13 @@ describe('관리자 검수 승인과 거절 HTTP API', () => {
     if (kind === 'CHANGED') await seedMigratedPolicies(connection, [raw(externalId, '이전 공개 내용')]);
     await collect([raw(externalId)]);
     const review = await connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
-    const body: ReviewHashes = { contentHash: review.contentHash, baseContentHash: review.baseContentHash };
+    const body: ReviewActionRequest = { contentHash: review.contentHash, baseContentHash: review.baseContentHash };
     return { review, body, externalId };
   }
 
   /** 승인에는 두 해시, 거절에는 두 해시와 사유를 보내는 정상 요청 조립 */
-  function bodyFor(action: Action, body: ReviewHashes) {
-    return action === 'approve' ? { ...body, confirmYouthRelevance: true } : { ...body, reason: '지원 내용 확인 필요' };
+  function bodyFor(action: Action, body: ReviewActionRequest) {
+    return action === 'approve' ? body : { ...body, reason: '지원 내용 확인 필요' };
   }
 
   /** JSON 본문과 쿠키 및 출처를 지정해 실제 상태 변경 요청 */
@@ -134,7 +134,6 @@ describe('관리자 검수 승인과 거절 HTTP API', () => {
     await collect([raw(externalId, undefined, inqCnt)]);
     const before = await state();
     const response = await post(review.id, 'approve', {
-      confirmYouthRelevance: true,
       contentHash: screen.body.review.contentHash, baseContentHash: screen.body.review.baseContentHash,
     }).expect(200);
     const after = await state();
@@ -335,7 +334,7 @@ describe('관리자 검수 승인과 거절 HTTP API', () => {
   it('승인에 사유를 추가하면 400이며 요청자가 공개 내용을 편집할 수 없다', async () => {
     const { review, body } = await seed();
     const before = await state();
-    await post(review.id, 'approve', { ...body, confirmYouthRelevance: true, reason: '승인에는 없는 사유' }).expect(400);
+    await post(review.id, 'approve', { ...body, reason: '승인에는 없는 사유' }).expect(400);
     expect(await state()).toEqual(before);
   });
 
@@ -359,7 +358,7 @@ describe('관리자 검수 승인과 거절 HTTP API', () => {
     const privateReason = '로그에 남기면 안 되는 거절 사유';
     const logs = ['log', 'warn', 'error', 'debug', 'verbose'].map((name) =>
       jest.spyOn(Logger.prototype, name as 'log').mockImplementation(() => {}));
-    const response = await post(review.id, action, action === 'approve' ? { ...body, confirmYouthRelevance: true } : { ...body, reason: privateReason }).expect(200);
+    const response = await post(review.id, action, action === 'approve' ? body : { ...body, reason: privateReason }).expect(200);
     const output = JSON.stringify({ response: response.body, logs: logs.map((spy) => spy.mock.calls) });
     for (const secret of [cookie, privateReason, review.rawSnapshot.plcyExplnCn,
       testAdminValues.ADMIN_PASSWORD_HASH, testAdminValues.ADMIN_AUTH_SECRET]) {

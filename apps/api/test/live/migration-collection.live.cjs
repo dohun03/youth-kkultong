@@ -364,7 +364,7 @@ test(`이관 전 백업 복원 → 최신 Migration → ${capture ? '실제 수�
         else assert.equal(detail.currentPublished.id, publicId);
         const result = await request(`/admin/reviews/${candidate.id}/${action}`, {
           contentHash: detail.target.contentHash, baseContentHash: detail.base?.contentHash ?? null,
-          ...(action === 'reject' ? { reason: '운영 재현: 실제 원문 검수 후 공개 보류' } : { confirmYouthRelevance: true }),
+          ...(action === 'reject' ? { reason: '운영 재현: 실제 원문 검수 후 공개 보류' } : {}),
         });
         assert.equal(result.status, action === 'approve' ? 'APPROVED' : 'REJECTED');
         const after = (await rows(client, 'policies')).find((row) => row.external_id === source.external_id) ?? null;

@@ -43,11 +43,10 @@ export function ReviewActions({ detail, onProcessing, onRefresh }: {
   }, []);
 
   /** 화면에서 확인한 두 해시와 검증된 사유를 한 번 전송하고 처리 상태를 다시 확인 */
-  async function submit(form: HTMLFormElement): Promise<void> {
+  async function submit(): Promise<void> {
     if (!action || !detail.canReview || pending.current) return;
     const hashes = { contentHash: detail.review.contentHash, baseContentHash: detail.review.baseContentHash };
-    const confirmYouthRelevance = new FormData(form).has('confirmYouthRelevance');
-    const parsed = action === 'reject' ? rejectReviewSchema.safeParse({ ...hashes, reason }) : reviewActionSchema.safeParse({ ...hashes, confirmYouthRelevance });
+    const parsed = action === 'reject' ? rejectReviewSchema.safeParse({ ...hashes, reason }) : reviewActionSchema.safeParse(hashes);
     if (!parsed.success) {
       setError('거절 사유를 앞뒤 공백 제외 1~1000자로 입력해 주세요.');
       reasonInput.current?.focus();
@@ -99,11 +98,10 @@ export function ReviewActions({ detail, onProcessing, onRefresh }: {
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !pending.current) { event.preventDefault(); setAction(null); setError(''); }
       }}
-      onSubmit={(event) => { event.preventDefault(); void submit(event.currentTarget); }}>
+      onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <fieldset disabled={submitting}><legend>{action === 'approve' ? '승인 확인' : '거절 확인'}</legend>
         <p>{action === 'approve' ? `“${detail.review.title}”의 변경본을 공개하시겠습니까?` : '거절 사유를 입력한 뒤 확인해 주세요.'}</p>
-        {action === 'approve' && <label><input type="checkbox" name="confirmYouthRelevance" required />
-            청년이 신청하거나 직접 혜택을 받을 수 있음을 확인했습니다.</label>}
+        {action === 'approve' && <p>청년이 신청하거나 직접 혜택을 받을 수 있는 정책만 승인해 주세요.</p>}
         {action === 'reject' && <><label htmlFor="review-reason">거절 사유 (필수, 1~1000자)</label>
           <textarea ref={reasonInput} id="review-reason" rows={5} value={reason}
             aria-describedby={`review-reason-count${error ? ' review-action-error' : ''}`}

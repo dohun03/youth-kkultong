@@ -272,7 +272,7 @@ describe('웹 수집 비동기 접수 HTTP API', () => {
     const [review] = await db.query('SELECT id, categories, content_hash, base_content_hash FROM policy_reviews');
     const response = await request(app.getHttpServer()).post(`/api/v1/admin/reviews/${review.id}/approve`)
       .set('Cookie', cookie).set('Origin', testAdminValues.ADMIN_WEB_ORIGIN)
-      .send({ confirmYouthRelevance: true, contentHash: review.content_hash, baseContentHash: review.base_content_hash }).expect(200);
+      .send({ contentHash: review.content_hash, baseContentHash: review.base_content_hash }).expect(200);
     const readPublic = () => db.query("SELECT to_jsonb(p) AS data FROM policies p WHERE p.id = $1", [response.body.policyId]);
     const publicBefore = await readPublic();
     const before = await sources();

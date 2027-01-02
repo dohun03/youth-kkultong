@@ -186,7 +186,7 @@ describe('검수 거절과 이력 저장 트랜잭션', () => {
   it.each(['APPROVED', 'REJECTED', 'SUPERSEDED'] as const)('종료된 %s 후보의 재처리는 409이며 이력을 보존한다', async (status) => {
     const { review, request } = await seed();
     if (status === 'APPROVED') {
-      await new PolicyReviewApprovalService(connection, reviews, new PolicyRepository()).approve(review.id, { confirmYouthRelevance: true,
+      await new PolicyReviewApprovalService(connection, reviews, new PolicyRepository()).approve(review.id, {
         contentHash: request.contentHash, baseContentHash: request.baseContentHash,
       }, actor);
     } else if (status === 'REJECTED') await service.reject(review.id, request, actor);

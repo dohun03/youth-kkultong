@@ -84,7 +84,7 @@ describe('검수 승인과 공개 반영 트랜잭션', () => {
     if (kind === 'CHANGED') await seedMigratedPolicies(connection, [raw('이전 공개 내용')]);
     await collect([raw()]);
     const review = await connection.getRepository(PolicyReview).findOneByOrFail({ status: 'PENDING' });
-    const request: ReviewActionRequest = { confirmYouthRelevance: true, contentHash: review.contentHash, baseContentHash: review.baseContentHash };
+    const request: ReviewActionRequest = { contentHash: review.contentHash, baseContentHash: review.baseContentHash };
     return { review, request };
   }
 

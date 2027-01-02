@@ -159,7 +159,6 @@ for (const action of ['approve', 'reject']) {
       });
       await page.getByRole('button', { name: action === 'approve' ? '승인' : '거절', exact: true }).click();
       if (action === 'reject') await page.getByLabel('거절 사유 (필수, 1~1000자)', { exact: true }).fill('사유 원문');
-      if (action === 'approve') await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: action === 'approve' ? '승인 확정' : '거절 확정', exact: true }).focus();
       await page.keyboard.press('Enter');
       await page.getByText(`처리가 끝난 검수 이력입니다. 상태: ${action === 'approve' ? '승인됨' : '거절됨'}`, { exact: true }).waitFor();
@@ -183,7 +182,6 @@ test('처리 후 재조회 실패는 오류에 초점을 연결하고 GET 재시
       return false;
     });
     await page.getByRole('button', { name: '승인', exact: true }).click();
-    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     const error = page.getByRole('heading', { name: '상세를 불러오지 못했습니다', exact: true });
     await error.waitFor();
@@ -222,7 +220,6 @@ test('승인 응답 유실 뒤 상세의 401도 로그인으로 이동하고 POS
       return false;
     });
     await page.getByRole('button', { name: '승인', exact: true }).click();
-    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     await page.waitForURL('**/admin/login');
     assert.deepEqual(calls, ['GET', 'POST', 'GET']);
@@ -243,7 +240,6 @@ for (const committed of [false, true]) {
       try {
         await page.clock.install();
         await page.getByRole('button', { name: '승인', exact: true }).click();
-        await page.locator('input[name="confirmYouthRelevance"]').check();
         await page.getByRole('button', { name: '승인 확정', exact: true }).click();
         await page.getByText('처리 중입니다. 완료 후 상세 상태를 다시 확인합니다.', { exact: true }).waitFor();
         await page.clock.fastForward(15010);
@@ -271,7 +267,6 @@ test('409로 대체된 후보를 갱신하고 최신 후보 링크에서 다시 
       await route.fulfill({ status: 409, json: { code: 'REVIEW_NOT_PENDING' } });
     });
     await page.getByRole('button', { name: '승인', exact: true }).click();
-    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     await page.getByRole('status').filter({ hasText: '후보의 내용 또는 처리 상태가 변경되었습니다.' }).waitFor();
     await expectFocus(page.locator('.admin-review-detail > [role="status"]').filter({ hasText: '후보의 내용 또는 처리 상태가 변경되었습니다.' }));

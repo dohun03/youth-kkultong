@@ -422,11 +422,13 @@ for (const kind of ['CHANGED', 'NEW']) {
       });
       await page.getByRole('button', { name: '승인', exact: true }).click();
       assert.equal(calls.length, 1);
-      await page.locator('input[name="confirmYouthRelevance"]').check();
+      const form = page.getByRole('form', { name: '승인 확인' });
+      assert.ok((await form.textContent()).includes('청년이 신청하거나 직접 혜택을 받을 수 있는 정책'));
+      assert.equal(await form.getByRole('checkbox').count(), 0);
       await page.getByRole('button', { name: '승인 확정', exact: true }).click();
       await page.getByText('처리가 끝난 검수 이력입니다. 상태: 승인됨', { exact: true }).waitFor();
       assert.deepEqual(calls.map((call) => call.method), ['GET', 'POST', 'GET']);
-      assert.deepEqual(calls[1].body, { confirmYouthRelevance: true, contentHash: 'b'.repeat(64), baseContentHash: kind === 'NEW' ? null : 'a'.repeat(64) });
+      assert.deepEqual(calls[1].body, { contentHash: 'b'.repeat(64), baseContentHash: kind === 'NEW' ? null : 'a'.repeat(64) });
       assert.ok(calls[1].path.endsWith('/approve'));
       assert.ok((await page.locator('.review-facts').textContent()).includes('fixture-reviewer'));
       assert.ok((await page.locator('.review-facts').textContent()).includes('2026. 11. 04. 16:00'));
@@ -481,7 +483,6 @@ test('처리 중 연속 제출은 한 번만 전송하고 확인 폼과 새로�
     });
     try {
       await page.getByRole('button', { name: '승인', exact: true }).click();
-      await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('form', { name: '승인 확인', exact: true }).evaluate((form) => { form.requestSubmit(); form.requestSubmit(); });
       await page.getByRole('status').filter({ hasText: '처리 중입니다.' }).waitFor();
       for (const name of ['승인', '거절', '승인 확정', '취소', '새로고침']) {
@@ -504,7 +505,6 @@ for (const code of ['REVIEW_NOT_PENDING', 'REVIEW_CONTENT_CONFLICT', 'REVIEW_BAS
         await route.fulfill({ status: 409, json: { code, message: '내부 원문을 노출하지 않음' } });
       });
       await page.getByRole('button', { name: '승인', exact: true }).click();
-      await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: '승인 확정', exact: true }).click();
       await page.getByRole('status').filter({ hasText: '후보의 내용 또는 처리 상태가 변경되었습니다.' }).waitFor();
       await page.getByRole('heading', { name: fixture().review.title, exact: true }).waitFor();
@@ -524,7 +524,6 @@ for (const failure of ['500', '503', '연결 끊김', '승인 후 연결 끊김'
         else await route.fulfill({ status: Number(failure), json: { private: 'DB 내부 오류' } });
       });
       await page.getByRole('button', { name: '승인', exact: true }).click();
-      await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: '승인 확정', exact: true }).click();
       await page.getByRole('status').filter({ hasText: '상태와 처리 정보를 먼저 확인해 주세요.' }).waitFor();
       await page.getByRole('heading', { name: fixture().review.title, exact: true }).waitFor();
@@ -549,7 +548,6 @@ test('처리 후 상세 조회까지 실패하면 오류와 GET 재시도만 제
       return route.fulfill(recovered ? { json: value } : { status: 503, json: {} });
     });
     await page.getByRole('button', { name: '승인', exact: true }).click();
-    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     await page.getByRole('heading', { name: '상세를 불러오지 못했습니다', exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: '승인', exact: true }).count(), 0);
@@ -613,7 +611,6 @@ for (const status of [400, 403, 404, 429]) {
     await withPage(async (page) => {
       const calls = await actionScenario(page, fixture(), (route) => route.fulfill({ status, json: { message: '노출하면 안 되는 오류 원문' } }));
       await page.getByRole('button', { name: '승인', exact: true }).click();
-      await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: '승인 확정', exact: true }).click();
       await page.getByRole('heading', { name: fixture().review.title, exact: true }).waitFor();
       await page.getByRole('status').filter({ hasText: status === 429 ? '요청이 많아' : status === 403 ? '요청 출처를' : status === 404 ? '검수 후보를 찾을 수 없습니다.' : '입력값을 확인' }).waitFor();

@@ -188,7 +188,6 @@ test('실제 동일 출처 승인으로 신규가 공개되고 변경본은 기�
       if (name === 'changed') assert.deepEqual(await difference.allTextContents(), ['승인 전 지원 내용', '승인할 새 지원 내용']);
       await page.getByRole('button', { name: '승인', exact: true }).click();
       const processed = page.waitForResponse((r) => r.url().endsWith(`/${fixture.review.id}/approve`));
-      await page.locator('input[name="confirmYouthRelevance"]').check();
       await page.getByRole('button', { name: '승인 확정', exact: true }).click();
       const response = await processed;
       assert.equal(response.status(), 200);
@@ -255,7 +254,6 @@ test('화면을 연 뒤 실제 재수집으로 후보가 교체되면 승인 409
     finally { await runner.release(); }
     await page.getByRole('button', { name: '승인', exact: true }).click();
     const response = page.waitForResponse((r) => r.url().endsWith(`/${fixture.review.id}/approve`));
-    await page.locator('input[name="confirmYouthRelevance"]').check();
     await page.getByRole('button', { name: '승인 확정', exact: true }).click();
     assert.equal((await response).status(), 409);
     await page.getByText('새 후보나 현재 상태로 대체된 검수 이력입니다.', { exact: true }).waitFor();

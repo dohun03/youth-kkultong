@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { ReviewActionRequest, ReviewActionResponse } from '@youth-kkultong/shared';
 import { DataSource } from 'typeorm';
 import { RegionRepository } from '../../../meta/repositories/region.repository';
@@ -31,7 +31,6 @@ export class PolicyReviewApprovalService {
     reviewedBy: string,
     options?: AdminWriteOptions,
   ): Promise<ReviewActionResponse> {
-    if (request.confirmYouthRelevance !== true) throw new BadRequestException('청년 관련성을 확인해 주세요.');
     return runAdminWriteTransaction(this.dataSource, async ({ manager, markWriteStarted }) => {
       // 리뷰, 원본, 공개본 잠금 및 조회
       const context = await this.reviews.findReviewForUpdate(manager, id);

@@ -130,16 +130,13 @@ export interface AdminReviewDetail {
 }
 
 /** 화면에서 확인한 변경본·공개 기준본의 해시를 승인 요청에 보낸다. */
-export interface ReviewHashes {
+export interface ReviewActionRequest {
   contentHash: string;
   baseContentHash: string | null;
 }
 
-/** 관리자가 청년 신청 또는 수혜 가능성을 확인한 승인 요청 */
-export interface ReviewActionRequest extends ReviewHashes { confirmYouthRelevance: true }
-
 /** 거절 요청은 같은 검수 해시와 필수 거절 사유를 보낸다. */
-export interface RejectReviewRequest extends ReviewHashes { reason: string }
+export interface RejectReviewRequest extends ReviewActionRequest { reason: string }
 
 /** 정상 승인·거절의 최종 상태와 공개 UUID·종료 시각이다. 신규 거절은 공개 UUID가 NULL이다. */
 export interface ReviewActionResponse {
@@ -148,13 +145,13 @@ export interface ReviewActionResponse {
 }
 
 /** 일괄 검수에서 후보와 화면에 표시된 두 해시를 함께 전달 */
-export interface BatchReviewItem extends ReviewHashes { id: string }
+export interface BatchReviewItem extends ReviewActionRequest { id: string }
 
 /** 요청 순서대로 처리할 검수 후보 1~100건 */
-export interface BatchReviewRequest { confirmYouthRelevance: true; items: BatchReviewItem[] }
+export interface BatchReviewRequest { items: BatchReviewItem[] }
 
 /** 일괄 거절의 모든 후보에 적용할 공통 사유 */
-export interface BatchRejectRequest { items: BatchReviewItem[]; reason: string }
+export interface BatchRejectRequest extends BatchReviewRequest { reason: string }
 
 /** 응답 유실 후 현재 상태를 확인할 후보 ID 1~100개 */
 export interface BatchReviewStatusRequest { ids: string[] }
